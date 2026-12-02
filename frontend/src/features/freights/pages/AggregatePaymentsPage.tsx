@@ -626,67 +626,134 @@ export function AggregatePaymentsPage({
             Acompanhe quem já foi pago na semana, confira fretes, controle notas fiscais, lance vales e gere a solicitação XLSX.
           </p>
         </div>
-        <div className={cx(styles, "heading-actions")}>
-          {canExport && (
-            <button
-              className={cx(styles, commonStyles, "button button-secondary")}
-              type="button"
-              onClick={() => {
-                setActionError("");
-                setShowAdjustmentDialog(true);
-              }}
-            >
-              + Vale / Ajuste
-            </button>
-          )}
-          {canExport && (
-            <button
-              className={cx(styles, commonStyles, "button button-primary")}
-              type="button"
-              onClick={() => {
-                void exportXlsx(
-                  selectedReady.length > 0
-                    ? { responsaveis: selectedReady.map((item) => item.chave_responsavel) }
-                    : undefined,
-                );
-              }}
-              disabled={exporting || (selectedReady.length === 0 && !canDownloadAll)}
-            >
-              {exporting
-                ? "Gerando XLSX..."
-                : selectedReady.length > 0
-                  ? `Baixar XLSX (${selectedReady.length})`
-                  : "Baixar solicitação XLSX"}
-            </button>
-          )}
-        </div>
       </header>
 
-      <nav className={cx(styles, "subnav-bar")} aria-label="Visões do módulo de pagamentos">
+      <nav className={cx(styles, "subnav-bar")} aria-label="Ações e visões de pagamentos">
         <button
           type="button"
-          className={cx(styles, "subnav-tab", activeTab === "fechamento" ? "subnav-tab-active" : "")}
+          className={cx(styles, "subnav-btn", activeTab === "fechamento" ? "subnav-btn-active" : "")}
+          aria-pressed={activeTab === "fechamento"}
           onClick={() => setActiveTab("fechamento")}
         >
-          Fechamento do período
-          <span className={cx(styles, "subnav-count")}>{totalResp}</span>
+          <span className={cx(styles, "subnav-icon")} aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none">
+              <rect x="3" y="4" width="14" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M3 8h14M7 12h3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className={cx(styles, "subnav-copy")}>
+            <span className={cx(styles, "subnav-title-row")}>
+              <strong>Fechamento do período</strong>
+              <span className={cx(styles, "subnav-count")}>{totalResp}</span>
+            </span>
+            <small>Conferir e pagar</small>
+          </span>
         </button>
+
         <button
           type="button"
-          className={cx(styles, "subnav-tab", activeTab === "ajustes" ? "subnav-tab-active" : "")}
+          className={cx(styles, "subnav-btn", activeTab === "ajustes" ? "subnav-btn-active" : "")}
+          aria-pressed={activeTab === "ajustes"}
           onClick={() => setActiveTab("ajustes")}
         >
-          Vales e ajustes
-          <span className={cx(styles, "subnav-count")}>{adjustments.length}</span>
+          <span className={cx(styles, "subnav-icon")} aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none">
+              <path d="M4 6h12M4 10h8M4 14h6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M14.5 11.5v5M12 14h5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className={cx(styles, "subnav-copy")}>
+            <span className={cx(styles, "subnav-title-row")}>
+              <strong>Vales e ajustes</strong>
+              <span className={cx(styles, "subnav-count")}>{adjustments.length}</span>
+            </span>
+            <small>Descontos e acréscimos</small>
+          </span>
         </button>
+
         <button
           type="button"
-          className={cx(styles, "subnav-tab", activeTab === "historico" ? "subnav-tab-active" : "")}
+          className={cx(styles, "subnav-btn", activeTab === "historico" ? "subnav-btn-active" : "")}
+          aria-pressed={activeTab === "historico"}
           onClick={() => setActiveTab("historico")}
         >
-          Histórico de pagamentos
-          {historyTotal > 0 && <span className={cx(styles, "subnav-count")}>{historyTotal}</span>}
+          <span className={cx(styles, "subnav-icon")} aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M10 6.5v3.8l2.5 1.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <span className={cx(styles, "subnav-copy")}>
+            <span className={cx(styles, "subnav-title-row")}>
+              <strong>Histórico de pagamentos</strong>
+              {historyTotal > 0 && <span className={cx(styles, "subnav-count")}>{historyTotal}</span>}
+            </span>
+            <small>Recibos e estornos</small>
+          </span>
         </button>
+
+        {canExport && (
+          <button
+            type="button"
+            className={cx(styles, "subnav-btn", "subnav-btn-action")}
+            onClick={() => {
+              setActionError("");
+              setShowAdjustmentDialog(true);
+            }}
+          >
+            <span className={cx(styles, "subnav-icon", "subnav-icon-action")} aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.6" />
+                <path d="M10 6.75v6.5M6.75 10h6.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </span>
+            <span className={cx(styles, "subnav-copy")}>
+              <span className={cx(styles, "subnav-title-row")}>
+                <strong>+ Vale / Ajuste</strong>
+              </span>
+              <small>Lançar desconto ou bônus</small>
+            </span>
+          </button>
+        )}
+
+        {canExport && (
+          <button
+            type="button"
+            className={cx(styles, "subnav-btn", "subnav-btn-download")}
+            onClick={() => {
+              void exportXlsx(
+                selectedReady.length > 0
+                  ? { responsaveis: selectedReady.map((item) => item.chave_responsavel) }
+                  : undefined,
+              );
+            }}
+            disabled={exporting || (selectedReady.length === 0 && !canDownloadAll)}
+          >
+            <span className={cx(styles, "subnav-icon", "subnav-icon-download")} aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 3.75v8.5m0 0-3-3m3 3 3-3M4 15.25h12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <span className={cx(styles, "subnav-copy")}>
+              <span className={cx(styles, "subnav-title-row")}>
+                <strong>
+                  {exporting
+                    ? "Gerando XLSX..."
+                    : selectedReady.length > 0
+                      ? `Baixar XLSX (${selectedReady.length})`
+                      : "Baixar solicitação"}
+                </strong>
+              </span>
+              <small>
+                {selectedReady.length > 0
+                  ? "Planilha dos selecionados"
+                  : hasPending
+                    ? "Há pendências no período"
+                    : "Planilha XLSX do período"}
+              </small>
+            </span>
+          </button>
+        )}
       </nav>
 
       <section className={cx(styles, "filter-shell")} aria-label="Filtros do período e modalidade">
