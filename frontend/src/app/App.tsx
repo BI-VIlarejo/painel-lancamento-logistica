@@ -88,11 +88,11 @@ function PortalApp() {
         {path === "/trocar-senha"
           ? <ChangePasswordPage onChangePassword={changePassword} onCancel={() => navigate(defaultPath)} />
           : path === "/painel" && canViewDashboard
-          ? <ManagementDashboardPage onNavigate={navigate} />
+          ? <ManagementDashboardPage />
           : path === "/indicadores/pessoas" && canViewDashboard
           ? <PeopleRankingPage />
           : path === "/indicadores/transportes" && canViewDashboard && canViewFreights
-          ? <TransportDashboardPage onNavigate={navigate} canViewPayments={canViewAggregatePayments} />
+          ? <TransportDashboardPage />
           : path === "/auditoria" && canViewAudit
           ? <AuditPage />
           : path === "/feedback" && canAccessFeedback

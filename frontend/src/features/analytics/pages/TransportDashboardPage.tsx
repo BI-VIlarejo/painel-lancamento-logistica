@@ -10,8 +10,6 @@ import { firstDayOfCurrentMonth, formatDate, formatMoney, formatNumber, localDat
 import { TransportDashboardDetailDialog } from "./TransportDashboardDetailDialog";
 import type { TransportDetailSelection } from "./TransportDashboardDetailDialog";
 
-type Props = { onNavigate: (path: string) => void; canViewPayments: boolean };
-
 const countFormat = new Intl.NumberFormat("pt-BR");
 const percentFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
 
@@ -55,7 +53,7 @@ function LoadingOrEmpty({ loading, hasData, text }: { loading: boolean; hasData:
 }
 
 /** Indicadores gerenciais do transporte agregados no servidor e com detalhamento sob demanda. */
-export function TransportDashboardPage({ onNavigate, canViewPayments }: Props) {
+export function TransportDashboardPage() {
   const [fromDate, setFromDate] = useState(firstDayOfCurrentMonth());
   const [toDate, setToDate] = useState(localDateValue());
   const [dashboard, setDashboard] = useState<TransportDashboardResponse | null>(null);
@@ -140,10 +138,6 @@ export function TransportDashboardPage({ onNavigate, canViewPayments }: Props) {
   return <div className={cx(styles, commonStyles, "portal-page page-stack transport-dashboard-page")}>
     <header className={cx(styles, commonStyles, "page-heading-row transport-dashboard-heading")}>
       <div><p className={cx(styles, commonStyles, "eyebrow")}>INDICADORES · TRANSPORTE</p><h1>Painel Gerencial de Transportes</h1><p className={cx(styles, commonStyles, "page-lead")}>Pagamento, custo do frete, volume, ocorrências, quilômetros e acerto por transportador.</p></div>
-      <div className={cx(styles, commonStyles, "transport-dashboard-actions")}>
-        <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => onNavigate("/fretes/historico")}>Histórico de fretes</button>
-        {canViewPayments && <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => onNavigate("/fretes/pagamentos")}>Pagamentos</button>}
-      </div>
     </header>
 
     <section className={cx(styles, commonStyles, "transport-dashboard-filters")} aria-label="Filtros do painel de transportes">
@@ -227,6 +221,6 @@ export function TransportDashboardPage({ onNavigate, canViewPayments }: Props) {
       <p>Pagamento segue a regra do relatório financeiro: líquido informado ou bruto menos avaria, excluindo fretes pendentes. Percentual compara frete bruto e valores das notas; KM vem do hodômetro ou, em históricos importados, da planilha preservada. Entregas, ocorrências e taxa de acerto usam lançamentos enviados e associam o motorista principal à transportadora registrada no lançamento. Cidade / região usa a cidade e UF da localidade de entrega. Clique em qualquer linha para abrir os registros que formam o indicador.</p>
     </aside>
 
-    <TransportDashboardDetailDialog selection={detailSelection} fromDate={fromDate} toDate={toDate} contextLabel={contextLabel} onClose={() => setDetailSelection(null)} onNavigate={onNavigate} />
+    <TransportDashboardDetailDialog selection={detailSelection} fromDate={fromDate} toDate={toDate} contextLabel={contextLabel} onClose={() => setDetailSelection(null)} />
   </div>;
 }

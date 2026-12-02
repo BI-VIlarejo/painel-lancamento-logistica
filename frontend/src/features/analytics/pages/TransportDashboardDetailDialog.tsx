@@ -25,7 +25,6 @@ type Props = {
   toDate: string;
   contextLabel: string;
   onClose: () => void;
-  onNavigate: (path: string) => void;
 };
 
 const numberFormat = new Intl.NumberFormat("pt-BR");
@@ -97,7 +96,7 @@ function DeliveryExtra({ item }: { item: TransportDetailDeliveryItem }) {
   </dl>;
 }
 
-export function TransportDashboardDetailDialog({ selection, fromDate, toDate, contextLabel, onClose, onNavigate }: Props) {
+export function TransportDashboardDetailDialog({ selection, fromDate, toDate, contextLabel, onClose }: Props) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const scrollPositionRef = useRef<{ left: number; top: number } | null>(null);
@@ -313,7 +312,7 @@ export function TransportDashboardDetailDialog({ selection, fromDate, toDate, co
       </div>
       <footer className={cx(styles, commonStyles, "transport-detail-footer")}>
         <span>Este detalhamento respeita o período selecionado no painel.</span>
-        <div><button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => { dialogRef.current?.close(); onNavigate("/fretes/historico"); }}>Abrir histórico de fretes</button><button className={cx(styles, commonStyles, "button button-primary")} type="button" onClick={() => dialogRef.current?.close()}>Fechar</button></div>
+        <div><button className={cx(styles, commonStyles, "button button-primary")} type="button" onClick={() => dialogRef.current?.close()}>Fechar</button></div>
       </footer>
     </>}
   </dialog>;
