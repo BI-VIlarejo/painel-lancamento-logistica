@@ -130,6 +130,7 @@ class FreightRouterTests(TestCase):
             ("GET", "/freights", "FRETES:VER"),
             ("GET", "/freights/tariff-options", "FRETES:CRIAR"),
             ("GET", "/freights/carrier-drivers", "FRETES:CRIAR"),
+            ("GET", "/freights/pending-deliveries", "FRETES:CRIAR"),
             ("POST", "/freights/quote", "FRETES:CRIAR"),
             ("POST", "/freights", "FRETES:CRIAR"),
             ("GET", "/freights/payments/report", "AGREGADOS:VER"),
@@ -178,6 +179,23 @@ class FreightRouterTests(TestCase):
             "/freights/payments/report", params={"data_de": "2026-11-30", "data_ate": "2026-11-01"}
         )
         self.assertEqual(response.status_code, 409)
+        pending_inv = self.client.get(
+            "/freights/pending-deliveries",
+            params={"data_de": "2026-11-30", "data_ate": "2026-11-01"},
+        )
+        self.assertEqual(pending_inv.status_code, 409)
+        pending_ok = self.client.get(
+            "/freights/pending-deliveries",
+            params={"data_de": "2026-11-01", "data_ate": "2026-11-30", "ordenacao": "data_desc"},
+        )
+        self.assertEqual(pending_ok.status_code, 200, pending_ok.text)
+        self.assertEqual(pending_ok.headers["cache-control"], "no-store")
+        self.assertIn("total_pendentes", pending_ok.json())
+        pending_bad_sort = self.client.get(
+            "/freights/pending-deliveries",
+            params={"ordenacao": "invalida"},
+        )
+        self.assertEqual(pending_bad_sort.status_code, 422)
 
     def test_create_and_edit_freight_with_support_vehicle_and_client_code(self):
         create_body = payload(

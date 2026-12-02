@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
+from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -36,6 +37,10 @@ from .tariff_catalog import normalize_label, tariff_data, tariff_options
 from .schemas import (
     FreightAggregateDriverOption,
     FreightCarrierDriverOption,
+    FreightDeliveryQueueFilterStatus,
+    FreightDeliveryQueueItem,
+    FreightDeliveryQueuePage,
+    FreightDeliveryQueueSort,
     FreightDeliverySummary,
     HistoricalFreightEditDriverOption,
     FreightHistoryDriverOption,
@@ -1097,6 +1102,322 @@ def get_delivery_summary(
             peso_total_kg=weight,
         )
     except PermissionDeniedError, NotFoundError:
+        raise
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(db, exc) from exc
+
+
+def _resolve_driver_version_for_date(
+    versions: list[Pessoa],
+    *,
+    service_date: date,
+) -> Pessoa | None:
+    """Escolhe a versão vigente do motorista na data, priorizando cadastros ativos."""
+    eligible = [
+        person
+        for person in versions
+        if person.vigente_desde <= service_date
+        and (person.vigente_ate is None or person.vigente_ate > service_date)
+    ]
+    for person in eligible:
+        if person.ativo:
+            return person
+    if eligible:
+        return eligible[0]
+    for person in versions:
+        if person.ativo:
+            return person
+    return versions[0] if versions else None
+
+
+def _timestamp_sort_key(value: datetime | None) -> float:
+    """Converte data/hora (com ou sem fuso) em timestamp UTC seguro para ordenação."""
+    if value is None:
+        return 0.0
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC).timestamp()
+    return value.astimezone(UTC).timestamp()
+
+
+def _latest_timestamp(*values: datetime | None) -> datetime | None:
+    """Retorna a data/hora mais recente entre candidatos opcionais."""
+    present = [value for value in values if value is not None]
+    if not present:
+        return None
+    return max(present, key=_timestamp_sort_key)
+
+
+def list_pending_delivery_freights(
+    db: Session,
+    *,
+    access: AuthorizationContext,
+    data_de: date | None = None,
+    data_ate: date | None = None,
+    tipo_transporte: Literal["AGREGADO", "TRANSPORTADORA"] | None = None,
+    status_lancamento: FreightDeliveryQueueFilterStatus = "PENDENTE",
+    ordenacao: FreightDeliveryQueueSort = "lancamento_desc",
+    busca: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> FreightDeliveryQueuePage:
+    """Lista entregas confirmadas do Suporte para virar lançamento de frete em um clique."""
+    try:
+        sector_id = _transport_access(db, access)
+        if data_de is not None and data_ate is not None and data_de > data_ate:
+            raise ConflictError("A data inicial deve ser anterior à data final.")
+
+        raw_rows = repository.list_confirmed_third_party_delivery_rows(
+            db,
+            data_de=data_de,
+            data_ate=data_ate,
+        )
+        if not raw_rows:
+            return FreightDeliveryQueuePage(
+                items=[],
+                total=0,
+                total_pendentes=0,
+                total_lancados=0,
+                limit=limit,
+                offset=offset,
+            )
+
+        delivery_ids = list({row[0] for row in raw_rows})
+        damage_by_delivery = repository.list_delivery_damage_counts(
+            db,
+            delivery_ids=delivery_ids,
+        )
+
+        person_codes = list({row[6] for row in raw_rows})
+        driver_versions_by_code: dict[str, list[Pessoa]] = {}
+        for person in repository.list_drivers_by_codes(db, person_codes=person_codes):
+            driver_versions_by_code.setdefault(person.codigo_pessoa, []).append(person)
+
+        min_date = min(row[1] for row in raw_rows)
+        max_date = max(row[1] for row in raw_rows)
+        active_freights = repository.list_active_freights_with_driver_codes(
+            db,
+            id_setor=sector_id,
+            data_de=min_date,
+            data_ate=max_date,
+        )
+        freights_by_key: dict[tuple[date, str], list[Frete]] = {}
+        for freight, person_code in active_freights:
+            freights_by_key.setdefault((freight.data_servico, person_code), []).append(freight)
+
+        carrier_names = {"JUST_IN_TIME": "JUST IN TIME", "PAULO_CRUZ": "Paulo Cruz"}
+        grouped: dict[tuple[date, str], dict[str, object]] = {}
+        for (
+            delivery_id,
+            service_date,
+            city,
+            delivered_qty,
+            undelivered_qty,
+            weight_kg,
+            person_code,
+            fallback_person_id,
+            fallback_name,
+            fallback_modality,
+            fallback_carrier,
+            confirmed_at,
+        ) in raw_rows:
+            key = (service_date, person_code)
+            bucket = grouped.get(key)
+            if bucket is None:
+                bucket = {
+                    "delivery_ids": set(),
+                    "cities": set(),
+                    "delivered": 0,
+                    "undelivered": 0,
+                    "weights": [],
+                    "missing_weight": False,
+                    "fallback_person_id": fallback_person_id,
+                    "fallback_name": fallback_name,
+                    "fallback_modality": fallback_modality,
+                    "fallback_carrier": fallback_carrier,
+                    "latest_at": confirmed_at,
+                }
+                grouped[key] = bucket
+
+            delivery_set: set[int] = bucket["delivery_ids"]  # type: ignore[assignment]
+            if delivery_id in delivery_set:
+                continue
+            delivery_set.add(delivery_id)
+            if city:
+                bucket["cities"].add(str(city).strip())  # type: ignore[union-attr]
+            bucket["delivered"] = int(bucket["delivered"]) + int(delivered_qty or 0)  # type: ignore[arg-type]
+            bucket["undelivered"] = int(bucket["undelivered"]) + int(undelivered_qty or 0)  # type: ignore[arg-type]
+            if weight_kg is None:
+                bucket["missing_weight"] = True
+            else:
+                bucket["weights"].append(Decimal(weight_kg))  # type: ignore[union-attr]
+            latest_at = bucket["latest_at"]
+            if confirmed_at is not None and (latest_at is None or confirmed_at > latest_at):  # type: ignore[operator]
+                bucket["latest_at"] = confirmed_at
+
+        normalized_search = normalize_label(busca) if busca and busca.strip() else ""
+        candidates: list[FreightDeliveryQueueItem] = []
+
+        for (service_date, person_code), bucket in grouped.items():
+            resolved = _resolve_driver_version_for_date(
+                driver_versions_by_code.get(person_code, []),
+                service_date=service_date,
+            )
+            modality = (
+                resolved.modalidade_terceirizada
+                if resolved is not None
+                else bucket["fallback_modality"]
+            )
+            carrier_code = (
+                resolved.codigo_transportadora_independente
+                if resolved is not None
+                else bucket["fallback_carrier"]
+            )
+            if modality == "TRANSPORTADORA_INDEPENDENTE":
+                if carrier_code not in carrier_names:
+                    continue
+                transport: Literal["AGREGADO", "TRANSPORTADORA"] = "TRANSPORTADORA"
+                carrier_name = carrier_names[str(carrier_code)]
+            elif modality == "AGREGADO":
+                transport = "AGREGADO"
+                carrier_code = None
+                carrier_name = None
+            else:
+                continue
+
+            if tipo_transporte is not None and transport != tipo_transporte:
+                continue
+
+            driver_id = (
+                resolved.id_pessoa
+                if resolved is not None
+                else int(bucket["fallback_person_id"])  # type: ignore[arg-type]
+            )
+            driver_name = (
+                resolved.nome_exibicao
+                if resolved is not None
+                else str(bucket["fallback_name"])
+            )
+            cities = sorted(bucket["cities"])  # type: ignore[arg-type]
+            route = " / ".join(cities)
+            if len(route) > 160:
+                route = f"Múltiplas cidades ({len(cities)})"
+
+            if normalized_search:
+                searchable = normalize_label(
+                    f"{driver_name} {carrier_name or ''} {route} {' '.join(cities)}"
+                )
+                if normalized_search not in searchable:
+                    continue
+
+            delivery_ids_in_bucket: set[int] = bucket["delivery_ids"]  # type: ignore[assignment]
+            damages = sum(damage_by_delivery.get(did, 0) for did in delivery_ids_in_bucket)
+            missing_weight = bool(bucket["missing_weight"])
+            weights_list: list[Decimal] = bucket["weights"]  # type: ignore[assignment]
+            total_weight = (
+                sum(weights_list, Decimal("0"))
+                if not missing_weight and len(weights_list) == len(delivery_ids_in_bucket)
+                else None
+            )
+
+            linked_freights = freights_by_key.get((service_date, person_code), [])
+            primary_freight = linked_freights[0] if linked_freights else None
+            launch_status: Literal["PENDENTE", "LANCADO"] = (
+                "LANCADO" if linked_freights else "PENDENTE"
+            )
+            latest_activity_at = _latest_timestamp(
+                bucket["latest_at"],  # type: ignore[arg-type]
+                *(freight.criado_em for freight in linked_freights),
+            )
+
+            candidates.append(
+                FreightDeliveryQueueItem(
+                    chave_item=f"{service_date.isoformat()}:{person_code}",
+                    data_servico=service_date,
+                    tipo_transporte=transport,
+                    id_motorista=driver_id,
+                    nome_motorista=driver_name,
+                    codigo_transportadora=carrier_code,  # type: ignore[arg-type]
+                    nome_transportadora=carrier_name,
+                    rota_cidade=route,
+                    cidades=cities,
+                    quantidade_entregas=int(bucket["delivered"]),  # type: ignore[arg-type]
+                    quantidade_nao_realizadas=int(bucket["undelivered"]),  # type: ignore[arg-type]
+                    quantidade_avarias=damages,
+                    quantidade_registros=len(delivery_ids_in_bucket),
+                    peso_total_kg=total_weight,
+                    peso_completo=not missing_weight and total_weight is not None and total_weight > 0,
+                    status_lancamento=launch_status,
+                    quantidade_fretes_lancados=len(linked_freights),
+                    codigo_frete_principal=(
+                        UUID(primary_freight.codigo_frete)
+                        if primary_freight is not None
+                        else None
+                    ),
+                    valor_frete_pago_principal=(
+                        primary_freight.valor_frete_pago
+                        if primary_freight is not None
+                        else None
+                    ),
+                    ultima_atualizacao_em=latest_activity_at,
+                )
+            )
+
+        total_pendentes = sum(1 for item in candidates if item.status_lancamento == "PENDENTE")
+        total_lancados = sum(1 for item in candidates if item.status_lancamento == "LANCADO")
+
+        if status_lancamento == "PENDENTE":
+            filtered = [item for item in candidates if item.status_lancamento == "PENDENTE"]
+        elif status_lancamento == "LANCADO":
+            filtered = [item for item in candidates if item.status_lancamento == "LANCADO"]
+        else:
+            filtered = candidates
+
+        if ordenacao == "data_desc":
+            filtered.sort(
+                key=lambda item: (
+                    -item.data_servico.toordinal(),
+                    -_timestamp_sort_key(item.ultima_atualizacao_em),
+                    0 if item.status_lancamento == "PENDENTE" else 1,
+                    normalize_label(item.nome_motorista),
+                )
+            )
+        elif ordenacao == "data_asc":
+            filtered.sort(
+                key=lambda item: (
+                    item.data_servico.toordinal(),
+                    _timestamp_sort_key(item.ultima_atualizacao_em),
+                    0 if item.status_lancamento == "PENDENTE" else 1,
+                    normalize_label(item.nome_motorista),
+                )
+            )
+        elif ordenacao == "lancamento_asc":
+            filtered.sort(
+                key=lambda item: (
+                    _timestamp_sort_key(item.ultima_atualizacao_em),
+                    item.data_servico.toordinal(),
+                    0 if item.status_lancamento == "PENDENTE" else 1,
+                    normalize_label(item.nome_motorista),
+                )
+            )
+        else:
+            filtered.sort(
+                key=lambda item: (
+                    -_timestamp_sort_key(item.ultima_atualizacao_em),
+                    -item.data_servico.toordinal(),
+                    0 if item.status_lancamento == "PENDENTE" else 1,
+                    normalize_label(item.nome_motorista),
+                )
+            )
+        page_items = filtered[offset : offset + limit]
+        return FreightDeliveryQueuePage(
+            items=page_items,
+            total=len(filtered),
+            total_pendentes=total_pendentes,
+            total_lancados=total_lancados,
+            limit=limit,
+            offset=offset,
+        )
+    except ConflictError, PermissionDeniedError, NotFoundError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc

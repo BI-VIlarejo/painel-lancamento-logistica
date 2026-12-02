@@ -810,3 +810,416 @@ class CarrierDeliverySummaryTests(TestCase):
         finally:
             db.close()
             engine.dispose()
+
+    def test_pending_deliveries_queue_tracks_pendente_lancado_and_cancelled(self):
+        from datetime import datetime
+
+        from app.modules.catalogs.models import Localidade, MotivoNaoEntrega, Setor
+        from app.modules.deliveries.models import (
+            EntregaDiaria,
+            EntregaMotivo,
+            EntregaParticipante,
+            FormularioVersao,
+            Lancamento,
+            LancamentoRevisao,
+        )
+
+        engine, db = database()
+        try:
+            now = datetime(2026, 11, 3, 14, 0, 0)
+            db.add(
+                Setor(
+                    id_setor=20,
+                    codigo="SUPORTE",
+                    nome="Suporte",
+                    ativo=True,
+                    criado_em=now,
+                    atualizado_em=now,
+                )
+            )
+            db.add(
+                Localidade(
+                    id_localidade=1,
+                    codigo_localidade="MACAE",
+                    nome_localidade="Macaé",
+                    tipo_localidade="LOJA",
+                    cidade="Macaé",
+                    uf="RJ",
+                    ativo=True,
+                    sincronizado_em=now,
+                )
+            )
+            db.add(
+                MotivoNaoEntrega(
+                    id_motivo_nao_entrega=1,
+                    codigo_motivo="AVARIA",
+                    descricao_motivo="Avaria",
+                    grupo_motivo="TRANSPORTE_TERCEIRIZADO",
+                    ativo=True,
+                    vigente_desde=date(2026, 1, 1),
+                    vigente_ate=None,
+                    criado_por=1,
+                    criado_em=now,
+                    atualizado_em=now,
+                )
+            )
+            # Motorista de frota própria NÃO deve aparecer na fila de fretes
+            own_driver = Pessoa(
+                id_pessoa=55,
+                codigo_pessoa=str(uuid4()),
+                nome_exibicao="Motorista Frota Propria",
+                tipo_funcao="MOTORISTA",
+                tipo_transporte_entrega="PROPRIA",
+                modalidade_terceirizada=None,
+                codigo_transportadora_independente=None,
+                ativo=True,
+                vigente_desde=date(2026, 1, 1),
+                criado_por=1,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(own_driver)
+            db.flush()
+
+            form = FormularioVersao(
+                id_formulario_versao=1,
+                id_setor=20,
+                codigo_formulario="ENTREGAS_DIARIAS",
+                versao=1,
+                hash_contrato="f" * 64,
+                status="PUBLICADO",
+                vigente_desde=now,
+                criado_por=1,
+                criado_em=now,
+                publicado_por=1,
+                publicado_em=now,
+            )
+            db.add(form)
+            db.flush()
+
+            # 1) Entrega confirmada de Agregado (id_pessoa=1)
+            l_agg = Lancamento(
+                id_lancamento=1,
+                codigo_lancamento=str(uuid4()),
+                id_setor=20,
+                chave_idempotencia=str(uuid4()),
+                criado_por=1,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(l_agg)
+            db.flush()
+            r_agg = LancamentoRevisao(
+                id_lancamento_revisao=1,
+                id_lancamento=l_agg.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=form.id_formulario_versao,
+                numero_revisao=1,
+                chave_idempotencia=str(uuid4()),
+                estado="ENVIADA",
+                hash_conteudo="b" * 64,
+                criado_por=1,
+                criado_em=now,
+                enviado_por=1,
+                enviado_em=now,
+            )
+            db.add(r_agg)
+            db.flush()
+            d_agg = EntregaDiaria(
+                id_entrega_diaria=1,
+                id_lancamento_revisao=r_agg.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                data_entrega=date(2026, 11, 4),
+                tipo_operacao="ENTREGA",
+                id_localidade=1,
+                quantidade_realizada=9,
+                quantidade_nao_realizada=1,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("1200.000"),
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(d_agg)
+            db.flush()
+            db.add(
+                EntregaParticipante(
+                    id_entrega_diaria=d_agg.id_entrega_diaria,
+                    id_pessoa=1,
+                    papel_participante="MOTORISTA",
+                    ordem=1,
+                )
+            )
+            db.add(
+                EntregaMotivo(
+                    id_entrega_diaria=d_agg.id_entrega_diaria,
+                    id_motivo_nao_entrega=1,
+                    tipo_operacao="ENTREGA",
+                    quantidade=1,
+                    codigo_cliente="999",
+                    observacao="Avaria leve",
+                )
+            )
+
+            # 2) Entrega confirmada de Frota Própria (deve ser ignorada)
+            d_own = EntregaDiaria(
+                id_entrega_diaria=2,
+                id_lancamento_revisao=r_agg.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                data_entrega=date(2026, 11, 4),
+                tipo_operacao="ENTREGA",
+                id_localidade=1,
+                quantidade_realizada=5,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("500.000"),
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(d_own)
+            db.flush()
+            db.add(
+                EntregaParticipante(
+                    id_entrega_diaria=d_own.id_entrega_diaria,
+                    id_pessoa=55,
+                    papel_participante="MOTORISTA",
+                    ordem=1,
+                )
+            )
+
+            # 3) Entrega em RASCUNHO (deve ser ignorada)
+            l_draft = Lancamento(
+                id_lancamento=2,
+                codigo_lancamento=str(uuid4()),
+                id_setor=20,
+                chave_idempotencia=str(uuid4()),
+                criado_por=1,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(l_draft)
+            db.flush()
+            r_draft = LancamentoRevisao(
+                id_lancamento_revisao=2,
+                id_lancamento=l_draft.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=form.id_formulario_versao,
+                numero_revisao=1,
+                chave_idempotencia=str(uuid4()),
+                estado="RASCUNHO",
+                hash_conteudo="c" * 64,
+                criado_por=1,
+                criado_em=now,
+            )
+            db.add(r_draft)
+            db.flush()
+            d_draft = EntregaDiaria(
+                id_entrega_diaria=3,
+                id_lancamento_revisao=r_draft.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                data_entrega=date(2026, 11, 5),
+                tipo_operacao="ENTREGA",
+                id_localidade=1,
+                quantidade_realizada=4,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("400.000"),
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(d_draft)
+            db.flush()
+            db.add(
+                EntregaParticipante(
+                    id_entrega_diaria=d_draft.id_entrega_diaria,
+                    id_pessoa=2,
+                    papel_participante="MOTORISTA",
+                    ordem=1,
+                )
+            )
+            db.commit()
+
+            # Antes de lançar o frete -> aparece apenas o Agregado como PENDENTE
+            queue_before = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+            )
+            self.assertEqual(queue_before.total, 1)
+            self.assertEqual(queue_before.total_pendentes, 1)
+            self.assertEqual(queue_before.total_lancados, 0)
+            item = queue_before.items[0]
+            self.assertEqual(item.tipo_transporte, "AGREGADO")
+            self.assertEqual(item.id_motorista, 1)
+            self.assertEqual(item.rota_cidade, "Macaé")
+            self.assertEqual(item.quantidade_entregas, 9)
+            self.assertEqual(item.quantidade_avarias, 1)
+            self.assertEqual(item.peso_total_kg, Decimal("1200.000"))
+            self.assertEqual(item.status_lancamento, "PENDENTE")
+
+            # Lança o frete correspondente -> sai de PENDENTE e vai para LANCADO
+            created = service.create_freight(
+                db,
+                payload=payload(
+                    data_servico=date(2026, 11, 4),
+                    tipo_transporte="AGREGADO",
+                    id_motorista_agregado=1,
+                    rota_cidade="Macaé",
+                    quantidade_entregas=9,
+                    quantidade_avarias=1,
+                    peso_kg="1200.000",
+                    valor_nota="15000.00",
+                    km_inicial="100.0",
+                    km_final="145.0",
+                ),
+                idempotency_key=uuid4(),
+                access=access(),
+            )
+
+            queue_pending = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+            )
+            self.assertEqual(queue_pending.total, 0)
+            self.assertEqual(queue_pending.total_pendentes, 0)
+            self.assertEqual(queue_pending.total_lancados, 1)
+
+            queue_launched = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="LANCADO",
+                busca="macae",
+            )
+            self.assertEqual(queue_launched.total, 1)
+            self.assertEqual(queue_launched.items[0].status_lancamento, "LANCADO")
+            self.assertEqual(queue_launched.items[0].quantidade_fretes_lancados, 1)
+            self.assertEqual(str(queue_launched.items[0].codigo_frete_principal), str(created.codigo_frete))
+
+            # Se cancelar o frete, volta a aparecer como PENDENTE
+            service.cancel_freight(
+                db,
+                codigo_frete=created.codigo_frete,
+                justificativa="Lançado com valor de nota incorreto",
+                idempotency_key=uuid4(),
+                access=access(),
+            )
+            queue_after_cancel = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+            )
+            self.assertEqual(queue_after_cancel.total_pendentes, 1)
+            self.assertEqual(queue_after_cancel.total_lancados, 0)
+
+            # 4) Segunda entrega com data de serviço mais antiga (02/11), porém lançada MAIS tarde (18:00)
+            later = datetime(2026, 11, 4, 18, 0, 0)
+            l_older_date_newer_launch = Lancamento(
+                id_lancamento=3,
+                codigo_lancamento=str(uuid4()),
+                id_setor=20,
+                chave_idempotencia=str(uuid4()),
+                criado_por=1,
+                criado_em=later,
+                atualizado_em=later,
+            )
+            db.add(l_older_date_newer_launch)
+            db.flush()
+            r_older_date_newer_launch = LancamentoRevisao(
+                id_lancamento_revisao=3,
+                id_lancamento=l_older_date_newer_launch.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=form.id_formulario_versao,
+                numero_revisao=1,
+                chave_idempotencia=str(uuid4()),
+                estado="ENVIADA",
+                hash_conteudo="d" * 64,
+                criado_por=1,
+                criado_em=later,
+                enviado_por=1,
+                enviado_em=later,
+            )
+            db.add(r_older_date_newer_launch)
+            db.flush()
+            d_older_date = EntregaDiaria(
+                id_entrega_diaria=4,
+                id_lancamento_revisao=r_older_date_newer_launch.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                data_entrega=date(2026, 11, 2),
+                tipo_operacao="ENTREGA",
+                id_localidade=1,
+                quantidade_realizada=6,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("800.000"),
+                criado_em=later,
+                atualizado_em=later,
+            )
+            db.add(d_older_date)
+            db.flush()
+            db.add(
+                EntregaParticipante(
+                    id_entrega_diaria=d_older_date.id_entrega_diaria,
+                    id_pessoa=2,
+                    papel_participante="MOTORISTA",
+                    ordem=1,
+                )
+            )
+            db.commit()
+
+            # Padrão (lancamento_desc): lançado às 18h (data 02/11) vem ANTES do lançado às 14h (data 04/11)
+            by_recent = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+            )
+            self.assertEqual([i.data_servico for i in by_recent.items], [date(2026, 11, 2), date(2026, 11, 4)])
+
+            # lancamento_asc: mais antigo primeiro
+            by_oldest = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+                ordenacao="lancamento_asc",
+            )
+            self.assertEqual([i.data_servico for i in by_oldest.items], [date(2026, 11, 4), date(2026, 11, 2)])
+
+            # data_desc: data do serviço mais nova primeiro (04/11 antes de 02/11)
+            by_date_desc = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+                ordenacao="data_desc",
+            )
+            self.assertEqual([i.data_servico for i in by_date_desc.items], [date(2026, 11, 4), date(2026, 11, 2)])
+
+            # data_asc: data do serviço mais antiga primeiro (02/11 antes de 04/11)
+            by_date_asc = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 1),
+                data_ate=date(2026, 11, 10),
+                status_lancamento="PENDENTE",
+                ordenacao="data_asc",
+            )
+            self.assertEqual([i.data_servico for i in by_date_asc.items], [date(2026, 11, 2), date(2026, 11, 4)])
+        finally:
+            db.close()
+            engine.dispose()

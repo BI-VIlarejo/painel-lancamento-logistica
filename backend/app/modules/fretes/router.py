@@ -15,6 +15,9 @@ from .schemas import (
     FreightAggregateDriverOption,
     FreightCancelRequest,
     FreightCarrierDriverOption,
+    FreightDeliveryQueueFilterStatus,
+    FreightDeliveryQueuePage,
+    FreightDeliveryQueueSort,
     FreightDeliverySummary,
     FreightHistoryFilterOptions,
     FreightInput,
@@ -130,6 +133,36 @@ def get_delivery_summary(
         data_servico=data_servico,
         id_motorista=id_motorista,
         access=access,
+    )
+
+
+@router.get("/pending-deliveries", response_model=FreightDeliveryQueuePage)
+def get_pending_delivery_freights(
+    db: DatabaseSession,
+    response: Response,
+    access: AuthorizationContext = Depends(_create_access),  # noqa: B008
+    data_de: date | None = None,
+    data_ate: date | None = None,
+    tipo_transporte: Literal["AGREGADO", "TRANSPORTADORA"] | None = None,
+    status_lancamento: FreightDeliveryQueueFilterStatus = "PENDENTE",
+    ordenacao: FreightDeliveryQueueSort = "lancamento_desc",
+    busca: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> FreightDeliveryQueuePage:
+    """Lista entregas terceirizadas confirmadas pelo Suporte para completar como frete."""
+    _no_store(response)
+    return service.list_pending_delivery_freights(
+        db,
+        access=access,
+        data_de=data_de,
+        data_ate=data_ate,
+        tipo_transporte=tipo_transporte,
+        status_lancamento=status_lancamento,
+        ordenacao=ordenacao,
+        busca=busca,
+        limit=limit,
+        offset=offset,
     )
 
 

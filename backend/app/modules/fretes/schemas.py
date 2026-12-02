@@ -11,6 +11,14 @@ from .tariff_catalog import normalize_label
 
 type FreightStatus = Literal["CALCULADO", "PENDENTE_CONFERENCIA"]
 type FreightInputTransportType = Literal["AGREGADO", "TRANSPORTADORA"]
+type FreightDeliveryQueueStatus = Literal["PENDENTE", "LANCADO"]
+type FreightDeliveryQueueFilterStatus = Literal["PENDENTE", "LANCADO", "TODOS"]
+type FreightDeliveryQueueSort = Literal[
+    "lancamento_desc",
+    "lancamento_asc",
+    "data_desc",
+    "data_asc",
+]
 type TransportType = Literal["PROPRIO", "AGREGADO", "TRANSPORTADORA"]
 type PaymentTransportType = Literal["AGREGADO", "TRANSPORTADORA"]
 PaymentSettlementStatus = Literal["SOLICITADO", "PAGO", "ESTORNADO"]
@@ -864,3 +872,39 @@ class FreightDeliverySummary(BaseModel):
     quantidade_avarias: int
     quantidade_registros: int
     peso_total_kg: Decimal | None
+
+
+class FreightDeliveryQueueItem(BaseModel):
+    """Serviço terceirizado vindo de Entregas (Suporte) disponível para virar frete."""
+
+    chave_item: str
+    data_servico: date
+    tipo_transporte: FreightInputTransportType
+    id_motorista: int
+    nome_motorista: str
+    codigo_transportadora: CarrierSource | None = None
+    nome_transportadora: str | None = None
+    rota_cidade: str
+    cidades: list[str]
+    quantidade_entregas: int
+    quantidade_nao_realizadas: int
+    quantidade_avarias: int
+    quantidade_registros: int
+    peso_total_kg: Decimal | None
+    peso_completo: bool
+    status_lancamento: FreightDeliveryQueueStatus
+    quantidade_fretes_lancados: int
+    codigo_frete_principal: UUID | None = None
+    valor_frete_pago_principal: Decimal | None = None
+    ultima_atualizacao_em: datetime | None = None
+
+
+class FreightDeliveryQueuePage(BaseModel):
+    """Página da fila de entregas confirmadas do Suporte para lançamento de fretes."""
+
+    items: list[FreightDeliveryQueueItem]
+    total: int
+    total_pendentes: int
+    total_lancados: int
+    limit: int
+    offset: int

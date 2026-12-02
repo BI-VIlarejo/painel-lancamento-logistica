@@ -334,6 +334,204 @@ def get_driver_delivery_summary(
     return route, cities, quantity, damage_count, delivery_count, weight
 
 
+def list_confirmed_third_party_delivery_rows(
+    db: Session,
+    *,
+    data_de: date | None,
+    data_ate: date | None,
+) -> list[
+    tuple[
+        int,
+        date,
+        str,
+        int,
+        int,
+        Decimal | None,
+        str,
+        int,
+        str,
+        str | None,
+        str | None,
+        datetime | None,
+    ]
+]:
+    """Lista entregas confirmadas do Suporte feitas por motoristas terceirizados."""
+    current_revision = aliased(LancamentoRevisao)
+    any_revision = aliased(LancamentoRevisao)
+    latest_revision_number = (
+        select(func.max(any_revision.numero_revisao))
+        .where(any_revision.id_lancamento == Lancamento.id_lancamento)
+        .correlate(Lancamento)
+        .scalar_subquery()
+    )
+    city = func.coalesce(
+        func.nullif(func.trim(Localidade.cidade), ""),
+        Localidade.nome_localidade,
+    )
+    confirmed_at = func.coalesce(
+        current_revision.aprovado_em,
+        current_revision.enviado_em,
+        current_revision.criado_em,
+    )
+    statement = (
+        select(
+            EntregaDiaria.id_entrega_diaria,
+            EntregaDiaria.data_entrega,
+            city,
+            EntregaDiaria.quantidade_realizada,
+            EntregaDiaria.quantidade_nao_realizada,
+            EntregaDiaria.peso_total_kg,
+            Pessoa.codigo_pessoa,
+            Pessoa.id_pessoa,
+            Pessoa.nome_exibicao,
+            Pessoa.modalidade_terceirizada,
+            Pessoa.codigo_transportadora_independente,
+            confirmed_at,
+        )
+        .select_from(EntregaDiaria)
+        .join(
+            EntregaParticipante,
+            EntregaParticipante.id_entrega_diaria == EntregaDiaria.id_entrega_diaria,
+        )
+        .join(Pessoa, Pessoa.id_pessoa == EntregaParticipante.id_pessoa)
+        .join(
+            current_revision,
+            current_revision.id_lancamento_revisao == EntregaDiaria.id_lancamento_revisao,
+        )
+        .join(Lancamento, Lancamento.id_lancamento == current_revision.id_lancamento)
+        .join(
+            FormularioVersao,
+            FormularioVersao.id_formulario_versao == current_revision.id_formulario_versao,
+        )
+        .join(Setor, Setor.id_setor == Lancamento.id_setor)
+        .join(Localidade, Localidade.id_localidade == EntregaDiaria.id_localidade)
+        .where(
+            EntregaParticipante.papel_participante == "MOTORISTA",
+            Pessoa.tipo_funcao == "MOTORISTA",
+            Pessoa.tipo_transporte_entrega == "TERCEIRIZADA",
+            Pessoa.modalidade_terceirizada.in_(
+                ("AGREGADO", "TRANSPORTADORA_INDEPENDENTE")
+            ),
+            EntregaDiaria.tipo_operacao == "ENTREGA",
+            current_revision.numero_revisao == latest_revision_number,
+            current_revision.estado.in_(("ENVIADA", "APROVADA")),
+            FormularioVersao.codigo_formulario == "ENTREGAS_DIARIAS",
+            FormularioVersao.id_setor == Lancamento.id_setor,
+            Setor.codigo == DELIVERY_SECTOR_CODE,
+            Setor.ativo.is_(True),
+            or_(
+                EntregaDiaria.quantidade_realizada > 0,
+                EntregaDiaria.quantidade_nao_realizada > 0,
+            ),
+        )
+        .distinct()
+    )
+    if data_de is not None:
+        statement = statement.where(EntregaDiaria.data_entrega >= data_de)
+    if data_ate is not None:
+        statement = statement.where(EntregaDiaria.data_entrega <= data_ate)
+    statement = statement.order_by(
+        EntregaDiaria.data_entrega.desc(),
+        EntregaDiaria.id_entrega_diaria.asc(),
+    )
+    rows = db.execute(statement).all()
+    return [tuple(row) for row in rows]  # type: ignore[misc]
+
+
+def list_delivery_damage_counts(
+    db: Session,
+    *,
+    delivery_ids: list[int],
+) -> dict[int, int]:
+    """Conta ocorrências de avaria em lote para um conjunto de entregas."""
+    if not delivery_ids:
+        return {}
+    counts: dict[int, int] = {}
+    batch_size = 500
+    for offset in range(0, len(delivery_ids), batch_size):
+        batch = delivery_ids[offset : offset + batch_size]
+        rows = db.execute(
+            select(
+                EntregaMotivo.id_entrega_diaria,
+                func.coalesce(func.sum(EntregaMotivo.quantidade), 0),
+            )
+            .select_from(EntregaMotivo)
+            .join(
+                MotivoNaoEntrega,
+                MotivoNaoEntrega.id_motivo_nao_entrega
+                == EntregaMotivo.id_motivo_nao_entrega,
+            )
+            .where(
+                EntregaMotivo.id_entrega_diaria.in_(batch),
+                EntregaMotivo.tipo_operacao == "ENTREGA",
+                MotivoNaoEntrega.codigo_motivo == "AVARIA",
+            )
+            .group_by(EntregaMotivo.id_entrega_diaria)
+        ).all()
+        for delivery_id, total in rows:
+            counts[int(delivery_id)] = int(total or 0)
+    return counts
+
+
+def list_drivers_by_codes(
+    db: Session,
+    *,
+    person_codes: list[str],
+) -> list[Pessoa]:
+    """Carrega todas as versões de motoristas terceirizados para os códigos informados."""
+    if not person_codes:
+        return []
+    rows: list[Pessoa] = []
+    batch_size = 500
+    for offset in range(0, len(person_codes), batch_size):
+        batch = person_codes[offset : offset + batch_size]
+        rows.extend(
+            db.scalars(
+                select(Pessoa)
+                .where(
+                    Pessoa.codigo_pessoa.in_(batch),
+                    Pessoa.tipo_funcao == "MOTORISTA",
+                    Pessoa.tipo_transporte_entrega == "TERCEIRIZADA",
+                    Pessoa.modalidade_terceirizada.in_(
+                        ("AGREGADO", "TRANSPORTADORA_INDEPENDENTE")
+                    ),
+                )
+                .order_by(Pessoa.vigente_desde.desc(), Pessoa.id_pessoa.desc())
+            ).all()
+        )
+    return rows
+
+
+def list_active_freights_with_driver_codes(
+    db: Session,
+    *,
+    id_setor: int,
+    data_de: date,
+    data_ate: date,
+) -> list[tuple[Frete, str]]:
+    """Lista fretes ativos (não cancelados) do período associados ao codigo_pessoa do motorista."""
+    cancelled_ids = select(FreteEvento.id_frete).where(
+        FreteEvento.tipo_evento == "FRETE_CANCELADO"
+    )
+    driver_id_expr = func.coalesce(
+        Frete.id_motorista_agregado,
+        Frete.id_motorista_transportadora,
+    )
+    statement = (
+        select(Frete, Pessoa.codigo_pessoa)
+        .join(Pessoa, Pessoa.id_pessoa == driver_id_expr)
+        .where(
+            Frete.id_setor == id_setor,
+            Frete.tipo_transporte.in_(("AGREGADO", "TRANSPORTADORA")),
+            Frete.data_servico >= data_de,
+            Frete.data_servico <= data_ate,
+            Frete.id_frete.not_in(cancelled_ids),
+        )
+        .order_by(Frete.criado_em.desc(), Frete.id_frete.desc())
+    )
+    return [(row[0], str(row[1])) for row in db.execute(statement).all()]
+
+
 def get_freight_by_idempotency_key(
     db: Session,
     *,
