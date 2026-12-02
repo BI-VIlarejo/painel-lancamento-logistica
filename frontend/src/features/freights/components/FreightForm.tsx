@@ -11,6 +11,7 @@ import type {
   FreightInput,
   FreightAggregateDriverOption,
   FreightCarrierDriverOption,
+  FreightDeliveryQueueItem,
   FreightDeliverySummary,
   FreightQuoteResponse,
   FreightResponse,
@@ -52,6 +53,8 @@ type Props = {
   onCreated: (freight: FreightResponse) => void;
   initialFreight?: FreightResponse;
   onUpdated?: (freight: FreightResponse) => void;
+  prefillDelivery?: FreightDeliveryQueueItem;
+  onCancel?: () => void;
 };
 
 function normalizeAreaName(value: string): string {
@@ -128,6 +131,59 @@ function valuesFromFreight(freight: FreightResponse): FormValues {
     adicionais_jit: freight.adicionais_jit,
     tipo_caminhao: freight.tipo_caminhao ?? "",
     carro_apoio: freight.carro_apoio ?? "",
+  };
+}
+
+function valuesFromDelivery(
+  delivery: FreightDeliveryQueueItem,
+  options: FreightTariffOptions,
+): FormValues {
+  const base = emptyValues(options);
+  const parsedWeight = numericValue(delivery.peso_total_kg);
+  const weightText = parsedWeight !== null && parsedWeight > 0 ? String(delivery.peso_total_kg) : "";
+
+  if (delivery.tipo_transporte === "TRANSPORTADORA") {
+    const tariffSource: FreightTariffSource | "" = delivery.codigo_transportadora ?? "";
+    const inferredCodes = tariffSource === "JUST_IN_TIME"
+      ? inferJustInTimeZones(delivery.cidades, options)
+      : [];
+    const allJitZones = options.zonas_just_in_time.flatMap((region) => region.subzonas);
+    const inferredNames = allJitZones
+      .filter((zone) => inferredCodes.includes(zone.codigo))
+      .map((zone) => zone.nome);
+    const resolvedRoute = tariffSource === "JUST_IN_TIME" && inferredCodes.length > 0
+      ? (inferredNames.length > 1 ? "JUST IN TIME" : inferredNames[0] ?? delivery.rota_cidade)
+      : delivery.rota_cidade;
+
+    return {
+      ...base,
+      data_servico: delivery.data_servico,
+      tipo_transporte: "TRANSPORTADORA",
+      nome_transportador: delivery.nome_transportadora ?? "",
+      id_motorista_agregado: "",
+      id_motorista_transportadora: String(delivery.id_motorista),
+      codigo_fonte_tarifa: tariffSource,
+      rota_cidade: resolvedRoute,
+      quantidade_entregas: String(delivery.quantidade_entregas),
+      peso_kg: weightText || "0",
+      quantidade_avarias: String(delivery.quantidade_avarias),
+      codigo_zona_jit: inferredCodes[0] ?? "",
+      codigos_zonas_jit: inferredCodes,
+    };
+  }
+
+  return {
+    ...base,
+    data_servico: delivery.data_servico,
+    tipo_transporte: "AGREGADO",
+    nome_transportador: delivery.nome_motorista,
+    id_motorista_agregado: String(delivery.id_motorista),
+    id_motorista_transportadora: "",
+    codigo_fonte_tarifa: "AGREGADOS_CD",
+    rota_cidade: delivery.rota_cidade,
+    quantidade_entregas: String(delivery.quantidade_entregas),
+    peso_kg: weightText,
+    quantidade_avarias: String(delivery.quantidade_avarias),
   };
 }
 
@@ -237,9 +293,11 @@ function payloadFromValues(values: FormValues, jitZoneNames: string[] = []): Fre
 }
 
 /** Formulário do lançamento, incluindo leitura do hodômetro e cotação da tarifa. */
-export function FreightForm({ options, onCreated, initialFreight, onUpdated }: Props) {
+export function FreightForm({ options, onCreated, initialFreight, onUpdated, prefillDelivery, onCancel }: Props) {
   const { user } = useAuth();
-  const draftKey = `lancamento-logistica:draft:freight:${user?.id_usuario}:${initialFreight?.codigo_frete ?? "new"}`;
+  const draftScope = initialFreight?.codigo_frete
+    ?? (prefillDelivery ? `queue:${prefillDelivery.chave_item}` : "new");
+  const draftKey = `lancamento-logistica:draft:freight:${user?.id_usuario}:${draftScope}`;
   const [restored] = useState(() => readSessionDraft<{ values: FormValues; idempotency: { signature: string; key: string } | null }>(draftKey));
   const dateId = useId();
   const transportTypeId = useId();
@@ -273,19 +331,40 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated }: P
       }
       return draft;
     }
-    return initialFreight ? valuesFromFreight(initialFreight) : emptyValues(options);
+    return initialFreight
+      ? valuesFromFreight(initialFreight)
+      : prefillDelivery
+        ? valuesFromDelivery(prefillDelivery, options)
+        : emptyValues(options);
   });
   const initialDriverId = values.tipo_transporte === "AGREGADO"
     ? values.id_motorista_agregado
     : values.id_motorista_transportadora;
-  const preserveSummaryFor = useRef(restored || initialFreight ? `${values.tipo_transporte}:${values.data_servico}:${initialDriverId}` : "");
+  const preserveSummaryFor = useRef(
+    restored || initialFreight || prefillDelivery
+      ? `${values.tipo_transporte}:${values.data_servico}:${initialDriverId}`
+      : "",
+  );
   const [aggregateDrivers, setAggregateDrivers] = useState<FreightAggregateDriverOption[]>([]);
   const [driversLoading, setDriversLoading] = useState(false);
   const [driversError, setDriversError] = useState("");
   const [carrierDrivers, setCarrierDrivers] = useState<FreightCarrierDriverOption[]>([]);
   const [carrierDriversLoading, setCarrierDriversLoading] = useState(false);
   const [carrierDriversError, setCarrierDriversError] = useState("");
-  const [deliverySummary, setDeliverySummary] = useState<FreightDeliverySummary | null>(null);
+  const [deliverySummary, setDeliverySummary] = useState<FreightDeliverySummary | null>(() =>
+    prefillDelivery
+      ? {
+          id_motorista: prefillDelivery.id_motorista,
+          data_servico: prefillDelivery.data_servico,
+          rota_cidade: prefillDelivery.rota_cidade,
+          cidades: prefillDelivery.cidades,
+          quantidade_entregas: prefillDelivery.quantidade_entregas,
+          quantidade_avarias: prefillDelivery.quantidade_avarias,
+          quantidade_registros: prefillDelivery.quantidade_registros,
+          peso_total_kg: prefillDelivery.peso_total_kg,
+        }
+      : null,
+  );
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [quote, setQuote] = useState<FreightQuoteResponse | null>(null);
@@ -378,7 +457,11 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated }: P
     }
     const transportType = values.tipo_transporte;
     let active = true;
-    setDeliverySummary(null);
+    setDeliverySummary((current) =>
+      current && current.id_motorista === idMotorista && current.data_servico === values.data_servico
+        ? current
+        : null,
+    );
     setSummaryLoading(true);
     setSummaryError("");
     void freightsApi.deliverySummary(values.data_servico, idMotorista)
@@ -827,7 +910,7 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated }: P
             <small>{summaryMatches && deliverySummary.quantidade_registros ? "Preenchida pelas Entregas; confira e altere se necessário." : "Informe a quantidade manualmente."}</small>
           </label>
           <label className={cx(styles, "field")} htmlFor={weightId}>Peso total (kg)
-            <input id={weightId} inputMode="decimal" type="text" value={values.peso_kg} onChange={(event) => update("peso_kg", event.target.value)} required disabled={busy || summaryLoading || (values.tipo_transporte === "AGREGADO" && !aggregateSummaryMatches)} />
+            <input id={weightId} inputMode="decimal" type="text" placeholder="Ex.: 1250" value={values.peso_kg} onChange={(event) => update("peso_kg", event.target.value)} required disabled={busy || summaryLoading || (values.tipo_transporte === "AGREGADO" && !aggregateSummaryMatches)} />
             <small>{deliveryWeightAvailable ? "Preenchido pelas Entregas; confira e altere se necessário." : "Sem peso nas Entregas? Informe o total manualmente."}</small>
           </label>
           <label className={cx(styles, "field")} htmlFor={invoiceId}>
@@ -874,9 +957,14 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated }: P
       <div className={cx(styles, "form-actions")}>
         <span>Confira o valor bruto calculado antes de registrar.</span>
         <div>
+          {onCancel && (
+            <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={onCancel} disabled={busy}>
+              Voltar para a fila
+            </button>
+          )}
           <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => { void simulate(); }} disabled={busy || driversLoading || summaryLoading}>{busyAction === "quote" ? "Calculando..." : "Simular cálculo"}</button>
           <button className={cx(styles, commonStyles, "button button-primary")} type="submit" disabled={busy || driversLoading || summaryLoading}>
-            {busyAction === "submit" ? (initialFreight ? "Salvando..." : "Registrando...") : pendingConfirm ? (initialFreight ? "Confirmar valor e salvar" : "Confirmar valor e registrar") : initialFreight ? "Salvar alterações" : "Registrar frete"}
+            {busyAction === "submit" ? (initialFreight ? "Salvando..." : "Registrando...") : pendingConfirm ? (initialFreight ? "Confirmar valor e salvar" : "Confirmar valor e registrar") : initialFreight ? "Salvar alterações" : prefillDelivery ? "Finalizar e registrar frete" : "Registrar frete"}
           </button>
         </div>
       </div>

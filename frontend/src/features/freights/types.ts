@@ -61,6 +61,57 @@ export type FreightDeliverySummary = {
   peso_total_kg: DecimalValue | null;
 };
 
+export type FreightDeliveryQueueStatus = "PENDENTE" | "LANCADO";
+export type FreightDeliveryQueueFilterStatus = "TODOS" | FreightDeliveryQueueStatus;
+export type FreightDeliveryQueueSort =
+  | "lancamento_desc"
+  | "lancamento_asc"
+  | "data_desc"
+  | "data_asc";
+
+export type FreightDeliveryQueueItem = {
+  chave_item: string;
+  data_servico: string;
+  tipo_transporte: FreightTransportType;
+  id_motorista: number;
+  nome_motorista: string;
+  codigo_transportadora: FreightCarrierSource | null;
+  nome_transportadora: string | null;
+  rota_cidade: string;
+  cidades: string[];
+  quantidade_entregas: number;
+  quantidade_nao_realizadas: number;
+  quantidade_avarias: number;
+  quantidade_registros: number;
+  peso_total_kg: DecimalValue | null;
+  peso_completo: boolean;
+  status_lancamento: FreightDeliveryQueueStatus;
+  quantidade_fretes_lancados: number;
+  codigo_frete_principal: string | null;
+  valor_frete_pago_principal: DecimalValue | null;
+  ultima_atualizacao_em: string | null;
+};
+
+export type FreightDeliveryQueuePage = {
+  items: FreightDeliveryQueueItem[];
+  total: number;
+  total_pendentes: number;
+  total_lancados: number;
+  limit: number;
+  offset: number;
+};
+
+export type FreightDeliveryQueueFilters = {
+  data_de?: string;
+  data_ate?: string;
+  tipo_transporte?: FreightTransportType | "TODOS";
+  status_lancamento?: FreightDeliveryQueueFilterStatus;
+  ordenacao?: FreightDeliveryQueueSort;
+  busca?: string;
+  limit?: number;
+  offset?: number;
+};
+
 /** Subzona tarifária JUST IN TIME com as áreas atendidas. */
 export type JustInTimeZoneOption = FreightCatalogOption & {
   areas: string;

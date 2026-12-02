@@ -591,7 +591,7 @@ export function FreightHistoryPage({ onNavigate, canCreate, canViewPayments }: P
           {canViewPayments && <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => onNavigate("/fretes/pagamentos")}>Pagamentos</button>}
           <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => void exportHistory()} disabled={loading || total === 0 || exportingHistory}>{exportingHistory ? "Preparando histórico…" : "Exportar histórico"}</button>
           {canCreate && <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => setImportOpen(true)}>Importar planilha</button>}
-          {canCreate && <button className={cx(styles, commonStyles, "button button-primary")} type="button" onClick={() => onNavigate("/fretes")}>+ Lançar frete</button>}
+          {canCreate && <button className={cx(styles, commonStyles, "button button-primary")} type="button" onClick={() => onNavigate("/fretes")}>Tratativa de frete</button>}
         </div>
       </header>
 
@@ -616,7 +616,7 @@ export function FreightHistoryPage({ onNavigate, canCreate, canViewPayments }: P
 
       <section className={cx(styles, "table-card")} aria-label="Lançamentos de frete">
         {loading ? <div className={cx(styles, commonStyles, "history-loading")}><span className={cx(styles, commonStyles, "spinner spinner-green")} />Carregando histórico...</div>
-          : items.length === 0 ? <div className={cx(styles, "empty-state")}><span className={cx(styles, commonStyles, "empty-state-icon")}>↗</span><h2>Nenhum frete neste período</h2><p>Altere as datas ou registre um novo serviço.</p>{canCreate && <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => onNavigate("/fretes")}>Lançar frete</button>}</div>
+          : items.length === 0 ? <div className={cx(styles, "empty-state")}><span className={cx(styles, commonStyles, "empty-state-icon")}>↗</span><h2>Nenhum frete neste período</h2><p>Altere as datas ou registre um novo serviço.</p>{canCreate && <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => onNavigate("/fretes")}>Tratativa de frete</button>}</div>
             : <div ref={historyTableRef} className={cx(styles, commonStyles, "data-table-scroll history-table-scroll")} role="region" aria-label="Tabela do histórico de fretes" tabIndex={0}><table className={cx(styles, commonStyles, "data-table", "freight-table")}><thead><tr><th>Data</th><th>Transporte / responsável</th><th>Rota e volume</th><th>Hodômetro</th><th>Valores</th><th>Ações</th></tr></thead><tbody>{items.map((item) => <FreightRow
               item={item}
               key={item.id_frete}

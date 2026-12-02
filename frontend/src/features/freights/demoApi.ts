@@ -3,6 +3,9 @@ import type {
   FreightHistoryFilterOptions,
   FreightAggregateDriverOption,
   FreightCarrierDriverOption,
+  FreightDeliveryQueueFilters,
+  FreightDeliveryQueueItem,
+  FreightDeliveryQueuePage,
   FreightDeliverySummary,
   HistoricalFreightEditDriverOption,
   FreightInput,
@@ -761,6 +764,32 @@ export const freightsDemoApi = {
     await pause();
     const registered = idMotorista === 501 || carrierDriverExamples.some((driver) => driver.id_motorista === idMotorista);
     if (!registered) throw new Error("Motorista não encontrado no cadastro.");
+    const today = demoTodayIso();
+    const yesterday = demoAddDays(today, -1);
+    if (idMotorista === 701 && dataServico === today) {
+      return {
+        id_motorista: idMotorista,
+        data_servico: dataServico,
+        rota_cidade: "Cabo Frio",
+        cidades: ["Cabo Frio"],
+        quantidade_entregas: 14,
+        quantidade_avarias: 0,
+        quantidade_registros: 1,
+        peso_total_kg: "3120.000",
+      };
+    }
+    if (idMotorista === 601 && dataServico === yesterday) {
+      return {
+        id_motorista: idMotorista,
+        data_servico: dataServico,
+        rota_cidade: "Barra da Tijuca",
+        cidades: ["Barra da Tijuca"],
+        quantidade_entregas: 8,
+        quantidade_avarias: 1,
+        quantidade_registros: 1,
+        peso_total_kg: "940.000",
+      };
+    }
     return {
       id_motorista: idMotorista,
       data_servico: dataServico,
@@ -770,6 +799,165 @@ export const freightsDemoApi = {
       quantidade_avarias: 2,
       quantidade_registros: 1,
       peso_total_kg: "2250.000",
+    };
+  },
+
+  async pendingDeliveries(
+    filters: FreightDeliveryQueueFilters = {},
+  ): Promise<FreightDeliveryQueuePage> {
+    await pause();
+    const today = demoTodayIso();
+    const yesterday = demoAddDays(today, -1);
+    const twoDaysAgo = demoAddDays(today, -2);
+    const nowMs = Date.now();
+    const activeFreights = readFreights().filter((item) => !item.cancelado);
+
+    const seed: Array<Omit<FreightDeliveryQueueItem, "status_lancamento" | "quantidade_fretes_lancados" | "codigo_frete_principal" | "valor_frete_pago_principal">> = [
+      {
+        chave_item: `${today}:501`,
+        data_servico: today,
+        tipo_transporte: "AGREGADO",
+        id_motorista: 501,
+        nome_motorista: "João da Silva",
+        codigo_transportadora: null,
+        nome_transportadora: null,
+        rota_cidade: "Macaé",
+        cidades: ["Macaé"],
+        quantidade_entregas: 18,
+        quantidade_nao_realizadas: 1,
+        quantidade_avarias: 2,
+        quantidade_registros: 1,
+        peso_total_kg: "2250.000",
+        peso_completo: true,
+        ultima_atualizacao_em: new Date(nowMs - 45 * 60_000).toISOString(),
+      },
+      {
+        chave_item: `${today}:701`,
+        data_servico: today,
+        tipo_transporte: "TRANSPORTADORA",
+        id_motorista: 701,
+        nome_motorista: "Motorista Paulo Cruz",
+        codigo_transportadora: "PAULO_CRUZ",
+        nome_transportadora: "Paulo Cruz",
+        rota_cidade: "Cabo Frio",
+        cidades: ["Cabo Frio"],
+        quantidade_entregas: 14,
+        quantidade_nao_realizadas: 0,
+        quantidade_avarias: 0,
+        quantidade_registros: 1,
+        peso_total_kg: "3120.000",
+        peso_completo: true,
+        ultima_atualizacao_em: new Date(nowMs - 2 * 60 * 60_000).toISOString(),
+      },
+      {
+        chave_item: `${yesterday}:601`,
+        data_servico: yesterday,
+        tipo_transporte: "TRANSPORTADORA",
+        id_motorista: 601,
+        nome_motorista: "Motorista Just In Time",
+        codigo_transportadora: "JUST_IN_TIME",
+        nome_transportadora: "JUST IN TIME",
+        rota_cidade: "Barra da Tijuca",
+        cidades: ["Barra da Tijuca"],
+        quantidade_entregas: 8,
+        quantidade_nao_realizadas: 1,
+        quantidade_avarias: 1,
+        quantidade_registros: 1,
+        peso_total_kg: "940.000",
+        peso_completo: true,
+        ultima_atualizacao_em: new Date(nowMs - 10 * 60_000).toISOString(),
+      },
+      {
+        chave_item: `${twoDaysAgo}:501`,
+        data_servico: twoDaysAgo,
+        tipo_transporte: "AGREGADO",
+        id_motorista: 501,
+        nome_motorista: "João da Silva",
+        codigo_transportadora: null,
+        nome_transportadora: null,
+        rota_cidade: "Rio das Ostras",
+        cidades: ["Rio das Ostras", "Macaé"],
+        quantidade_entregas: 11,
+        quantidade_nao_realizadas: 0,
+        quantidade_avarias: 0,
+        quantidade_registros: 2,
+        peso_total_kg: null,
+        peso_completo: false,
+        ultima_atualizacao_em: new Date(nowMs - 18 * 60 * 60_000).toISOString(),
+      },
+    ];
+
+    const search = filters.busca ? normalizeLabel(filters.busca) : "";
+    const enriched: FreightDeliveryQueueItem[] = seed
+      .filter((item) => dateInRange(item.data_servico, filters.data_de, filters.data_ate))
+      .filter((item) => !filters.tipo_transporte || filters.tipo_transporte === "TODOS" || item.tipo_transporte === filters.tipo_transporte)
+      .filter((item) => {
+        if (!search) return true;
+        const haystack = normalizeLabel(
+          `${item.nome_motorista} ${item.nome_transportadora ?? ""} ${item.rota_cidade} ${item.cidades.join(" ")}`,
+        );
+        return haystack.includes(search);
+      })
+      .map((item) => {
+        const matched = activeFreights.filter((freight) =>
+          freight.data_servico === item.data_servico
+          && (freight.id_motorista_agregado === item.id_motorista
+            || freight.id_motorista_transportadora === item.id_motorista),
+        );
+        const primary = matched[0] ?? null;
+        const timestamps = [item.ultima_atualizacao_em, ...matched.map((freight) => freight.criado_em)]
+          .filter((value): value is string => Boolean(value))
+          .sort((a, b) => Date.parse(b) - Date.parse(a));
+        return {
+          ...item,
+          status_lancamento: matched.length > 0 ? "LANCADO" : "PENDENTE",
+          quantidade_fretes_lancados: matched.length,
+          codigo_frete_principal: primary?.codigo_frete ?? null,
+          valor_frete_pago_principal: primary?.valor_frete_pago ?? null,
+          ultima_atualizacao_em: timestamps[0] ?? item.ultima_atualizacao_em,
+        };
+      });
+
+    const totalPendentes = enriched.filter((item) => item.status_lancamento === "PENDENTE").length;
+    const totalLancados = enriched.filter((item) => item.status_lancamento === "LANCADO").length;
+    const statusFilter = filters.status_lancamento ?? "PENDENTE";
+    const visible = (statusFilter === "TODOS"
+      ? [...enriched]
+      : enriched.filter((item) => item.status_lancamento === statusFilter));
+
+    const sortOrder = filters.ordenacao ?? "lancamento_desc";
+    const ts = (value: string | null) => (value ? Date.parse(value) || 0 : 0);
+    visible.sort((left, right) => {
+      if (sortOrder === "data_desc") {
+        return right.data_servico.localeCompare(left.data_servico)
+          || ts(right.ultima_atualizacao_em) - ts(left.ultima_atualizacao_em)
+          || left.nome_motorista.localeCompare(right.nome_motorista, "pt-BR");
+      }
+      if (sortOrder === "data_asc") {
+        return left.data_servico.localeCompare(right.data_servico)
+          || ts(left.ultima_atualizacao_em) - ts(right.ultima_atualizacao_em)
+          || left.nome_motorista.localeCompare(right.nome_motorista, "pt-BR");
+      }
+      if (sortOrder === "lancamento_asc") {
+        return ts(left.ultima_atualizacao_em) - ts(right.ultima_atualizacao_em)
+          || left.data_servico.localeCompare(right.data_servico)
+          || left.nome_motorista.localeCompare(right.nome_motorista, "pt-BR");
+      }
+      return ts(right.ultima_atualizacao_em) - ts(left.ultima_atualizacao_em)
+        || right.data_servico.localeCompare(left.data_servico)
+        || left.nome_motorista.localeCompare(right.nome_motorista, "pt-BR");
+    });
+
+    const limit = filters.limit ?? 50;
+    const offset = filters.offset ?? 0;
+
+    return {
+      items: visible.slice(offset, offset + limit),
+      total: visible.length,
+      total_pendentes: totalPendentes,
+      total_lancados: totalLancados,
+      limit,
+      offset,
     };
   },
 

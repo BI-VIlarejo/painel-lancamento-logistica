@@ -212,7 +212,7 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
             {
               id: "freight-launch",
               path: "/fretes",
-              label: "Lançar frete",
+              label: "Tratativa de frete",
               visible: canCreateFreights && hasScopedSectorPermission(transportSectorId, ["FRETES:CRIAR"]),
               icon: <svg viewBox="0 0 24 24"><path d="M3 7h11v10H3zM14 10h4l3 3v4h-7z" /><circle cx="7" cy="18" r="1.7" /><circle cx="18" cy="18" r="1.7" /><path d="M7 4v6M4 7h6" /></svg>,
             },
@@ -392,7 +392,7 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
             : path === "/trocar-senha"
               ? "Minha senha"
               : path === "/fretes"
-                ? "Lançar frete"
+                ? "Tratativa de frete"
                 : path === "/fretes/historico"
                   ? "Histórico de fretes"
                   : path === "/fretes/pagamentos"

@@ -5,6 +5,8 @@ import type {
   FreightHistoryFilterOptions,
   FreightAggregateDriverOption,
   FreightCarrierDriverOption,
+  FreightDeliveryQueueFilters,
+  FreightDeliveryQueuePage,
   FreightDeliverySummary,
   HistoricalFreightEditDriverOption,
   FreightInput,
@@ -167,6 +169,27 @@ function deliverySummaryQuery(dataServico: string, idMotorista: number): string 
   }).toString();
 }
 
+function pendingDeliveriesQuery(filters: FreightDeliveryQueueFilters = {}): string {
+  const params = new URLSearchParams();
+  if (filters.data_de) params.set("data_de", filters.data_de);
+  if (filters.data_ate) params.set("data_ate", filters.data_ate);
+  if (filters.tipo_transporte && filters.tipo_transporte !== "TODOS") {
+    params.set("tipo_transporte", filters.tipo_transporte);
+  }
+  if (filters.status_lancamento) {
+    params.set("status_lancamento", filters.status_lancamento);
+  }
+  if (filters.ordenacao) {
+    params.set("ordenacao", filters.ordenacao);
+  }
+  if (filters.busca?.trim()) {
+    params.set("busca", filters.busca.trim());
+  }
+  params.set("limit", String(filters.limit ?? 50));
+  params.set("offset", String(filters.offset ?? 0));
+  return params.toString();
+}
+
 function historicalEditDriversQuery(dataServico: string): string {
   return new URLSearchParams({ data_servico: dataServico }).toString();
 }
@@ -200,6 +223,14 @@ export const freightsApi = {
       ? freightsDemoApi.deliverySummary(dataServico, idMotorista)
       : apiRequest<FreightDeliverySummary>(
           `/freights/delivery-summary?${deliverySummaryQuery(dataServico, idMotorista)}`,
+        );
+  },
+
+  pendingDeliveries(filters: FreightDeliveryQueueFilters = {}): Promise<FreightDeliveryQueuePage> {
+    return isDemoMode
+      ? freightsDemoApi.pendingDeliveries(filters)
+      : apiRequest<FreightDeliveryQueuePage>(
+          `/freights/pending-deliveries?${pendingDeliveriesQuery(filters)}`,
         );
   },
 

@@ -98,7 +98,7 @@ function PortalApp() {
           : path === "/feedback" && canAccessFeedback
           ? <FeedbackPage permissions={permissions} />
           : ((path === "/fretes" && canCreateFreights) || (freightEditMatch && canCreateFreights && canViewFreights))
-          ? <FreightLaunchPage onNavigate={navigate} canViewFreights={canViewFreights} canViewAggregatePayments={canViewAggregatePayments} editId={freightEditMatch?.[1]} />
+          ? <FreightLaunchPage onNavigate={navigate} canViewFreights={canViewFreights} editId={freightEditMatch?.[1]} />
           : path === "/fretes/historico" && canViewFreights
           ? <FreightHistoryPage onNavigate={navigate} canCreate={canCreateFreights} canViewPayments={canViewAggregatePayments} />
           : path === "/fretes/pagamentos" && canViewAggregatePayments
@@ -126,7 +126,7 @@ function PortalApp() {
                 )}
                 {canCreateFreights && currentPath !== "/fretes" && (
                   <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/fretes")}>
-                    Lançar frete
+                    Tratativa de frete
                   </button>
                 )}
                 {canViewFreights && currentPath !== "/fretes/historico" && (
