@@ -76,6 +76,7 @@
 .sector-filter-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; }
 .sector-filter-dot-suporte { background: #48a487; }
 .sector-filter-dot-transporte { background: #d29a32; }
+.sector-filter-dot-rh { background: var(--brand-blue); }
 .sector-filter-label { min-width: 0; flex: 1; font-size: 12px; font-weight: 650; }
 .sector-filter-state { color: #8492a0; font-size: 8px; font-weight: 750; letter-spacing: .5px; }
 .sector-filter-option-checked .sector-filter-state { color: #3e6d8e; }

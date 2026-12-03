@@ -30,6 +30,8 @@ export const demoUser: AuthenticatedUser = {
 
 const sectors: SectorCatalogItem[] = [
   { id_setor: 1, codigo: "SUPORTE", nome: "Suporte" },
+  { id_setor: 2, codigo: "TRANSPORTE", nome: "Transporte" },
+  { id_setor: 3, codigo: "RH", nome: "RH" },
 ];
 const localities: LocalityCatalogItem[] = [
   { id_localidade: 11, codigo_localidade: "MAC", nome_localidade: "Macaé", tipo_localidade: "LOJA", cidade: "Macaé", uf: "RJ" },
@@ -275,7 +277,7 @@ export const demoApi = {
   async identity(): Promise<MeResponse> {
     return {
       user: demoUser,
-      permissions: ["ENTREGAS_DIARIAS:VER", "ENTREGAS_DIARIAS:CRIAR", "ENTREGAS_DIARIAS:EDITAR_RASCUNHO", "ENTREGAS_DIARIAS:CORRIGIR", "ENTREGAS_DIARIAS:CANCELAR", "FEEDBACK_CLIENTES:ACESSAR", "FEEDBACK_CLIENTES:VER", "FEEDBACK_CLIENTES:CRIAR", "FEEDBACK_CLIENTES:EXPORTAR", "PAINEL_GERENCIAL:ACESSAR", "AUDITORIA:VER", "CADASTROS:ADMINISTRAR", "CONTROLE_ACESSO:ADMINISTRAR", "FRETES:VER", "FRETES:CRIAR", "FRETES:ADMINISTRAR_AGREGADOS", "AGREGADOS:VER", "AGREGADOS:EXPORTAR"],
+      permissions: ["ENTREGAS_DIARIAS:VER", "ENTREGAS_DIARIAS:CRIAR", "ENTREGAS_DIARIAS:EDITAR_RASCUNHO", "ENTREGAS_DIARIAS:CORRIGIR", "ENTREGAS_DIARIAS:CANCELAR", "FEEDBACK_CLIENTES:ACESSAR", "FEEDBACK_CLIENTES:VER", "FEEDBACK_CLIENTES:CRIAR", "FEEDBACK_CLIENTES:EXPORTAR", "PAINEL_GERENCIAL:ACESSAR", "AUDITORIA:VER", "CADASTROS:ADMINISTRAR", "CONTROLE_ACESSO:ADMINISTRAR", "FRETES:VER", "FRETES:CRIAR", "FRETES:ADMINISTRAR_AGREGADOS", "AGREGADOS:VER", "AGREGADOS:EXPORTAR", "ONIBUS:VER", "ONIBUS:REGISTRAR_MANUAL", "ONIBUS:EXPORTAR", "ONIBUS:ADMINISTRAR"],
       scopes: [{
         id_escopo: 1,
         codigo_escopo: "GLOBAL",
@@ -284,7 +286,7 @@ export const demoApi = {
         id_localidade: null,
         id_perfil: 1,
         codigo_perfil: "DEV",
-        permissions: ["ENTREGAS_DIARIAS:VER", "FRETES:VER"],
+        permissions: ["ENTREGAS_DIARIAS:VER", "FRETES:VER", "ONIBUS:VER", "ONIBUS:ADMINISTRAR"],
       }],
     };
   },

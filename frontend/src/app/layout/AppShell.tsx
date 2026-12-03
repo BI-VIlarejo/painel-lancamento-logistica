@@ -36,6 +36,9 @@ const sectorCatalogPermissionCodes = [
   "FRETES:VER",
   "FRETES:CRIAR",
   "AGREGADOS:VER",
+  "ONIBUS:VER",
+  "ONIBUS:ADMINISTRAR",
+  "ONIBUS:REGISTRAR_MANUAL",
 ];
 const supportSectorPermissionCodes = [
   "ENTREGAS_DIARIAS:VER",
@@ -43,6 +46,7 @@ const supportSectorPermissionCodes = [
   "FEEDBACK_CLIENTES:ACESSAR",
 ];
 const transportSectorPermissionCodes = ["FRETES:VER", "FRETES:CRIAR", "AGREGADOS:VER"];
+const rhSectorPermissionCodes = ["ONIBUS:VER", "ONIBUS:ADMINISTRAR"];
 
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
@@ -88,8 +92,11 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
   const canViewFreights = permissions.includes("FRETES:VER");
   const canCreateFreights = permissions.includes("FRETES:CRIAR");
   const canViewAggregatePayments = permissions.includes("AGREGADOS:VER");
+  const canViewBus = permissions.includes("ONIBUS:VER");
+  const canAdminBus = permissions.includes("ONIBUS:ADMINISTRAR");
   const supportSectorId = sectorCatalog.find((sector) => sector.codigo === "SUPORTE")?.id_setor;
   const transportSectorId = sectorCatalog.find((sector) => sector.codigo === "TRANSPORTE")?.id_setor;
+  const rhSectorId = sectorCatalog.find((sector) => sector.codigo === "RH")?.id_setor;
 
   const hasScopedSectorPermission = (sectorId: number | undefined, requiredPermissions: string[]) => {
     if (isDemoMode) return requiredPermissions.some((permission) => permissions.includes(permission));
@@ -102,10 +109,20 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     });
   };
 
+  const hasRhPermission = (requiredPermissions: string[]) => {
+    if (isDemoMode) return requiredPermissions.some((permission) => permissions.includes(permission));
+    return scopes.some((scope) => {
+      if (!requiredPermissions.some((permission) => scope.permissions.includes(permission))) return false;
+      if (scope.tipo_escopo === "GLOBAL") return true;
+      return rhSectorId !== undefined && scope.id_setor === rhSectorId;
+    });
+  };
+
   const supportFolderVisible = (canCreate || canView || canAccessFeedback)
     && hasScopedSectorPermission(supportSectorId, supportSectorPermissionCodes);
   const transportFolderVisible = (canCreateFreights || canViewFreights || canViewAggregatePayments)
     && hasScopedSectorPermission(transportSectorId, transportSectorPermissionCodes);
+  const rhFolderVisible = (canViewBus || canAdminBus) && hasRhPermission(rhSectorPermissionCodes);
   const supportIndicatorsVisible = canViewDashboard
     && hasScopedSectorPermission(supportSectorId, ["PAINEL_GERENCIAL:ACESSAR"]);
   const transportIndicatorsVisible = canViewDashboard
@@ -115,6 +132,7 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
   const sectorFilterOptions = [
     { code: "SUPORTE", label: "Suporte", visible: supportFolderVisible },
     { code: "TRANSPORTE", label: "Transporte", visible: transportFolderVisible },
+    { code: "RH", label: "RH", visible: rhFolderVisible },
   ].filter((option) => option.visible);
   const canFilterSectors = scopes.some((scope) => ["DIRETORIA", "DEV"].includes(scope.codigo_perfil))
     && sectorFilterOptions.length > 1;
@@ -139,8 +157,11 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     : canManageCatalogs
       ? "Cadastros operacionais"
       : "Usuários e acessos";
-  const visibleSectorLabels = [supportFolderVisible ? "Suporte" : null, transportFolderVisible ? "Transporte" : null]
-    .filter((label): label is string => label !== null);
+  const visibleSectorLabels = [
+    supportFolderVisible ? "Suporte" : null,
+    transportFolderVisible ? "Transporte" : null,
+    rhFolderVisible ? "RH" : null,
+  ].filter((label): label is string => label !== null);
   const sectorLabel = visibleSectorLabels.length > 1
     ? "Vários setores"
     : visibleSectorLabels[0]
@@ -236,6 +257,35 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
               label: "Pagamentos de transporte",
               visible: canViewAggregatePayments && hasScopedSectorPermission(transportSectorId, ["AGREGADOS:VER"]),
               icon: <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18M7 15h4" /></svg>,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "rh",
+      label: "RH",
+      visible: rhFolderVisible,
+      sectorCode: "RH",
+      children: [
+        {
+          id: "rh-bus",
+          label: "Controle do Ônibus",
+          visible: canViewBus || canAdminBus,
+          children: [
+            {
+              id: "onibus-pessoas",
+              path: "/rh/onibus/pessoas",
+              label: "Colaboradores e motoristas",
+              visible: (canViewBus || canAdminBus) && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" /><path d="M3.5 19v-1.3A4.7 4.7 0 0 1 8.2 13h1.6a4.7 4.7 0 0 1 4.7 4.7V19M16 5.5a3 3 0 0 1 0 5.8M17 13h.5a3.7 3.7 0 0 1 3.7 3.7V19" /></svg>,
+            },
+            {
+              id: "onibus-cadastros",
+              path: "/rh/onibus/cadastros",
+              label: "Ônibus, rotas e terminais",
+              visible: canAdminBus && hasRhPermission(["ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="2" /><path d="M4 11h16M7 17v2M17 17v2M8 14h.01M16 14h.01" /></svg>,
             },
           ],
         },
@@ -383,6 +433,10 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
       ? "Painel Gerencial de Transportes"
     : path === "/painel"
       ? "Painel gerencial"
+      : path === "/rh/onibus/pessoas"
+        ? "Colaboradores e motoristas"
+        : path === "/rh/onibus/cadastros"
+          ? "Ônibus, rotas e terminais"
       : path === "/cadastros"
         ? administrationTitle
         : path === "/feedback"
@@ -404,6 +458,8 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     ? "Suporte · Indicadores"
     : path === "/indicadores/transportes"
       ? "Transporte · Indicadores"
+    : path.startsWith("/rh/onibus")
+      ? "RH · Controle do Ônibus"
     : path === "/cadastros" || path === "/auditoria"
       ? "Administração"
       : path === "/feedback"

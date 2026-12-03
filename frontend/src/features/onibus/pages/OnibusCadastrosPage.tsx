@@ -1,0 +1,1121 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import styles from "./OnibusPages.module.css";
+import commonStyles from "../../../shared/styles/common.module.css";
+import { cx } from "../../../shared/styles/classNames";
+import { messageFromApiError } from "../../../shared/api/apiError";
+import { formatApiDateTime, formatKm, onibusApi } from "../api";
+import type {
+  OnibusPairingCodeResponse,
+  OnibusRota,
+  OnibusSentido,
+  OnibusTerminal,
+  OnibusVeiculo,
+} from "../types";
+
+type Props = {
+  onNavigate: (path: string) => void;
+};
+
+type ActiveTab = "veiculos" | "rotas" | "terminais";
+type StatusFilter = "ACTIVE" | "INACTIVE" | "ALL";
+
+type VehicleForm = { nome: string; placa: string; capacidade: string };
+type RouteForm = {
+  nome: string;
+  sentido_padrao: OnibusSentido;
+  horario_previsto: string;
+  distancia_km: string;
+  pontos: string;
+};
+type TerminalForm = { apelido: string; id_veiculo: string };
+
+type ToggleTarget =
+  | { kind: "veiculo"; item: OnibusVeiculo; nextActive: boolean }
+  | { kind: "rota"; item: OnibusRota; nextActive: boolean }
+  | { kind: "terminal"; item: OnibusTerminal; nextActive: boolean };
+
+const emptyVehicleForm = (): VehicleForm => ({ nome: "", placa: "", capacidade: "" });
+const emptyRouteForm = (): RouteForm => ({
+  nome: "",
+  sentido_padrao: "ENTRADA",
+  horario_previsto: "",
+  distancia_km: "",
+  pontos: "",
+});
+const emptyTerminalForm = (): TerminalForm => ({ apelido: "", id_veiculo: "" });
+
+export function OnibusCadastrosPage({ onNavigate }: Props) {
+  const [tab, setTab] = useState<ActiveTab>("veiculos");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ACTIVE");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const [veiculos, setVeiculos] = useState<OnibusVeiculo[]>([]);
+  const [rotas, setRotas] = useState<OnibusRota[]>([]);
+  const [terminais, setTerminais] = useState<OnibusTerminal[]>([]);
+
+  const [vehicleModal, setVehicleModal] = useState<{ open: boolean; editing: OnibusVeiculo | null }>({
+    open: false,
+    editing: null,
+  });
+  const [vehicleForm, setVehicleForm] = useState<VehicleForm>(emptyVehicleForm);
+
+  const [routeModal, setRouteModal] = useState<{ open: boolean; editing: OnibusRota | null }>({
+    open: false,
+    editing: null,
+  });
+  const [routeForm, setRouteForm] = useState<RouteForm>(emptyRouteForm);
+
+  const [terminalModal, setTerminalModal] = useState<{ open: boolean; editing: OnibusTerminal | null }>({
+    open: false,
+    editing: null,
+  });
+  const [terminalForm, setTerminalForm] = useState<TerminalForm>(emptyTerminalForm);
+
+  const [formError, setFormError] = useState("");
+  const [toggleTarget, setToggleTarget] = useState<ToggleTarget | null>(null);
+  const [pairingResult, setPairingResult] = useState<OnibusPairingCodeResponse | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const [busList, routeList, terminalList] = await Promise.all([
+        onibusApi.listVeiculos(),
+        onibusApi.listRotas(),
+        onibusApi.listTerminais(),
+      ]);
+      setVeiculos(busList);
+      setRotas(routeList);
+      setTerminais(terminalList);
+    } catch (error: unknown) {
+      setLoadError(messageFromApiError(error));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const activeBuses = useMemo(() => veiculos.filter((item) => item.ativo), [veiculos]);
+  const activeRoutes = useMemo(() => rotas.filter((item) => item.ativo), [rotas]);
+  const activeTerminals = useMemo(() => terminais.filter((item) => item.ativo), [terminais]);
+  const pairedTerminals = useMemo(() => terminais.filter((item) => item.pareado), [terminais]);
+
+  const normalizedSearch = search.trim().toLowerCase();
+
+  const visibleVeiculos = useMemo(
+    () =>
+      veiculos.filter((item) => {
+        if (statusFilter === "ACTIVE" && !item.ativo) return false;
+        if (statusFilter === "INACTIVE" && item.ativo) return false;
+        if (!normalizedSearch) return true;
+        return (
+          item.nome.toLowerCase().includes(normalizedSearch)
+          || (item.placa ?? "").toLowerCase().includes(normalizedSearch)
+        );
+      }),
+    [veiculos, statusFilter, normalizedSearch],
+  );
+
+  const visibleRotas = useMemo(
+    () =>
+      rotas.filter((item) => {
+        if (statusFilter === "ACTIVE" && !item.ativo) return false;
+        if (statusFilter === "INACTIVE" && item.ativo) return false;
+        if (!normalizedSearch) return true;
+        return (
+          item.nome.toLowerCase().includes(normalizedSearch)
+          || (item.pontos ?? "").toLowerCase().includes(normalizedSearch)
+          || (item.horario_previsto ?? "").includes(normalizedSearch)
+        );
+      }),
+    [rotas, statusFilter, normalizedSearch],
+  );
+
+  const visibleTerminais = useMemo(
+    () =>
+      terminais.filter((item) => {
+        if (statusFilter === "ACTIVE" && !item.ativo) return false;
+        if (statusFilter === "INACTIVE" && item.ativo) return false;
+        if (!normalizedSearch) return true;
+        return (
+          item.apelido.toLowerCase().includes(normalizedSearch)
+          || (item.nome_veiculo ?? "").toLowerCase().includes(normalizedSearch)
+        );
+      }),
+    [terminais, statusFilter, normalizedSearch],
+  );
+
+  const openVehicleCreate = () => {
+    setFormError("");
+    setVehicleForm(emptyVehicleForm());
+    setVehicleModal({ open: true, editing: null });
+  };
+
+  const openVehicleEdit = (item: OnibusVeiculo) => {
+    setFormError("");
+    setVehicleForm({
+      nome: item.nome,
+      placa: item.placa ?? "",
+      capacidade: item.capacidade !== null ? String(item.capacidade) : "",
+    });
+    setVehicleModal({ open: true, editing: item });
+  };
+
+  const submitVehicle = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError("");
+    const capacidadeNum = vehicleForm.capacidade.trim() ? Number(vehicleForm.capacidade.trim()) : null;
+    if (capacidadeNum !== null && (!Number.isInteger(capacidadeNum) || capacidadeNum < 1 || capacidadeNum > 200)) {
+      setFormError("A capacidade deve ser um número inteiro entre 1 e 200 lugares.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        nome: vehicleForm.nome.trim(),
+        placa: vehicleForm.placa.trim() || null,
+        capacidade: capacidadeNum,
+      };
+      if (vehicleModal.editing) {
+        await onibusApi.updateVeiculo(vehicleModal.editing.id_veiculo, payload);
+        setNotice(`Ônibus "${payload.nome}" atualizado com sucesso.`);
+      } else {
+        await onibusApi.createVeiculo(payload);
+        setNotice(`Ônibus "${payload.nome}" cadastrado com sucesso.`);
+      }
+      setVehicleModal({ open: false, editing: null });
+      await loadAll();
+    } catch (error: unknown) {
+      setFormError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openRouteCreate = () => {
+    setFormError("");
+    setRouteForm(emptyRouteForm());
+    setRouteModal({ open: true, editing: null });
+  };
+
+  const openRouteEdit = (item: OnibusRota) => {
+    setFormError("");
+    setRouteForm({
+      nome: item.nome,
+      sentido_padrao: item.sentido_padrao,
+      horario_previsto: item.horario_previsto ?? "",
+      distancia_km: String(item.distancia_km).replace(".", ","),
+      pontos: item.pontos ?? "",
+    });
+    setRouteModal({ open: true, editing: item });
+  };
+
+  const submitRoute = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError("");
+    const kmClean = routeForm.distancia_km.trim().replace(",", ".");
+    const kmNum = Number(kmClean);
+    if (!kmClean || Number.isNaN(kmNum) || kmNum <= 0) {
+      setFormError("Informe a distância da rota em quilômetros (maior que zero).");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        nome: routeForm.nome.trim(),
+        sentido_padrao: routeForm.sentido_padrao,
+        horario_previsto: routeForm.horario_previsto.trim() || null,
+        distancia_km: kmNum.toFixed(1),
+        pontos: routeForm.pontos.trim() || null,
+      };
+      if (routeModal.editing) {
+        await onibusApi.updateRota(routeModal.editing.id_rota, payload);
+        setNotice(`Rota "${payload.nome}" atualizada com sucesso.`);
+      } else {
+        await onibusApi.createRota(payload);
+        setNotice(`Rota "${payload.nome}" cadastrada com sucesso.`);
+      }
+      setRouteModal({ open: false, editing: null });
+      await loadAll();
+    } catch (error: unknown) {
+      setFormError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openTerminalCreate = () => {
+    setFormError("");
+    setTerminalForm(emptyTerminalForm());
+    setTerminalModal({ open: true, editing: null });
+  };
+
+  const openTerminalEdit = (item: OnibusTerminal) => {
+    setFormError("");
+    setTerminalForm({
+      apelido: item.apelido,
+      id_veiculo: item.id_veiculo !== null ? String(item.id_veiculo) : "",
+    });
+    setTerminalModal({ open: true, editing: item });
+  };
+
+  const submitTerminal = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError("");
+    setSaving(true);
+    try {
+      const payload = {
+        apelido: terminalForm.apelido.trim(),
+        id_veiculo: terminalForm.id_veiculo ? Number(terminalForm.id_veiculo) : null,
+      };
+      if (terminalModal.editing) {
+        await onibusApi.updateTerminal(terminalModal.editing.id_terminal, payload);
+        setNotice(`Terminal "${payload.apelido}" atualizado com sucesso.`);
+      } else {
+        await onibusApi.createTerminal(payload);
+        setNotice(`Terminal "${payload.apelido}" cadastrado com sucesso.`);
+      }
+      setTerminalModal({ open: false, editing: null });
+      await loadAll();
+    } catch (error: unknown) {
+      setFormError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleGenerateCode = async (terminal: OnibusTerminal) => {
+    setLoadError("");
+    setNotice("");
+    setSaving(true);
+    try {
+      const generated = await onibusApi.generatePairingCode(terminal.id_terminal);
+      setCopiedCode(false);
+      setPairingResult(generated);
+      await loadAll();
+    } catch (error: unknown) {
+      setLoadError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const copyPairingCode = async () => {
+    if (!pairingResult) return;
+    try {
+      await navigator.clipboard.writeText(pairingResult.codigo_pareamento);
+      setCopiedCode(true);
+    } catch {
+      setCopiedCode(false);
+    }
+  };
+
+  const confirmToggle = async () => {
+    if (!toggleTarget) return;
+    setSaving(true);
+    setLoadError("");
+    try {
+      if (toggleTarget.kind === "veiculo") {
+        await onibusApi.updateVeiculo(toggleTarget.item.id_veiculo, { ativo: toggleTarget.nextActive });
+        setNotice(`Ônibus "${toggleTarget.item.nome}" ${toggleTarget.nextActive ? "reativado" : "inativado"}.`);
+      } else if (toggleTarget.kind === "rota") {
+        await onibusApi.updateRota(toggleTarget.item.id_rota, { ativo: toggleTarget.nextActive });
+        setNotice(`Rota "${toggleTarget.item.nome}" ${toggleTarget.nextActive ? "reativada" : "inativada"}.`);
+      } else {
+        await onibusApi.updateTerminal(toggleTarget.item.id_terminal, { ativo: toggleTarget.nextActive });
+        setNotice(
+          toggleTarget.nextActive
+            ? `Terminal "${toggleTarget.item.apelido}" reativado.`
+            : `Terminal "${toggleTarget.item.apelido}" desativado e credencial revogada.`,
+        );
+      }
+      setToggleTarget(null);
+      await loadAll();
+    } catch (error: unknown) {
+      setLoadError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openCreateForTab = () => {
+    if (tab === "veiculos") openVehicleCreate();
+    else if (tab === "rotas") openRouteCreate();
+    else openTerminalCreate();
+  };
+
+  return (
+    <div className={cx(styles, commonStyles, "portal-page page-stack onibus-page")}>
+      <div className={cx(styles, commonStyles, "breadcrumb")}>
+        <span>RH</span>
+        <span>/</span>
+        <span>Controle do Ônibus</span>
+        <span>/</span>
+        <strong>Cadastros</strong>
+      </div>
+
+      <header className={cx(styles, commonStyles, "page-heading-row page-header")}>
+        <div>
+          <p className={cx(styles, commonStyles, "eyebrow")}>CONTROLE DO ÔNIBUS · CADASTROS</p>
+          <h1>Ônibus, rotas e terminais</h1>
+          <p className={cx(styles, commonStyles, "page-lead")}>
+            Cadastre os veículos da frota, os horários e distâncias das rotas para o cálculo de KM e os celulares fixos que operam no embarque.
+          </p>
+        </div>
+        <div className={cx(styles, commonStyles, "header-actions")}>
+          <button
+            type="button"
+            className={cx(styles, commonStyles, "button button-secondary")}
+            onClick={() => onNavigate("/rh/onibus/pessoas")}
+          >
+            Colaboradores e motoristas
+          </button>
+        </div>
+      </header>
+
+      <section className={cx(styles, commonStyles, "summary-strip")} aria-label="Resumo dos cadastros">
+        <div className={cx(styles, commonStyles, "summary-cell")}>
+          <span className={cx(styles, commonStyles, "summary-label")}>Ônibus ativos</span>
+          <strong className={cx(styles, commonStyles, "summary-value")}>{activeBuses.length}</strong>
+          <span className={cx(styles, commonStyles, "summary-hint")}>{veiculos.length} no total</span>
+        </div>
+        <div className={cx(styles, commonStyles, "summary-cell")}>
+          <span className={cx(styles, commonStyles, "summary-label")}>Rotas ativas</span>
+          <strong className={cx(styles, commonStyles, "summary-value")}>{activeRoutes.length}</strong>
+          <span className={cx(styles, commonStyles, "summary-hint")}>{rotas.length} cadastradas</span>
+        </div>
+        <div className={cx(styles, commonStyles, "summary-cell")}>
+          <span className={cx(styles, commonStyles, "summary-label")}>Terminais ativos</span>
+          <strong className={cx(styles, commonStyles, "summary-value")}>{activeTerminals.length}</strong>
+          <span className={cx(styles, commonStyles, "summary-hint")}>Fixos e reserva</span>
+        </div>
+        <div className={cx(styles, commonStyles, "summary-cell")}>
+          <span className={cx(styles, commonStyles, "summary-label")}>Terminais pareados</span>
+          <strong className={cx(styles, commonStyles, "summary-value")}>{pairedTerminals.length}</strong>
+          <span className={cx(styles, commonStyles, "summary-hint")}>Com credencial ativa</span>
+        </div>
+      </section>
+
+      {notice && (
+        <div className={cx(styles, commonStyles, "notice notice-success")} role="status">
+          <span>{notice}</span>
+          <button type="button" aria-label="Fechar aviso" onClick={() => setNotice("")}>×</button>
+        </div>
+      )}
+      {loadError && (
+        <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            className={cx(styles, commonStyles, "button button-secondary")}
+            onClick={() => void loadAll()}
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
+
+      <div className={cx(styles, commonStyles, "tab-bar")} role="tablist" aria-label="Seções de cadastro">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "veiculos"}
+          className={cx(styles, commonStyles, `tab-btn${tab === "veiculos" ? " tab-btn-active" : ""}`)}
+          onClick={() => { setTab("veiculos"); setSearch(""); }}
+        >
+          <span className={cx(styles, commonStyles, "tab-btn-copy")}>
+            <strong>Ônibus</strong>
+            <small>Frota, placas e capacidade</small>
+          </span>
+          <span className={cx(styles, commonStyles, "tab-count")}>{activeBuses.length}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "rotas"}
+          className={cx(styles, commonStyles, `tab-btn${tab === "rotas" ? " tab-btn-active" : ""}`)}
+          onClick={() => { setTab("rotas"); setSearch(""); }}
+        >
+          <span className={cx(styles, commonStyles, "tab-btn-copy")}>
+            <strong>Rotas</strong>
+            <small>Horários previstos, pontos e KM</small>
+          </span>
+          <span className={cx(styles, commonStyles, "tab-count")}>{activeRoutes.length}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "terminais"}
+          className={cx(styles, commonStyles, `tab-btn${tab === "terminais" ? " tab-btn-active" : ""}`)}
+          onClick={() => { setTab("terminais"); setSearch(""); }}
+        >
+          <span className={cx(styles, commonStyles, "tab-btn-copy")}>
+            <strong>Terminais</strong>
+            <small>Celulares fixos e códigos de pareamento</small>
+          </span>
+          <span className={cx(styles, commonStyles, "tab-count")}>{activeTerminals.length}</span>
+        </button>
+      </div>
+
+      <section className={cx(styles, commonStyles, "panel")}>
+        <div className={cx(styles, commonStyles, "panel-toolbar")}>
+          <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+            <h2>
+              {tab === "veiculos"
+                ? "Ônibus cadastrados"
+                : tab === "rotas"
+                  ? "Rotas e distâncias"
+                  : "Terminais (celulares do ônibus)"}
+            </h2>
+            <p>
+              {tab === "veiculos"
+                ? "Veículos disponíveis para vínculo com os terminais e abertura de viagens."
+                : tab === "rotas"
+                  ? "A distância em KM cadastrada aqui é usada para calcular a quilometragem total das viagens encerradas."
+                  : "Gere um código temporário de 15 minutos para parear o aparelho ou desative para revogar o acesso imediatamente."}
+            </p>
+          </div>
+          <div className={cx(styles, commonStyles, "toolbar-actions")}>
+            <button
+              type="button"
+              className={cx(styles, commonStyles, "button button-primary")}
+              onClick={openCreateForTab}
+            >
+              {tab === "veiculos" ? "Novo ônibus" : tab === "rotas" ? "Nova rota" : "Novo terminal"}
+            </button>
+          </div>
+        </div>
+
+        <div className={cx(styles, commonStyles, "filter-bar")}>
+          <div className={cx(styles, commonStyles, "filter-group")}>
+            <label className={cx(styles, commonStyles, "search-box")}>
+              <span className={cx(styles, commonStyles, "visually-hidden")}>Buscar</span>
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={
+                  tab === "veiculos"
+                    ? "Buscar por nome ou placa..."
+                    : tab === "rotas"
+                      ? "Buscar por rota, horário ou ponto..."
+                      : "Buscar por apelido ou ônibus vinculado..."
+                }
+              />
+            </label>
+          </div>
+
+          <div className={cx(styles, commonStyles, "status-switch")} role="group" aria-label="Filtrar por situação">
+            <button
+              type="button"
+              className={cx(styles, commonStyles, statusFilter === "ACTIVE" ? "status-switch-active" : "")}
+              onClick={() => setStatusFilter("ACTIVE")}
+            >
+              Ativos
+            </button>
+            <button
+              type="button"
+              className={cx(styles, commonStyles, statusFilter === "INACTIVE" ? "status-switch-active" : "")}
+              onClick={() => setStatusFilter("INACTIVE")}
+            >
+              Inativos
+            </button>
+            <button
+              type="button"
+              className={cx(styles, commonStyles, statusFilter === "ALL" ? "status-switch-active" : "")}
+              onClick={() => setStatusFilter("ALL")}
+            >
+              Todos
+            </button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className={cx(styles, commonStyles, "loading-card")}>
+            <span className={cx(styles, commonStyles, "spinner spinner-green")} />
+            <span>Carregando cadastros...</span>
+          </div>
+        ) : tab === "veiculos" ? (
+          visibleVeiculos.length === 0 ? (
+            <div className={cx(styles, commonStyles, "empty-state")}>
+              <h3>Nenhum ônibus encontrado</h3>
+              <p>Cadastre o ônibus da frota ou ajuste os filtros para visualizar veículos inativos.</p>
+            </div>
+          ) : (
+            <div className={cx(styles, commonStyles, "data-table-scroll")}>
+              <table className={cx(styles, commonStyles, "data-table")}>
+                <thead>
+                  <tr>
+                    <th>Ônibus</th>
+                    <th>Placa</th>
+                    <th>Capacidade</th>
+                    <th>Situação</th>
+                    <th style={{ textAlign: "right" }}>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleVeiculos.map((item) => (
+                    <tr key={item.id_veiculo}>
+                      <td>
+                        <strong>{item.nome}</strong>
+                        <span className={cx(styles, commonStyles, "subtext")}>
+                          Atualizado em {formatApiDateTime(item.atualizado_em)}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={cx(styles, commonStyles, "mono")}>{item.placa ?? "—"}</span>
+                      </td>
+                      <td>{item.capacidade !== null ? `${item.capacidade} lugares` : "—"}</td>
+                      <td>
+                        <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
+                          {item.ativo ? "Ativo" : "Inativo"}
+                        </span>
+                      </td>
+                      <td>
+                        <div className={cx(styles, commonStyles, "row-actions")}>
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, "table-action")}
+                            onClick={() => openVehicleEdit(item)}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, `table-action${item.ativo ? " table-action-danger" : ""}`)}
+                            onClick={() => setToggleTarget({ kind: "veiculo", item, nextActive: !item.ativo })}
+                          >
+                            {item.ativo ? "Inativar" : "Reativar"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : tab === "rotas" ? (
+          visibleRotas.length === 0 ? (
+            <div className={cx(styles, commonStyles, "empty-state")}>
+              <h3>Nenhuma rota encontrada</h3>
+              <p>Cadastre as rotas com horário previsto e distância em quilômetros para liberar as viagens.</p>
+            </div>
+          ) : (
+            <div className={cx(styles, commonStyles, "data-table-scroll")}>
+              <table className={cx(styles, commonStyles, "data-table")}>
+                <thead>
+                  <tr>
+                    <th>Rota</th>
+                    <th>Sentido</th>
+                    <th>Horário</th>
+                    <th>Distância</th>
+                    <th>Situação</th>
+                    <th style={{ textAlign: "right" }}>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRotas.map((item) => (
+                    <tr key={item.id_rota}>
+                      <td>
+                        <strong>{item.nome}</strong>
+                        {item.pontos && (
+                          <span className={cx(styles, commonStyles, "subtext")}>{item.pontos}</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className={cx(styles, commonStyles, `tag ${item.sentido_padrao === "ENTRADA" ? "tag-navy" : "tag-blue"}`)}>
+                          {item.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={cx(styles, commonStyles, "mono")}>{item.horario_previsto ?? "—"}</span>
+                      </td>
+                      <td>
+                        <strong>{formatKm(item.distancia_km)}</strong>
+                      </td>
+                      <td>
+                        <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
+                          {item.ativo ? "Ativa" : "Inativa"}
+                        </span>
+                      </td>
+                      <td>
+                        <div className={cx(styles, commonStyles, "row-actions")}>
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, "table-action")}
+                            onClick={() => openRouteEdit(item)}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, `table-action${item.ativo ? " table-action-danger" : ""}`)}
+                            onClick={() => setToggleTarget({ kind: "rota", item, nextActive: !item.ativo })}
+                          >
+                            {item.ativo ? "Inativar" : "Reativar"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : visibleTerminais.length === 0 ? (
+          <div className={cx(styles, commonStyles, "empty-state")}>
+            <h3>Nenhum terminal encontrado</h3>
+            <p>Cadastre o celular fixo do ônibus e o aparelho reserva para gerar códigos de pareamento.</p>
+          </div>
+        ) : (
+          <div className={cx(styles, commonStyles, "data-table-scroll")}>
+            <table className={cx(styles, commonStyles, "data-table")}>
+              <thead>
+                <tr>
+                  <th>Terminal</th>
+                  <th>Ônibus vinculado</th>
+                  <th>Pareamento</th>
+                  <th>Situação</th>
+                  <th style={{ textAlign: "right" }}>Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleTerminais.map((item) => (
+                  <tr key={item.id_terminal}>
+                    <td>
+                      <strong>{item.apelido}</strong>
+                      <span className={cx(styles, commonStyles, "subtext")}>
+                        {item.ultimo_contato_em
+                          ? `Último contato: ${formatApiDateTime(item.ultimo_contato_em)}`
+                          : "Sem contato registrado"}
+                      </span>
+                    </td>
+                    <td>{item.nome_veiculo ?? <span className={cx(styles, commonStyles, "subtext")}>Sem vínculo (reserva)</span>}</td>
+                    <td>
+                      {item.pareado ? (
+                        <>
+                          <span className={cx(styles, commonStyles, "tag tag-active")}>Pareado</span>
+                          <span className={cx(styles, commonStyles, "subtext")}>
+                            Desde {formatApiDateTime(item.pareado_em)}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className={cx(styles, commonStyles, "tag tag-warning")}>Não pareado</span>
+                          {item.pareamento_expira_em && (
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              Último código expira em {formatApiDateTime(item.pareamento_expira_em)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
+                        {item.ativo ? "Ativo" : "Desativado"}
+                      </span>
+                    </td>
+                    <td>
+                      <div className={cx(styles, commonStyles, "row-actions")}>
+                        {item.ativo && (
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, "table-action")}
+                            disabled={saving}
+                            onClick={() => void handleGenerateCode(item)}
+                          >
+                            Gerar código
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, "table-action")}
+                          onClick={() => openTerminalEdit(item)}
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, `table-action${item.ativo ? " table-action-danger" : ""}`)}
+                          onClick={() => setToggleTarget({ kind: "terminal", item, nextActive: !item.ativo })}
+                        >
+                          {item.ativo ? "Desativar" : "Reativar"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Modal Ônibus */}
+      {vehicleModal.open && (
+        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="vehicle-modal-title">
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CADASTRO DE VEÍCULO</p>
+                <h2 id="vehicle-modal-title">{vehicleModal.editing ? "Editar ônibus" : "Novo ônibus"}</h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setVehicleModal({ open: false, editing: null })}
+              >
+                ×
+              </button>
+            </div>
+            <form className={cx(styles, commonStyles, "modal-body")} onSubmit={(event) => void submitVehicle(event)}>
+              {formError && <div className={cx(styles, commonStyles, "notice notice-error")}>{formError}</div>}
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Nome de identificação *
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={vehicleForm.nome}
+                  onChange={(event) => setVehicleForm((prev) => ({ ...prev, nome: event.target.value }))}
+                  placeholder="Ex.: Ônibus 01 · Frota Vilarejo"
+                />
+              </label>
+              <div className={cx(styles, commonStyles, "field-grid-two")}>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  Placa (opcional)
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={vehicleForm.placa}
+                    onChange={(event) => setVehicleForm((prev) => ({ ...prev, placa: event.target.value.toUpperCase() }))}
+                    placeholder="ABC1D23"
+                  />
+                  <small>7 caracteres alfanuméricos, sem traço obrigatório.</small>
+                </label>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  Capacidade de lugares (opcional)
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={vehicleForm.capacidade}
+                    onChange={(event) => setVehicleForm((prev) => ({ ...prev, capacidade: event.target.value }))}
+                    placeholder="Ex.: 44"
+                  />
+                </label>
+              </div>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setVehicleModal({ open: false, editing: null })}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  disabled={saving}
+                >
+                  {saving ? "Salvando..." : vehicleModal.editing ? "Salvar alterações" : "Cadastrar ônibus"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rota */}
+      {routeModal.open && (
+        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="route-modal-title">
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CADASTRO DE ROTA</p>
+                <h2 id="route-modal-title">{routeModal.editing ? "Editar rota" : "Nova rota"}</h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setRouteModal({ open: false, editing: null })}
+              >
+                ×
+              </button>
+            </div>
+            <form className={cx(styles, commonStyles, "modal-body")} onSubmit={(event) => void submitRoute(event)}>
+              {formError && <div className={cx(styles, commonStyles, "notice notice-error")}>{formError}</div>}
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Nome da rota *
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={routeForm.nome}
+                  onChange={(event) => setRouteForm((prev) => ({ ...prev, nome: event.target.value }))}
+                  placeholder="Ex.: Centro → Empresa · 08:00"
+                />
+              </label>
+              <div className={cx(styles, commonStyles, "field-grid-two")}>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  Sentido padrão *
+                  <select
+                    value={routeForm.sentido_padrao}
+                    onChange={(event) =>
+                      setRouteForm((prev) => ({ ...prev, sentido_padrao: event.target.value as OnibusSentido }))
+                    }
+                  >
+                    <option value="ENTRADA">Entrada (ida para empresa)</option>
+                    <option value="SAIDA">Saída (retorno)</option>
+                  </select>
+                </label>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  Horário previsto (HH:MM)
+                  <input
+                    type="time"
+                    value={routeForm.horario_previsto}
+                    onChange={(event) => setRouteForm((prev) => ({ ...prev, horario_previsto: event.target.value }))}
+                  />
+                </label>
+              </div>
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Distância da rota (km) *
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={routeForm.distancia_km}
+                  onChange={(event) => setRouteForm((prev) => ({ ...prev, distancia_km: event.target.value }))}
+                  placeholder="Ex.: 18,5"
+                />
+                <small>Usada no painel da gestão para somar o KM planejado das viagens encerradas.</small>
+              </label>
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Pontos de parada (opcional)
+                <textarea
+                  maxLength={500}
+                  value={routeForm.pontos}
+                  onChange={(event) => setRouteForm((prev) => ({ ...prev, pontos: event.target.value }))}
+                  placeholder="Ex.: Rodoviária, Centro, Trevo, Empresa"
+                />
+              </label>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setRouteModal({ open: false, editing: null })}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  disabled={saving}
+                >
+                  {saving ? "Salvando..." : routeModal.editing ? "Salvar alterações" : "Cadastrar rota"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Terminal */}
+      {terminalModal.open && (
+        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="terminal-modal-title">
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CADASTRO DE TERMINAL</p>
+                <h2 id="terminal-modal-title">{terminalModal.editing ? "Editar terminal" : "Novo terminal"}</h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setTerminalModal({ open: false, editing: null })}
+              >
+                ×
+              </button>
+            </div>
+            <form className={cx(styles, commonStyles, "modal-body")} onSubmit={(event) => void submitTerminal(event)}>
+              {formError && <div className={cx(styles, commonStyles, "notice notice-error")}>{formError}</div>}
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Apelido do aparelho *
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={terminalForm.apelido}
+                  onChange={(event) => setTerminalForm((prev) => ({ ...prev, apelido: event.target.value }))}
+                  placeholder="Ex.: Celular Ônibus 01 ou Celular Reserva"
+                />
+              </label>
+              <label className={cx(styles, commonStyles, "form-field")}>
+                Ônibus vinculado
+                <select
+                  value={terminalForm.id_veiculo}
+                  onChange={(event) => setTerminalForm((prev) => ({ ...prev, id_veiculo: event.target.value }))}
+                >
+                  <option value="">Sem vínculo (aparelho reserva)</option>
+                  {veiculos.map((bus) => (
+                    <option key={bus.id_veiculo} value={String(bus.id_veiculo)}>
+                      {bus.nome}{bus.placa ? ` · ${bus.placa}` : ""}{bus.ativo ? "" : " (inativo)"}
+                    </option>
+                  ))}
+                </select>
+                <small>O aparelho reserva pode ficar sem vínculo e ser associado ao ônibus quando necessário.</small>
+              </label>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setTerminalModal({ open: false, editing: null })}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  disabled={saving}
+                >
+                  {saving ? "Salvando..." : terminalModal.editing ? "Salvar alterações" : "Cadastrar terminal"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Código de Pareamento (exibição única) */}
+      {pairingResult && (
+        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="pairing-modal-title">
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>PAREAMENTO DO APARELHO</p>
+                <h2 id="pairing-modal-title">{pairingResult.apelido}</h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setPairingResult(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className={cx(styles, commonStyles, "modal-body")}>
+              <div className={cx(styles, commonStyles, "pairing-code-box")}>
+                <span className={cx(styles, commonStyles, "pairing-meta")}>Código de uso único</span>
+                <div className={cx(styles, commonStyles, "pairing-code-value")}>
+                  {pairingResult.codigo_pareamento}
+                </div>
+                <span className={cx(styles, commonStyles, "pairing-meta")}>
+                  Válido até {formatApiDateTime(pairingResult.expira_em)}
+                </span>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => void copyPairingCode()}
+                >
+                  {copiedCode ? "Código copiado" : "Copiar código"}
+                </button>
+              </div>
+              <div className={cx(styles, commonStyles, "info-box")}>
+                Este código é exibido apenas uma vez e salvo somente como hash no servidor. Digite-o na tela de pareamento do celular do ônibus dentro do prazo de validade.
+              </div>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  onClick={() => setPairingResult(null)}
+                >
+                  Concluir
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal confirmação de inativação / desativação */}
+      {toggleTarget && (
+        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="toggle-modal-title">
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CONFIRMAÇÃO</p>
+                <h2 id="toggle-modal-title">
+                  {toggleTarget.nextActive ? "Reativar cadastro" : "Inativar cadastro"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setToggleTarget(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className={cx(styles, commonStyles, "modal-body")}>
+              {toggleTarget.kind === "terminal" && !toggleTarget.nextActive ? (
+                <div className={cx(styles, commonStyles, "warning-box")}>
+                  <strong>Acesso do aparelho revogado imediatamente</strong>
+                  Ao desativar "{toggleTarget.item.apelido}", o token de autenticação do celular e qualquer código de pareamento pendente são revogados na hora. Use esta ação em caso de perda, furto ou troca do aparelho.
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: "13px", color: "var(--ink)" }}>
+                  Confirmar a {toggleTarget.nextActive ? "reativação" : "inativação"} de{" "}
+                  <strong>
+                    {toggleTarget.kind === "terminal"
+                      ? toggleTarget.item.apelido
+                      : toggleTarget.item.nome}
+                  </strong>
+                  ? O histórico de viagens anteriores permanece preservado.
+                </p>
+              )}
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setToggleTarget(null)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, `button ${toggleTarget.nextActive ? "button-primary" : "button-danger"}`)}
+                  disabled={saving}
+                  onClick={() => void confirmToggle()}
+                >
+                  {saving ? "Processando..." : toggleTarget.nextActive ? "Reativar" : "Confirmar"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
