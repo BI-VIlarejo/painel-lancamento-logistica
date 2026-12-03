@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, not_, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.access_control.catalog import DELIVERY_SECTOR_CODE
@@ -34,17 +34,24 @@ def get_active_sector_by_code(db: Session, *, codigo: str) -> Setor | None:
     return db.scalar(select(Setor).where(Setor.codigo == codigo, Setor.ativo.is_(True)))
 
 
+def _driver_active_on_date_filter(data_servico: date):
+    """Aceita motoristas ativos ou encerrados após a data em que prestaram o serviço."""
+    return (
+        or_(Pessoa.ativo.is_(True), Pessoa.vigente_ate.is_not(None)),
+        Pessoa.vigente_desde <= data_servico,
+        (Pessoa.vigente_ate.is_(None) | (Pessoa.vigente_ate > data_servico)),
+    )
+
+
 def list_aggregate_drivers(db: Session, *, data_servico: date) -> list[Pessoa]:
-    """Lista motoristas ativos e vigentes cadastrados para entregas terceirizadas."""
+    """Lista motoristas vigentes na data cadastrados para entregas terceirizadas."""
     statement = (
         select(Pessoa)
         .where(
             Pessoa.tipo_funcao == "MOTORISTA",
             Pessoa.tipo_transporte_entrega == "TERCEIRIZADA",
             Pessoa.modalidade_terceirizada == "AGREGADO",
-            Pessoa.ativo.is_(True),
-            Pessoa.vigente_desde <= data_servico,
-            (Pessoa.vigente_ate.is_(None) | (Pessoa.vigente_ate > data_servico)),
+            *_driver_active_on_date_filter(data_servico),
         )
         .order_by(Pessoa.nome_exibicao, Pessoa.id_pessoa)
     )
@@ -57,15 +64,13 @@ def get_aggregate_driver(
     id_motorista: int,
     data_servico: date,
 ) -> Pessoa | None:
-    """Confirma que o ID selecionado ainda é um motorista terceiro elegível."""
+    """Confirma que o ID selecionado era um motorista agregado elegível na data."""
     statement = select(Pessoa).where(
         Pessoa.id_pessoa == id_motorista,
         Pessoa.tipo_funcao == "MOTORISTA",
         Pessoa.tipo_transporte_entrega == "TERCEIRIZADA",
         Pessoa.modalidade_terceirizada == "AGREGADO",
-        Pessoa.ativo.is_(True),
-        Pessoa.vigente_desde <= data_servico,
-        (Pessoa.vigente_ate.is_(None) | (Pessoa.vigente_ate > data_servico)),
+        *_driver_active_on_date_filter(data_servico),
     )
     return db.scalar(statement)
 
@@ -75,7 +80,7 @@ def list_carrier_drivers(
     *,
     data_servico: date,
 ) -> list[Pessoa]:
-    """Lista motoristas vigentes das transportadoras independentes."""
+    """Lista motoristas vigentes das transportadoras independentes na data."""
     statement = (
         select(Pessoa)
         .where(
@@ -85,9 +90,7 @@ def list_carrier_drivers(
             Pessoa.codigo_transportadora_independente.in_(
                 ("JUST_IN_TIME", "PAULO_CRUZ")
             ),
-            Pessoa.ativo.is_(True),
-            Pessoa.vigente_desde <= data_servico,
-            (Pessoa.vigente_ate.is_(None) | (Pessoa.vigente_ate > data_servico)),
+            *_driver_active_on_date_filter(data_servico),
         )
         .order_by(Pessoa.nome_exibicao, Pessoa.id_pessoa)
     )
@@ -187,11 +190,43 @@ def get_carrier_driver(
         Pessoa.tipo_transporte_entrega == "TERCEIRIZADA",
         Pessoa.modalidade_terceirizada == "TRANSPORTADORA_INDEPENDENTE",
         Pessoa.codigo_transportadora_independente == codigo_transportadora,
-        Pessoa.ativo.is_(True),
-        Pessoa.vigente_desde <= data_servico,
-        (Pessoa.vigente_ate.is_(None) | (Pessoa.vigente_ate > data_servico)),
+        *_driver_active_on_date_filter(data_servico),
     )
     return db.scalar(statement)
+
+
+def _latest_confirmed_not_cancelled_filters(current_revision):
+    """Seleciona a revisão confirmada vigente, preservando-a enquanto há rascunho de correção."""
+    any_revision = aliased(LancamentoRevisao)
+    confirmed_revision = aliased(LancamentoRevisao)
+    cancelled_revision = aliased(LancamentoRevisao)
+    latest_revision_number = (
+        select(func.max(any_revision.numero_revisao))
+        .where(any_revision.id_lancamento == Lancamento.id_lancamento)
+        .correlate(Lancamento)
+        .scalar_subquery()
+    )
+    latest_confirmed_revision_number = (
+        select(func.max(confirmed_revision.numero_revisao))
+        .where(
+            confirmed_revision.id_lancamento == Lancamento.id_lancamento,
+            confirmed_revision.estado.in_(("ENVIADA", "APROVADA")),
+        )
+        .correlate(Lancamento)
+        .scalar_subquery()
+    )
+    latest_is_cancelled = exists(
+        select(cancelled_revision.id_lancamento_revisao).where(
+            cancelled_revision.id_lancamento == Lancamento.id_lancamento,
+            cancelled_revision.numero_revisao == latest_revision_number,
+            cancelled_revision.estado == "CANCELADA",
+        )
+    )
+    return (
+        current_revision.numero_revisao == latest_confirmed_revision_number,
+        current_revision.estado.in_(("ENVIADA", "APROVADA")),
+        not_(latest_is_cancelled),
+    )
 
 
 def _confirmed_delivery_rows_statement(
@@ -200,15 +235,8 @@ def _confirmed_delivery_rows_statement(
     data_servico: date,
     codigo_pessoa: str | None = None,
 ):
-    """Monta a consulta base apenas com itens da revisão vigente e confirmada."""
+    """Monta a consulta base apenas com itens da revisão confirmada vigente."""
     current_revision = aliased(LancamentoRevisao)
-    any_revision = aliased(LancamentoRevisao)
-    latest_revision_number = (
-        select(func.max(any_revision.numero_revisao))
-        .where(any_revision.id_lancamento == Lancamento.id_lancamento)
-        .correlate(Lancamento)
-        .scalar_subquery()
-    )
     city = func.coalesce(func.nullif(func.trim(Localidade.cidade), ""), Localidade.nome_localidade)
     delivery_quantity = EntregaDiaria.quantidade_realizada
     statement = (
@@ -250,8 +278,7 @@ def _confirmed_delivery_rows_statement(
             EntregaParticipante.papel_participante == "MOTORISTA",
             EntregaDiaria.data_entrega == data_servico,
             EntregaDiaria.tipo_operacao == "ENTREGA",
-            current_revision.numero_revisao == latest_revision_number,
-            current_revision.estado.in_(("ENVIADA", "APROVADA")),
+            *_latest_confirmed_not_cancelled_filters(current_revision),
             FormularioVersao.codigo_formulario == "ENTREGAS_DIARIAS",
             FormularioVersao.id_setor == Lancamento.id_setor,
             Setor.codigo == DELIVERY_SECTOR_CODE,
@@ -304,7 +331,7 @@ def get_driver_delivery_summary(
     )
     weight = (
         Decimal(total_weight or 0)
-        if weighted_rows == delivery_count
+        if weighted_rows > 0
         else None
     )
 
@@ -357,13 +384,6 @@ def list_confirmed_third_party_delivery_rows(
 ]:
     """Lista entregas confirmadas do Suporte feitas por motoristas terceirizados."""
     current_revision = aliased(LancamentoRevisao)
-    any_revision = aliased(LancamentoRevisao)
-    latest_revision_number = (
-        select(func.max(any_revision.numero_revisao))
-        .where(any_revision.id_lancamento == Lancamento.id_lancamento)
-        .correlate(Lancamento)
-        .scalar_subquery()
-    )
     city = func.coalesce(
         func.nullif(func.trim(Localidade.cidade), ""),
         Localidade.nome_localidade,
@@ -413,8 +433,7 @@ def list_confirmed_third_party_delivery_rows(
                 ("AGREGADO", "TRANSPORTADORA_INDEPENDENTE")
             ),
             EntregaDiaria.tipo_operacao == "ENTREGA",
-            current_revision.numero_revisao == latest_revision_number,
-            current_revision.estado.in_(("ENVIADA", "APROVADA")),
+            *_latest_confirmed_not_cancelled_filters(current_revision),
             FormularioVersao.codigo_formulario == "ENTREGAS_DIARIAS",
             FormularioVersao.id_setor == Lancamento.id_setor,
             Setor.codigo == DELIVERY_SECTOR_CODE,

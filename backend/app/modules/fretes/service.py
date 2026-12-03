@@ -1303,8 +1303,9 @@ def list_pending_delivery_freights(
                 route = f"Múltiplas cidades ({len(cities)})"
 
             if normalized_search:
+                region_keywords = "Rio de Janeiro RJ" if carrier_code == "JUST_IN_TIME" else ""
                 searchable = normalize_label(
-                    f"{driver_name} {carrier_name or ''} {route} {' '.join(cities)}"
+                    f"{driver_name} {carrier_name or ''} {route} {' '.join(cities)} {region_keywords}"
                 )
                 if normalized_search not in searchable:
                     continue
@@ -1315,7 +1316,7 @@ def list_pending_delivery_freights(
             weights_list: list[Decimal] = bucket["weights"]  # type: ignore[assignment]
             total_weight = (
                 sum(weights_list, Decimal("0"))
-                if not missing_weight and len(weights_list) == len(delivery_ids_in_bucket)
+                if weights_list
                 else None
             )
 

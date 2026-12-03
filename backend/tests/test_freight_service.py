@@ -1223,3 +1223,255 @@ class CarrierDeliverySummaryTests(TestCase):
         finally:
             db.close()
             engine.dispose()
+
+    def test_pending_queue_preserves_correction_partial_weight_deactivated_driver_and_rj_search(self):
+        from datetime import datetime
+
+        from app.modules.catalogs.models import Localidade, Setor
+        from app.modules.deliveries.models import (
+            EntregaDiaria,
+            EntregaParticipante,
+            FormularioVersao,
+            Lancamento,
+            LancamentoRevisao,
+        )
+
+        engine, db = database()
+        try:
+            now = datetime(2026, 11, 10, 15, 0, 0)
+            db.add(
+                Setor(
+                    id_setor=20,
+                    codigo="SUPORTE",
+                    nome="Suporte",
+                    ativo=True,
+                    criado_em=now,
+                    atualizado_em=now,
+                )
+            )
+            db.add(
+                Localidade(
+                    id_localidade=1,
+                    codigo_localidade="NIT",
+                    nome_localidade="Niterói",
+                    tipo_localidade="LOJA",
+                    cidade="Niterói",
+                    uf="RJ",
+                    ativo=True,
+                    sincronizado_em=now,
+                )
+            )
+            form = FormularioVersao(
+                id_formulario_versao=1,
+                id_setor=20,
+                codigo_formulario="ENTREGAS_DIARIAS",
+                versao=1,
+                hash_contrato="a" * 64,
+                status="PUBLICADO",
+                vigente_desde=datetime(2026, 1, 1, 0, 0, 0),
+                criado_por=1,
+                criado_em=now,
+                publicado_por=1,
+                publicado_em=now,
+            )
+            db.add(form)
+            # Desativa motorista agregado id=1 a partir de 2026-11-11 (trabalhou em 2026-11-10)
+            agg = db.get(Pessoa, 1)
+            assert agg is not None
+            agg.ativo = False
+            agg.vigente_ate = date(2026, 11, 11)
+            db.flush()
+
+            # Lançamento do agregado com rev 1 ENVIADA (1000 kg) + rev 2 RASCUNHO (correção aberta)
+            l_corr = Lancamento(
+                id_lancamento=10,
+                codigo_lancamento=str(uuid4()),
+                id_setor=20,
+                chave_idempotencia=str(uuid4()),
+                criado_por=1,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(l_corr)
+            db.flush()
+            r1 = LancamentoRevisao(
+                id_lancamento_revisao=10,
+                id_lancamento=l_corr.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=1,
+                numero_revisao=1,
+                chave_idempotencia=str(uuid4()),
+                estado="ENVIADA",
+                hash_conteudo="b" * 64,
+                criado_por=1,
+                criado_em=now,
+                enviado_por=1,
+                enviado_em=now,
+            )
+            r2 = LancamentoRevisao(
+                id_lancamento_revisao=11,
+                id_lancamento=l_corr.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=1,
+                numero_revisao=2,
+                chave_idempotencia=str(uuid4()),
+                estado="RASCUNHO",
+                hash_conteudo=None,
+                criado_por=1,
+                criado_em=now,
+            )
+            db.add_all([r1, r2])
+            db.flush()
+            # 2 entregas no mesmo dia: uma com peso e outra sem peso (peso parcial)
+            d1 = EntregaDiaria(
+                id_entrega_diaria=10,
+                id_lancamento_revisao=r1.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                tipo_operacao="ENTREGA",
+                data_entrega=date(2026, 11, 10),
+                id_localidade=1,
+                quantidade_realizada=6,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("1000.000"),
+                criado_em=now,
+                atualizado_em=now,
+            )
+            d2 = EntregaDiaria(
+                id_entrega_diaria=11,
+                id_lancamento_revisao=r1.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                tipo_operacao="ENTREGA",
+                data_entrega=date(2026, 11, 10),
+                id_localidade=1,
+                quantidade_realizada=4,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=None,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add_all([d1, d2])
+            db.flush()
+            db.add_all(
+                [
+                    EntregaParticipante(
+                        id_entrega_diaria=d1.id_entrega_diaria,
+                        id_pessoa=1,
+                        papel_participante="MOTORISTA",
+                        ordem=1,
+                    ),
+                    EntregaParticipante(
+                        id_entrega_diaria=d2.id_entrega_diaria,
+                        id_pessoa=1,
+                        papel_participante="MOTORISTA",
+                        ordem=1,
+                    ),
+                ]
+            )
+
+            # Lançamento JUST IN TIME (id_pessoa=3) na loja Niterói -> busca "Rio de Janeiro" deve encontrar
+            l_jit = Lancamento(
+                id_lancamento=20,
+                codigo_lancamento=str(uuid4()),
+                id_setor=20,
+                chave_idempotencia=str(uuid4()),
+                criado_por=1,
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(l_jit)
+            db.flush()
+            r_jit = LancamentoRevisao(
+                id_lancamento_revisao=20,
+                id_lancamento=l_jit.id_lancamento,
+                codigo_revisao=str(uuid4()),
+                id_formulario_versao=1,
+                numero_revisao=1,
+                chave_idempotencia=str(uuid4()),
+                estado="ENVIADA",
+                hash_conteudo="c" * 64,
+                criado_por=1,
+                criado_em=now,
+                enviado_por=1,
+                enviado_em=now,
+            )
+            db.add(r_jit)
+            db.flush()
+            d_jit = EntregaDiaria(
+                id_entrega_diaria=20,
+                id_lancamento_revisao=r_jit.id_lancamento_revisao,
+                codigo_item_lancamento=str(uuid4()),
+                tipo_operacao="ENTREGA",
+                data_entrega=date(2026, 11, 10),
+                id_localidade=1,
+                quantidade_realizada=12,
+                quantidade_nao_realizada=0,
+                quantidade_coleta_realizada=0,
+                quantidade_coleta_nao_realizada=0,
+                peso_total_kg=Decimal("4200.000"),
+                criado_em=now,
+                atualizado_em=now,
+            )
+            db.add(d_jit)
+            db.flush()
+            db.add(
+                EntregaParticipante(
+                    id_entrega_diaria=d_jit.id_entrega_diaria,
+                    id_pessoa=3,
+                    papel_participante="MOTORISTA",
+                    ordem=1,
+                )
+            )
+            db.commit()
+
+            # 1) Correção em rascunho mantém rev 1 na fila e preserva peso parcial
+            queue = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 10),
+                data_ate=date(2026, 11, 10),
+                tipo_transporte="AGREGADO",
+            )
+            self.assertEqual(queue.total, 1)
+            self.assertEqual(queue.items[0].quantidade_entregas, 10)
+            self.assertEqual(queue.items[0].peso_total_kg, Decimal("1000.000"))
+            self.assertFalse(queue.items[0].peso_completo)
+
+            # 2) Motorista desativado após 10/11 continua elegível em 10/11, mas não em 11/11
+            drivers_10 = service.get_aggregate_drivers(
+                db, data_servico=date(2026, 11, 10), access=access()
+            )
+            self.assertEqual([d.id_motorista for d in drivers_10], [1])
+            drivers_11 = service.get_aggregate_drivers(
+                db, data_servico=date(2026, 11, 11), access=access()
+            )
+            self.assertEqual(drivers_11, [])
+
+            # 3) Busca "Rio de Janeiro" encontra entrega JUST IN TIME lançada em Niterói
+            rj_queue = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 10),
+                data_ate=date(2026, 11, 10),
+                busca="Rio de Janeiro",
+            )
+            self.assertEqual(rj_queue.total, 1)
+            self.assertEqual(rj_queue.items[0].codigo_transportadora, "JUST_IN_TIME")
+
+            # 4) Se a última revisão for CANCELADA, sai da fila
+            r2.estado = "CANCELADA"
+            db.commit()
+            after_cancel = service.list_pending_delivery_freights(
+                db,
+                access=access(),
+                data_de=date(2026, 11, 10),
+                data_ate=date(2026, 11, 10),
+                tipo_transporte="AGREGADO",
+            )
+            self.assertEqual(after_cancel.total, 0)
+        finally:
+            db.close()
+            engine.dispose()
