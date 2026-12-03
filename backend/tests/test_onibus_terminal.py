@@ -1,0 +1,568 @@
+"""Testes ponta a ponta do terminal do ônibus, viagens, evidências 15 dias e sync offline."""
+
+from __future__ import annotations
+
+import base64
+from datetime import UTC, datetime, timedelta
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api.v1.dependencies import get_current_auth_context
+from app.core.config import Settings
+from app.core.database import get_db
+from app.core.exceptions import register_exception_handlers
+from app.core.orm import Base
+from app.core.security import create_csrf_token
+from app.model_registry import CORE_OPERATIONAL_TABLES  # noqa: F401
+from app.modules.access_control.service import AuthorizationContext, EffectiveGrant
+from app.modules.auth.models import Usuario
+from app.modules.auth.schemas import AuthenticatedUser
+from app.modules.auth.service import AuthenticatedSession
+from app.modules.catalogs.models import Setor
+from app.modules.onibus import terminal_service
+from app.modules.onibus.crypto import (
+    create_driver_confirmation_token,
+    decrypt_evidence_jpeg,
+)
+from app.modules.onibus.models import (
+    OnibusEmbarque,
+    OnibusEvento,
+    OnibusEvidencia,
+    OnibusTentativa,
+    OnibusTerminal,
+    OnibusViagem,
+)
+from app.modules.onibus.router import router as onibus_router
+
+MODEL_VERSION = "face-api-1.7.13/faceRecognitionNet"
+SAMPLE_JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+SAMPLE_JPEG_B64 = base64.b64encode(SAMPLE_JPEG_BYTES).decode("ascii")
+
+
+def _vec(first: float) -> list[float]:
+    values = [0.0] * 128
+    values[0] = first
+    return values
+
+
+def _build_db():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_fk(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+    now = datetime(2026, 12, 3, 8, 0, 0)
+    db.add(
+        Setor(
+            id_setor=10,
+            codigo="RH",
+            nome="Recursos Humanos",
+            ativo=True,
+            criado_em=now,
+            atualizado_em=now,
+        )
+    )
+    db.add(
+        Usuario(
+            id_usuario=1,
+            username="rh.teste",
+            nome_completo="Analista RH",
+            ativo=True,
+            criado_em=now,
+            atualizado_em=now,
+        )
+    )
+    db.commit()
+    return engine, db
+
+
+class OnibusTerminalFlowTests(TestCase):
+    def setUp(self):
+        terminal_service.reset_rate_limiters()
+        self.engine, self.db = _build_db()
+        self.settings = Settings(
+            _env_file=None,
+            app_env="test",
+            session_secret="s" * 40,
+            onibus_biometria_key="b" * 64,
+            onibus_versao_modelo_facial=MODEL_VERSION,
+            login_rate_limit_attempts=3,
+            login_rate_limit_window_seconds=300,
+        )
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(onibus_router)
+        app.dependency_overrides[get_db] = lambda: self.db
+        self.auth = AuthenticatedSession(
+            user=AuthenticatedUser(id_usuario=1, username="rh.teste", nome_completo="Analista RH"),
+            session_id=1,
+        )
+        app.dependency_overrides[get_current_auth_context] = lambda: self.auth
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+        self.client.cookies.set(self.settings.session_cookie_name, "session-term")
+        self.rh_headers = {
+            "Origin": "http://localhost:5173",
+            "X-CSRF-Token": create_csrf_token("session-term", self.settings.session_signing_key),
+        }
+
+        def authorize(_db, *, id_usuario, permission_code):
+            resource, action = permission_code.split(":", 1)
+            return AuthorizationContext(
+                id_usuario=id_usuario,
+                permission_code=permission_code,
+                grants=(
+                    EffectiveGrant(
+                        permission_code=permission_code,
+                        resource_code=resource,
+                        action=action,
+                        resource_id_setor=10,
+                        id_perfil=1,
+                        codigo_perfil="RH",
+                        id_escopo=1,
+                        codigo_escopo="RH",
+                        tipo_escopo="SETOR",
+                        id_setor=10,
+                        id_localidade=None,
+                    ),
+                ),
+            )
+
+        patches = [
+            patch("app.api.v1.dependencies.access_control_service.require_permission", side_effect=authorize),
+            patch("app.api.v1.dependencies.get_settings", return_value=self.settings),
+            patch("app.modules.onibus.service.get_settings", return_value=self.settings),
+            patch("app.modules.onibus.terminal_service.get_settings", return_value=self.settings),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+        # Semeia 1 ônibus, 1 rota, 1 terminal, 1 motorista (facial + PIN) e 2 passageiros (facial)
+        self.bus = self.client.post(
+            "/onibus/veiculos",
+            json={"nome": "Ônibus 01", "placa": "ABC1D23", "capacidade": 44},
+            headers=self.rh_headers,
+        ).json()
+        self.rota = self.client.post(
+            "/onibus/rotas",
+            json={
+                "nome": "Centro → Empresa · 08:00",
+                "sentido_padrao": "ENTRADA",
+                "horario_previsto": "08:00",
+                "distancia_km": "18.5",
+            },
+            headers=self.rh_headers,
+        ).json()
+        self.terminal = self.client.post(
+            "/onibus/terminais",
+            json={"apelido": "Celular Ônibus 01", "id_veiculo": self.bus["id_veiculo"]},
+            headers=self.rh_headers,
+        ).json()
+        self.driver = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Carlos Motorista",
+                "matricula": "MOT-01",
+                "eh_passageiro": False,
+                "eh_motorista": True,
+            },
+            headers=self.rh_headers,
+        ).json()
+        self.client.put(
+            f"/onibus/pessoas/{self.driver['id_pessoa']}/pin",
+            json={"pin": "482910"},
+            headers=self.rh_headers,
+        )
+        self.client.put(
+            f"/onibus/pessoas/{self.driver['id_pessoa']}/biometria",
+            json={
+                "vetores": [_vec(5.0), _vec(5.01), _vec(5.02)],
+                "versao_modelo": MODEL_VERSION,
+                "qualidade": ["0.96", "0.95", "0.97"],
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
+        )
+        self.p1 = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Ana Passageira",
+                "matricula": "COL-01",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        ).json()
+        self.client.put(
+            f"/onibus/pessoas/{self.p1['id_pessoa']}/biometria",
+            json={
+                "vetores": [_vec(0.10), _vec(0.11), _vec(0.12)],
+                "versao_modelo": MODEL_VERSION,
+                "qualidade": ["0.95", "0.96", "0.97"],
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
+        )
+        self.p2 = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Bruno Passageiro",
+                "matricula": "COL-02",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        ).json()
+        self.client.put(
+            f"/onibus/pessoas/{self.p2['id_pessoa']}/biometria",
+            json={
+                "vetores": [_vec(0.50), _vec(0.51), _vec(0.52)],
+                "versao_modelo": MODEL_VERSION,
+                "qualidade": ["0.95", "0.96", "0.97"],
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
+        )
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def _pair(self, terminal_id: int | None = None) -> dict[str, str]:
+        tid = terminal_id or self.terminal["id_terminal"]
+        code = self.client.post(
+            f"/onibus/terminais/{tid}/codigo-pareamento",
+            headers=self.rh_headers,
+        ).json()["codigo_pareamento"]
+        paired = self.client.post(
+            "/onibus/terminal/parear",
+            json={"codigo": code, "versao_modelo_facial": MODEL_VERSION},
+        )
+        self.assertEqual(paired.status_code, 200, paired.text)
+        return {"X-Terminal-Token": paired.json()["token_terminal"]}
+
+    def test_pairing_one_time_use_rate_limit_and_revocation(self):
+        code = self.client.post(
+            f"/onibus/terminais/{self.terminal['id_terminal']}/codigo-pareamento",
+            headers=self.rh_headers,
+        ).json()["codigo_pareamento"]
+
+        ok = self.client.post("/onibus/terminal/parear", json={"codigo": code})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        term_headers = {"X-Terminal-Token": ok.json()["token_terminal"]}
+
+        # Reuso do mesmo código falha (uso único)
+        reused = self.client.post("/onibus/terminal/parear", json={"codigo": code})
+        self.assertEqual(reused.status_code, 401)
+
+        # Rate limit após 3 falhas (configurado em setUp) -> 429
+        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-9999"}).status_code, 401)
+        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-8888"}).status_code, 401)
+        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-7777"}).status_code, 429)
+
+        # Contexto funciona enquanto ativo e revoga na hora ao desativar terminal
+        self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 200)
+        self.client.patch(
+            f"/onibus/terminais/{self.terminal['id_terminal']}",
+            json={"ativo": False},
+            headers=self.rh_headers,
+        )
+        self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 401)
+
+    def test_full_trip_facial_and_pin_boarding_evidence_and_close(self):
+        term_headers = self._pair()
+
+        # Embarque sem viagem aberta -> 409 sem_viagem_aberta
+        no_trip = self.client.post(
+            "/onibus/terminal/embarques",
+            json={
+                "leituras": [_vec(0.11), _vec(0.11)],
+                "versao_modelo": MODEL_VERSION,
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(no_trip.status_code, 409)
+        self.assertEqual(no_trip.json()["error"]["code"], "sem_viagem_aberta")
+
+        # Identifica motorista por PIN com rate limit em falhas
+        bad_pin = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"matricula": "MOT-01", "pin": "999999"},
+            headers=term_headers,
+        )
+        self.assertEqual(bad_pin.status_code, 401)
+        good_pin = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"matricula": "MOT-01", "pin": "482910"},
+            headers=term_headers,
+        )
+        self.assertEqual(good_pin.status_code, 200, good_pin.text)
+        self.assertTrue(good_pin.json()["reconhecido"])
+        self.assertEqual(good_pin.json()["metodo"], "PIN")
+
+        # Também identifica motorista por rosto (2 leituras)
+        good_face = self.client.post(
+            "/onibus/terminal/identificar-motorista",
+            json={"leituras": [_vec(5.01), _vec(5.02)], "versao_modelo": MODEL_VERSION},
+            headers=term_headers,
+        )
+        self.assertEqual(good_face.status_code, 200, good_face.text)
+        self.assertTrue(good_face.json()["reconhecido"])
+        driver_token = good_face.json()["token_motorista"]
+
+        # Token expirado é recusado
+        expired_token = create_driver_confirmation_token(
+            id_terminal=self.terminal["id_terminal"],
+            id_pessoa_motorista=self.driver["id_pessoa"],
+            metodo="FACIAL",
+            signing_key=self.settings.session_signing_key,
+            ttl_seconds=60,
+            now_ts=1_000_000,
+        )
+        exp_resp = self.client.post(
+            "/onibus/terminal/viagens",
+            json={
+                "token_motorista": expired_token,
+                "id_rota": self.rota["id_rota"],
+                "sentido": "ENTRADA",
+                "lat": "-22.371200",
+                "lng": "-41.785100",
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(exp_resp.status_code, 401)
+
+        # Abre viagem válida (copia distancia_km da rota)
+        trip_key = str(uuid4())
+        opened = self.client.post(
+            "/onibus/terminal/viagens",
+            json={
+                "token_motorista": driver_token,
+                "id_rota": self.rota["id_rota"],
+                "sentido": "ENTRADA",
+                "lat": "-22.371200",
+                "lng": "-41.785100",
+                "precisao_m": "12.5",
+                "chave_idempotencia": trip_key,
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(opened.status_code, 201, opened.text)
+        self.assertEqual(opened.json()["a_bordo_count"], 0)
+
+        # Segunda viagem no mesmo ônibus bloqueada com 409
+        second_trip = self.client.post(
+            "/onibus/terminal/viagens",
+            json={
+                "token_motorista": driver_token,
+                "id_rota": self.rota["id_rota"],
+                "sentido": "ENTRADA",
+                "lat": "-22.371200",
+                "lng": "-41.785100",
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(second_trip.status_code, 409)
+
+        # Embarque 201 de Ana com foto JPEG criptografada e sem GPS (sem_localizacao=True)
+        b1 = self.client.post(
+            "/onibus/terminal/embarques",
+            json={
+                "leituras": [_vec(0.105), _vec(0.115)],
+                "versao_modelo": MODEL_VERSION,
+                "duracao_ms": 1450,
+                "evidencia_jpeg": SAMPLE_JPEG_B64,
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(b1.status_code, 201, b1.text)
+        self.assertEqual(b1.json()["status"], "REGISTRADO")
+        self.assertEqual(b1.json()["nome_completo"], "Ana Passageira")
+        self.assertEqual(b1.json()["a_bordo_count"], 1)
+
+        # Confere evidência criptografada no banco com expiração de 15 dias
+        evidencias = self.db.scalars(select(OnibusEvidencia)).all()
+        self.assertEqual(len(evidencias), 1)
+        self.assertNotEqual(evidencias[0].imagem, SAMPLE_JPEG_BYTES)
+        self.assertEqual(
+            decrypt_evidence_jpeg(evidencias[0].imagem, self.settings.onibus_biometria_key_bytes),
+            SAMPLE_JPEG_BYTES,
+        )
+        self.assertEqual((evidencias[0].expira_em - evidencias[0].capturada_em).days, 15)
+
+        # Ana tenta de novo na mesma viagem -> 200 JA_REGISTRADO (não duplica)
+        b1_again = self.client.post(
+            "/onibus/terminal/embarques",
+            json={
+                "leituras": [_vec(0.105), _vec(0.115)],
+                "versao_modelo": MODEL_VERSION,
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(b1_again.status_code, 200, b1_again.text)
+        self.assertEqual(b1_again.json()["status"], "JA_REGISTRADO")
+
+        # Falha de reconhecimento -> 422 + tentativa PENDENTE com evidência
+        fail = self.client.post(
+            "/onibus/terminal/embarques",
+            json={
+                "leituras": [_vec(9.9), _vec(9.9)],
+                "versao_modelo": MODEL_VERSION,
+                "evidencia_jpeg": SAMPLE_JPEG_B64,
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(fail.status_code, 422)
+        self.assertEqual(fail.json()["error"]["code"], "nao_reconhecido")
+        pend = self.db.scalars(
+            select(OnibusTentativa).where(OnibusTentativa.situacao == "PENDENTE")
+        ).all()
+        self.assertEqual(len(pend), 1)
+        self.assertIsNotNone(pend[0].id_evidencia)
+
+        # Lista a bordo mostra Ana
+        aboard = self.client.get("/onibus/terminal/a-bordo", headers=term_headers)
+        self.assertEqual(aboard.status_code, 200)
+        self.assertEqual([item["matricula"] for item in aboard.json()], ["COL-01"])
+
+        # Encerra viagem -> saída automática para todos a bordo
+        closed = self.client.post(
+            "/onibus/terminal/viagens/atual/encerrar",
+            json={"token_motorista": driver_token, "lat": "-22.360000", "lng": "-41.770000"},
+            headers=term_headers,
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertEqual(closed.json()["total_passageiros"], 1)
+        self.assertEqual(closed.json()["pendentes_count"], 1)
+        self.assertEqual(str(closed.json()["distancia_km"]), "18.5")
+
+        emb_row = self.db.scalars(select(OnibusEmbarque)).first()
+        assert emb_row is not None
+        self.assertIsNotNone(emb_row.saida_em)
+        self.assertEqual(emb_row.modo_saida, "FIM_VIAGEM")
+        self.assertTrue(emb_row.sem_localizacao)
+
+    def test_auto_close_90_min_evidence_expiry_and_offline_sync(self):
+        term_headers = self._pair()
+        base_time = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=30)
+
+        # 1) Sincronização offline em ordem: abre viagem -> embarca Ana -> falha desconhecido -> reenvio idempotente
+        open_key = str(uuid4())
+        board_key = str(uuid4())
+        fail_key = str(uuid4())
+        bad_time_key = str(uuid4())
+
+        sync_payload = {
+            "itens": [
+                {
+                    "tipo": "ABRIR_VIAGEM",
+                    "chave_idempotencia": open_key,
+                    "capturado_em": base_time.isoformat() + "Z",
+                    "matricula_motorista": "MOT-01",
+                    "pin_motorista": "482910",
+                    "id_rota": self.rota["id_rota"],
+                    "sentido": "ENTRADA",
+                    "lat": "-22.370000",
+                    "lng": "-41.780000",
+                },
+                {
+                    "tipo": "EMBARQUE",
+                    "chave_idempotencia": board_key,
+                    "capturado_em": (base_time + timedelta(minutes=5)).isoformat() + "Z",
+                    "leituras": [_vec(0.11), _vec(0.11)],
+                    "versao_modelo": MODEL_VERSION,
+                    "evidencia_jpeg": SAMPLE_JPEG_B64,
+                },
+                {
+                    "tipo": "EMBARQUE",
+                    "chave_idempotencia": fail_key,
+                    "capturado_em": (base_time + timedelta(minutes=6)).isoformat() + "Z",
+                    "leituras": [_vec(8.8), _vec(8.8)],
+                    "versao_modelo": MODEL_VERSION,
+                    "evidencia_jpeg": SAMPLE_JPEG_B64,
+                },
+                {
+                    "tipo": "EMBARQUE",
+                    "chave_idempotencia": bad_time_key,
+                    "capturado_em": (base_time - timedelta(hours=3)).isoformat() + "Z",
+                    "leituras": [_vec(0.51), _vec(0.51)],
+                    "versao_modelo": MODEL_VERSION,
+                },
+            ]
+        }
+        sync_resp = self.client.post(
+            "/onibus/terminal/sincronizar",
+            json=sync_payload,
+            headers=term_headers,
+        )
+        self.assertEqual(sync_resp.status_code, 200, sync_resp.text)
+        body = sync_resp.json()
+        self.assertEqual(body["processados"], 2)
+        self.assertEqual(body["recusados"], 2)
+        self.assertEqual(body["itens"][3]["codigo_erro"], "fora_da_janela_viagem")
+
+        # Reenvio idempotente do lote devolve JA_PROCESSADO para os já gravados
+        retry = self.client.post(
+            "/onibus/terminal/sincronizar",
+            json={"itens": sync_payload["itens"][:2]},
+            headers=term_headers,
+        )
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()["ja_processados"], 2)
+
+        # 2) Simula passagem de 95 min + 16 dias na manutenção (idempotente)
+        future_95m = base_time + timedelta(minutes=95)
+        summary_close = terminal_service.run_maintenance(self.db, now=future_95m)
+        self.assertEqual(summary_close["viagens_fechadas"], 1)
+        # Rodar novamente é idempotente (0 fechadas)
+        self.assertEqual(terminal_service.run_maintenance(self.db, now=future_95m)["viagens_fechadas"], 0)
+
+        viagem = self.db.scalars(select(OnibusViagem)).first()
+        assert viagem is not None
+        self.assertEqual(viagem.encerrada_por, "SISTEMA")
+        self.assertEqual(viagem.encerrada_em, base_time + timedelta(minutes=90))
+
+        # Após 16 dias: evidências apagadas, id_evidencia=NULL no embarque, pendências -> VENCIDA
+        future_16d = base_time + timedelta(days=16)
+        summary_cleanup = terminal_service.run_maintenance(self.db, now=future_16d)
+        self.assertEqual(summary_cleanup["evidencias_removidas"], 2)
+        self.assertEqual(summary_cleanup["pendencias_vencidas"], 1)
+
+        emb = self.db.scalars(select(OnibusEmbarque)).first()
+        assert emb is not None
+        self.assertIsNone(emb.id_evidencia)
+        self.assertTrue(emb.registrado_offline)
+
+        expired_tent = self.db.scalars(select(OnibusTentativa)).first()
+        assert expired_tent is not None
+        self.assertEqual(expired_tent.situacao, "VENCIDA")
+
+        sys_events = self.db.scalars(
+            select(OnibusEvento).where(OnibusEvento.tipo_evento == "VIAGEM_ENCERRADA_SISTEMA")
+        ).all()
+        self.assertEqual(len(sys_events), 1)
