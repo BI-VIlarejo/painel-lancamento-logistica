@@ -3,6 +3,7 @@
 import unittest
 
 from app.modules.access_control.models import Permissao
+from app.modules.access_control.service import _PROFILE_ASSIGNMENT_LEVELS
 from scripts.local_dev_bootstrap import PERMISSION_SEED, _profile_permissions
 
 
@@ -55,6 +56,42 @@ class LocalBootstrapPermissionTests(unittest.TestCase):
                 "FEEDBACK_CLIENTES:EXPORTAR",
             },
         )
+
+    def test_rh_and_supervisao_profiles_are_strictly_scoped_to_onibus(self) -> None:
+        rh_granted = {
+            permission.codigo
+            for permission in _profile_permissions(
+                profile_code="RH",
+                permissions=self.permissions,
+            )
+        }
+        self.assertEqual(
+            rh_granted,
+            {
+                "ONIBUS:VER",
+                "ONIBUS:REGISTRAR_MANUAL",
+                "ONIBUS:EXPORTAR",
+                "ONIBUS:ADMINISTRAR",
+            },
+        )
+
+        supervisao_granted = {
+            permission.codigo
+            for permission in _profile_permissions(
+                profile_code="SUPERVISAO",
+                permissions=self.permissions,
+            )
+        }
+        self.assertEqual(
+            supervisao_granted,
+            {
+                "ONIBUS:VER",
+                "ONIBUS:REGISTRAR_MANUAL",
+            },
+        )
+
+        self.assertEqual(_PROFILE_ASSIGNMENT_LEVELS["SUPERVISAO"], 0)
+        self.assertEqual(_PROFILE_ASSIGNMENT_LEVELS["RH"], 1)
 
 
 if __name__ == "__main__":

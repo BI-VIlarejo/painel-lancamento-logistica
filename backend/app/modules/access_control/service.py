@@ -80,6 +80,8 @@ class AuthorizationContext:
 _PROFILE_ASSIGNMENT_LEVELS = {
     "OPERADOR": 0,
     "CADASTRADOR": 0,
+    "SUPERVISAO": 0,
+    "RH": 1,
     "GESTOR": 1,
     "DIRETORIA": 2,
     "DEV": 3,

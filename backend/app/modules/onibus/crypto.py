@@ -1,0 +1,245 @@
+"""Cofre criptográfico (AES-256-GCM versionado) e tokens do módulo Controle do Ônibus."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import struct
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest, new as hmac_new
+from secrets import choice, token_urlsafe
+from typing import Literal
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+CIPHERTEXT_VERSION_V1 = 0x01
+AES_KEY_SIZE_BYTES = 32
+NONCE_SIZE_BYTES = 12
+GCM_TAG_SIZE_BYTES = 16
+MIN_CIPHERTEXT_BYTES = 1 + NONCE_SIZE_BYTES + GCM_TAG_SIZE_BYTES
+
+FACE_VECTOR_DIMENSIONS = 128
+_VECTOR_STRUCT = struct.Struct(f"<{FACE_VECTOR_DIMENSIONS}f")
+
+_AAD_FACE_TEMPLATE = b"onibus:template-facial:v1"
+_AAD_EVIDENCE_JPEG = b"onibus:evidencia-jpeg:v1"
+_DRIVER_TOKEN_DOMAIN = b"onibus:driver-confirm:v1:"
+
+# Alfabeto sem caracteres ambíguos (0/O/1/I) para facilitar digitação do pareamento no ônibus.
+PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+
+class CryptoError(ValueError):
+    """Erro ao criptografar, descriptografar ou validar integridade de dados sensíveis."""
+
+
+class InvalidDriverTokenError(ValueError):
+    """Token curto de confirmação do motorista ausente, adulterado, expirado ou de outro terminal."""
+
+
+@dataclass(frozen=True)
+class DriverConfirmationPayload:
+    """Identidade autenticada de um motorista para abrir ou encerrar viagem nos próximos 60s."""
+
+    id_terminal: int
+    id_pessoa_motorista: int
+    metodo: Literal["FACIAL", "PIN"]
+    expira_em_ts: int
+
+
+def _validate_aes_key(key: bytes) -> None:
+    if not isinstance(key, (bytes, bytearray)) or len(key) != AES_KEY_SIZE_BYTES:
+        raise CryptoError("Chave AES-256 deve ter exatamente 32 bytes.")
+
+
+def encrypt_bytes(plaintext: bytes, key: bytes, *, aad: bytes | None = None) -> bytes:
+    """Criptografa bytes no formato versionado: [1B versão][12B nonce][ciphertext + 16B tag]."""
+    _validate_aes_key(key)
+    nonce = os.urandom(NONCE_SIZE_BYTES)
+    ciphertext = AESGCM(bytes(key)).encrypt(nonce, plaintext, aad)
+    return bytes([CIPHERTEXT_VERSION_V1]) + nonce + ciphertext
+
+
+def decrypt_bytes(blob: bytes, key: bytes, *, aad: bytes | None = None) -> bytes:
+    """Valida versão, lacre GCM (tag) e descriptografa o payload versionado."""
+    _validate_aes_key(key)
+    if len(blob) < MIN_CIPHERTEXT_BYTES:
+        raise CryptoError("Dado criptografado truncado ou inválido.")
+    version = blob[0]
+    if version != CIPHERTEXT_VERSION_V1:
+        raise CryptoError(f"Versão de criptografia não suportada: {version}.")
+    nonce = blob[1 : 1 + NONCE_SIZE_BYTES]
+    ciphertext = blob[1 + NONCE_SIZE_BYTES :]
+    try:
+        return AESGCM(bytes(key)).decrypt(nonce, ciphertext, aad)
+    except InvalidTag as exc:
+        raise CryptoError("Falha na verificação de integridade ou chave incorreta.") from exc
+
+
+def pack_face_vector(vector: Sequence[float]) -> bytes:
+    """Converte 128 floats finitos em exatos 512 bytes (float32 little-endian)."""
+    if len(vector) != FACE_VECTOR_DIMENSIONS:
+        raise CryptoError(
+            f"O vetor facial deve ter exatamente {FACE_VECTOR_DIMENSIONS} dimensões."
+        )
+    values = [float(v) for v in vector]
+    if any(not math.isfinite(v) for v in values):
+        raise CryptoError("O vetor facial contém valores não finitos (NaN ou Inf).")
+    return _VECTOR_STRUCT.pack(*values)
+
+
+def unpack_face_vector(raw: bytes) -> tuple[float, ...]:
+    """Reconstrói os 128 floats a partir dos 512 bytes float32 little-endian."""
+    if len(raw) != _VECTOR_STRUCT.size:
+        raise CryptoError("Tamanho de vetor facial inválido após descriptografia.")
+    return _VECTOR_STRUCT.unpack(raw)
+
+
+def encrypt_face_vector(vector: Sequence[float], key: bytes) -> bytes:
+    """Empacota e criptografa um vetor facial 128D (gera exatos 541 bytes)."""
+    return encrypt_bytes(pack_face_vector(vector), key, aad=_AAD_FACE_TEMPLATE)
+
+
+def decrypt_face_vector(blob: bytes, key: bytes) -> tuple[float, ...]:
+    """Descriptografa e desempacota um vetor facial 128D armazenado no banco."""
+    return unpack_face_vector(decrypt_bytes(blob, key, aad=_AAD_FACE_TEMPLATE))
+
+
+def encrypt_evidence_jpeg(jpeg_bytes: bytes, key: bytes) -> bytes:
+    """Criptografa uma foto JPEG de evidência com isolamento de contexto (AAD próprio)."""
+    if not jpeg_bytes:
+        raise CryptoError("Imagem de evidência vazia.")
+    return encrypt_bytes(jpeg_bytes, key, aad=_AAD_EVIDENCE_JPEG)
+
+
+def decrypt_evidence_jpeg(blob: bytes, key: bytes) -> bytes:
+    """Descriptografa uma foto JPEG de evidência validando integridade e contexto."""
+    return decrypt_bytes(blob, key, aad=_AAD_EVIDENCE_JPEG)
+
+
+def generate_pairing_code(length: int = 8) -> str:
+    """Gera código temporário de pareamento com 8 caracteres legíveis."""
+    return "".join(choice(PAIRING_CODE_ALPHABET) for _ in range(length))
+
+
+def normalize_pairing_code(code: str) -> str:
+    """Normaliza entrada humana removendo espaços e hífens (ex.: ABCD-1234 -> ABCD1234)."""
+    return "".join(ch for ch in code.strip().upper() if ch.isalnum())
+
+
+def generate_terminal_token() -> str:
+    """Gera token opaco do terminal com 256 bits de entropia (Abordagem B)."""
+    return token_urlsafe(32)
+
+
+def hash_secret_sha256(raw_secret: str) -> str:
+    """Retorna o digest SHA-256 hexadecimal (64 chars) para armazenamento seguro."""
+    return sha256(raw_secret.encode("utf-8")).hexdigest()
+
+
+def verify_secret_sha256(raw_secret: str, expected_hash: str) -> bool:
+    """Compara o hash SHA-256 em tempo constante contra ataques de timing."""
+    if not raw_secret or not expected_hash or len(expected_hash) != 64:
+        return False
+    return compare_digest(hash_secret_sha256(raw_secret), expected_hash.lower())
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padded = encoded + "=" * (-len(encoded) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def create_driver_confirmation_token(
+    *,
+    id_terminal: int,
+    id_pessoa_motorista: int,
+    metodo: Literal["FACIAL", "PIN"],
+    signing_key: bytes,
+    ttl_seconds: int = 60,
+    now_ts: int | None = None,
+) -> str:
+    """Cria token stateless assinado com HMAC-SHA256 válido por ttl_seconds (Decisão 2A)."""
+    if metodo not in ("FACIAL", "PIN"):
+        raise ValueError("Método de confirmação do motorista inválido.")
+    issued_at = int(time.time()) if now_ts is None else int(now_ts)
+    expira_em_ts = issued_at + ttl_seconds
+    payload_bytes = json.dumps(
+        {
+            "v": 1,
+            "tid": id_terminal,
+            "pid": id_pessoa_motorista,
+            "m": metodo,
+            "exp": expira_em_ts,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    payload_b64 = _b64url_encode(payload_bytes)
+    sig = hmac_new(
+        signing_key,
+        _DRIVER_TOKEN_DOMAIN + payload_b64.encode("ascii"),
+        sha256,
+    ).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def verify_driver_confirmation_token(
+    token: str | None,
+    *,
+    expected_terminal_id: int,
+    signing_key: bytes,
+    now_ts: int | None = None,
+) -> DriverConfirmationPayload:
+    """Valida assinatura HMAC, terminal de origem e janela de expiração do token."""
+    if not token or "." not in token:
+        raise InvalidDriverTokenError("Token de confirmação do motorista ausente ou inválido.")
+    parts = token.split(".")
+    if len(parts) != 2:
+        raise InvalidDriverTokenError("Formato de token de motorista inválido.")
+    payload_b64, supplied_sig_b64 = parts
+
+    expected_sig_b64 = _b64url_encode(
+        hmac_new(
+            signing_key,
+            _DRIVER_TOKEN_DOMAIN + payload_b64.encode("ascii"),
+            sha256,
+        ).digest()
+    )
+    if not compare_digest(expected_sig_b64, supplied_sig_b64):
+        raise InvalidDriverTokenError("Assinatura do token do motorista inválida.")
+
+    try:
+        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        version = data["v"]
+        tid = int(data["tid"])
+        pid = int(data["pid"])
+        metodo = data["m"]
+        exp = int(data["exp"])
+    except Exception as exc:
+        raise InvalidDriverTokenError("Conteúdo do token do motorista inválido.") from exc
+
+    if version != 1 or metodo not in ("FACIAL", "PIN"):
+        raise InvalidDriverTokenError("Versão ou método do token do motorista inválido.")
+    if tid != expected_terminal_id:
+        raise InvalidDriverTokenError("Token do motorista pertence a outro terminal.")
+
+    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    if current_ts > exp:
+        raise InvalidDriverTokenError("Confirmação do motorista expirou. Identifique-se novamente.")
+
+    return DriverConfirmationPayload(
+        id_terminal=tid,
+        id_pessoa_motorista=pid,
+        metodo=metodo,
+        expira_em_ts=exp,
+    )

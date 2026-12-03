@@ -1,5 +1,6 @@
 """Configuração da API carregada de variáveis de ambiente."""
 
+import base64
 from functools import lru_cache
 from secrets import token_bytes
 from typing import Literal
@@ -9,6 +10,29 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _LOCAL_SESSION_SECRET = token_bytes(32)
+_LOCAL_BIOMETRIA_KEY = token_bytes(32)
+
+
+def _decode_aes256_key(raw_value: str) -> bytes:
+    """Aceita chave AES-256 em 64 caracteres hexadecimais ou base64url de 32 bytes."""
+    cleaned = raw_value.strip()
+    if len(cleaned) == 64:
+        try:
+            decoded = bytes.fromhex(cleaned)
+            if len(decoded) == 32:
+                return decoded
+        except ValueError:
+            pass
+    try:
+        padded = cleaned + "=" * (-len(cleaned) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        if len(decoded) == 32:
+            return decoded
+    except Exception:
+        pass
+    raise ValueError(
+        "ONIBUS_BIOMETRIA_KEY deve representar exatamente 32 bytes (64 hex ou base64url)."
+    )
 
 
 class Settings(BaseSettings):
@@ -38,6 +62,14 @@ class Settings(BaseSettings):
     ec2_host: str | None = None
     rds_endpoint: str | None = None
     ssh_key_path: str | None = Field(default=None, repr=False)
+    onibus_biometria_key: str | None = Field(default=None, repr=False)
+    onibus_versao_modelo_facial: str = "face-api-1.7.13/faceRecognitionNet"
+    onibus_limiar_facial: float = Field(default=0.50, ge=0.25, le=0.80)
+    onibus_margem_facial: float = Field(default=0.06, ge=0.01, le=0.30)
+    onibus_fechamento_automatico_min: int = Field(default=90, ge=15, le=480)
+    onibus_evidencia_retencao_dias: int = Field(default=15, ge=1, le=90)
+    onibus_driver_token_ttl_seconds: int = Field(default=60, ge=15, le=300)
+    onibus_pairing_ttl_minutes: int = Field(default=15, ge=5, le=60)
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":
@@ -53,6 +85,13 @@ class Settings(BaseSettings):
 
         if not is_development and self.session_secret is None:
             raise ValueError("SESSION_SECRET é obrigatório em staging e produção.")
+
+        if self.onibus_biometria_key is not None:
+            _decode_aes256_key(self.onibus_biometria_key)
+        elif not is_development:
+            raise ValueError(
+                "ONIBUS_BIOMETRIA_KEY é obrigatório em staging e produção."
+            )
 
         if not is_development and self.session_cookie_secure is False:
             raise ValueError("SESSION_COOKIE_SECURE não pode ser false fora do ambiente local.")
@@ -108,6 +147,13 @@ class Settings(BaseSettings):
         if self.session_secret is not None:
             return self.session_secret.encode("utf-8")
         return _LOCAL_SESSION_SECRET
+
+    @property
+    def onibus_biometria_key_bytes(self) -> bytes:
+        """Retorna a chave AES-256 (32 bytes) de biometria ou chave efêmera em dev/test."""
+        if self.onibus_biometria_key is not None:
+            return _decode_aes256_key(self.onibus_biometria_key)
+        return _LOCAL_BIOMETRIA_KEY
 
 
 @lru_cache

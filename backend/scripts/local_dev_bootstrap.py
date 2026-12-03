@@ -26,6 +26,8 @@ from app.modules.access_control.catalog import (
     PERMISSION_DEFINITIONS,
     PROFILE_PERMISSION_CODES,
     RESOURCE_DEFINITIONS,
+    RH_SECTOR_CODE,
+    RH_SECTOR_NAME,
 )
 from app.modules.access_control.models import (
     AutorizacaoEvento,
@@ -151,12 +153,26 @@ def _seed_access_catalog(
     )
     manager_profile = _get_or_create_profile(db, code="GESTOR", name="Gestão", now=now)
     director_profile = _get_or_create_profile(db, code="DIRETORIA", name="Diretoria", now=now)
+    supervision_profile = _get_or_create_profile(
+        db,
+        code="SUPERVISAO",
+        name="Supervisão do ônibus",
+        now=now,
+    )
+    rh_profile = _get_or_create_profile(
+        db,
+        code="RH",
+        name="Recursos Humanos",
+        now=now,
+    )
     return {
         "DEV": dev_profile,
         "OPERADOR": operator_profile,
         "CADASTRADOR": catalog_profile,
         "GESTOR": manager_profile,
         "DIRETORIA": director_profile,
+        "SUPERVISAO": supervision_profile,
+        "RH": rh_profile,
     }, permissions
 
 
@@ -228,8 +244,8 @@ def _find_dev_admin(db: Session) -> int | None:
     return db.scalar(statement)
 
 
-def _seed_sample_catalog(db: Session, *, actor_id: int, now: datetime) -> None:
-    """Prepara catálogos mínimos locais, incluindo os setores de Entregas e Fretes."""
+def _ensure_core_sectors(db: Session, *, now: datetime) -> Setor:
+    """Garante os setores operacionais padrão (Suporte, Transporte e Recursos Humanos)."""
     sector = db.scalar(select(Setor).where(Setor.codigo == DELIVERY_SECTOR_CODE))
     if sector is None:
         # Reaproveita o setor criado por versões anteriores do bootstrap para
@@ -250,22 +266,32 @@ def _seed_sample_catalog(db: Session, *, actor_id: int, now: datetime) -> None:
             sector.nome = DELIVERY_SECTOR_NAME
             sector.atualizado_em = now
 
-    # O módulo de Fretes consulta este setor para filtrar lançamentos e escopos.
-    transport_sector = db.scalar(select(Setor).where(Setor.codigo == FREIGHT_SECTOR_CODE))
-    if transport_sector is None:
-        db.add(
-            Setor(
-                codigo=FREIGHT_SECTOR_CODE,
-                nome=FREIGHT_SECTOR_NAME,
-                ativo=True,
-                criado_em=now,
-                atualizado_em=now,
+    for code, name in (
+        (FREIGHT_SECTOR_CODE, FREIGHT_SECTOR_NAME),
+        (RH_SECTOR_CODE, RH_SECTOR_NAME),
+    ):
+        existing = db.scalar(select(Setor).where(Setor.codigo == code))
+        if existing is None:
+            db.add(
+                Setor(
+                    codigo=code,
+                    nome=name,
+                    ativo=True,
+                    criado_em=now,
+                    atualizado_em=now,
+                )
             )
-        )
-    else:
-        transport_sector.nome = FREIGHT_SECTOR_NAME
-        transport_sector.ativo = True
-        transport_sector.atualizado_em = now
+        else:
+            existing.nome = name
+            existing.ativo = True
+            existing.atualizado_em = now
+    db.flush()
+    return sector
+
+
+def _seed_sample_catalog(db: Session, *, actor_id: int, now: datetime) -> None:
+    """Prepara catálogos mínimos locais, incluindo os setores de Entregas, Fretes e RH."""
+    sector = _ensure_core_sectors(db, now=now)
 
     locality = db.scalar(select(Localidade).where(Localidade.codigo_localidade == "LOCALIDADE_DEV"))
     if locality is None:
@@ -711,6 +737,7 @@ def main() -> int:
             )
             existing_dev_id = _find_dev_admin(db)
             if existing_dev_id is not None:
+                _ensure_core_sectors(db, now=now)
                 _grant_profile_permissions(
                     db,
                     profiles=profiles,
@@ -718,7 +745,7 @@ def main() -> int:
                     actor_id=existing_dev_id,
                     now=now,
                 )
-                print("Permissões locais do perfil DEV atualizadas; nenhuma conta foi alterada.")
+                print("Permissões e setores locais atualizados; nenhuma conta foi alterada.")
                 return 0
             user = _create_dev_user(
                 db,

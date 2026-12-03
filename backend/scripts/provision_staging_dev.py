@@ -26,6 +26,8 @@ from app.modules.access_control.catalog import (
     PERMISSION_DEFINITIONS,
     PROFILE_PERMISSION_CODES,
     RESOURCE_DEFINITIONS,
+    RH_SECTOR_CODE,
+    RH_SECTOR_NAME,
 )
 from app.modules.access_control.models import (
     AutorizacaoEvento,
@@ -50,6 +52,8 @@ PROFILE_NAMES = {
     "DIRETORIA": "Diretoria",
     "OPERADOR": "Operação",
     "CADASTRADOR": "Cadastros operacionais",
+    "SUPERVISAO": "Supervisão do ônibus",
+    "RH": "Recursos Humanos",
 }
 REQUIRED_TABLES = (
     "op_logistica_usuario",
@@ -300,6 +304,23 @@ def _seed_operational_reference_data(db: Session, *, actor_id: int, now: datetim
     elif not transport_sector.ativo or transport_sector.nome != FREIGHT_SECTOR_NAME:
         raise RuntimeError(
             f"O setor existente diverge de {FREIGHT_SECTOR_NAME} ou está inativo; revise-o manualmente."
+        )
+
+    rh_sector = db.scalar(select(Setor).where(Setor.codigo == RH_SECTOR_CODE))
+    if rh_sector is None:
+        db.add(
+            Setor(
+                codigo=RH_SECTOR_CODE,
+                nome=RH_SECTOR_NAME,
+                ativo=True,
+                criado_em=now,
+                atualizado_em=now,
+            )
+        )
+        db.flush()
+    elif not rh_sector.ativo or rh_sector.nome != RH_SECTOR_NAME:
+        raise RuntimeError(
+            f"O setor existente diverge de {RH_SECTOR_NAME} ou está inativo; revise-o manualmente."
         )
 
     form = db.scalar(

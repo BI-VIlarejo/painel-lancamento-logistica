@@ -30,6 +30,10 @@ class PermissionCode:
     FREIGHT_CREATE: Final[str] = "FRETES:CRIAR"
     AGGREGATE_PAYMENT_VIEW: Final[str] = "AGREGADOS:VER"
     AGGREGATE_PAYMENT_EXPORT: Final[str] = "AGREGADOS:EXPORTAR"
+    BUS_VIEW: Final[str] = "ONIBUS:VER"
+    BUS_MANUAL_REGISTER: Final[str] = "ONIBUS:REGISTRAR_MANUAL"
+    BUS_EXPORT: Final[str] = "ONIBUS:EXPORTAR"
+    BUS_ADMIN: Final[str] = "ONIBUS:ADMINISTRAR"
 
 
 RESOURCE_DEFINITIONS: Final[tuple[tuple[str, str], ...]] = (
@@ -42,6 +46,7 @@ RESOURCE_DEFINITIONS: Final[tuple[tuple[str, str], ...]] = (
     # Pagamentos têm permissões próprias de consulta e exportação dos totais.
     ("FRETES", "Lançamentos de fretes"),
     ("AGREGADOS", "Pagamentos de transporte"),
+    ("ONIBUS", "Controle do ônibus"),
 )
 
 PERMISSION_DEFINITIONS: Final[tuple[tuple[str, str, str], ...]] = (
@@ -62,6 +67,18 @@ PERMISSION_DEFINITIONS: Final[tuple[tuple[str, str, str], ...]] = (
     ("FRETES", "CRIAR", "Registrar um frete"),
     ("AGREGADOS", "VER", "Consultar o relatório de pagamentos"),
     ("AGREGADOS", "EXPORTAR", "Exportar o relatório de pagamentos"),
+    ("ONIBUS", "VER", "Consultar painel, viagens, histórico e métricas do ônibus"),
+    (
+        "ONIBUS",
+        "REGISTRAR_MANUAL",
+        "Resolver pendências de reconhecimento e lançar registro manual",
+    ),
+    ("ONIBUS", "EXPORTAR", "Exportar relatórios do controle do ônibus"),
+    (
+        "ONIBUS",
+        "ADMINISTRAR",
+        "Manter ônibus, rotas, pessoas, biometria e terminais; abrir e encerrar viagens",
+    ),
 )
 
 BUILTIN_PERMISSION_CODES: Final[frozenset[str]] = frozenset(
@@ -96,6 +113,22 @@ PROFILE_PERMISSION_CODES: Final[dict[str, frozenset[str]]] = {
             PermissionCode.FEEDBACK_EXPORT,
         }
     ),
+    # Supervisão resolve pendências de reconhecimento e lança registros manuais do ônibus.
+    "SUPERVISAO": frozenset(
+        {
+            PermissionCode.BUS_VIEW,
+            PermissionCode.BUS_MANUAL_REGISTER,
+        }
+    ),
+    # RH administra exclusivamente o módulo Controle do Ônibus (sem Entregas/Fretes/Admin).
+    "RH": frozenset(
+        {
+            PermissionCode.BUS_VIEW,
+            PermissionCode.BUS_MANUAL_REGISTER,
+            PermissionCode.BUS_EXPORT,
+            PermissionCode.BUS_ADMIN,
+        }
+    ),
 }
 
 # O módulo de Entregas registra os lançamentos no setor responsável Suporte.
@@ -104,3 +137,6 @@ DELIVERY_SECTOR_NAME: Final[str] = "Suporte"
 # Lançamentos e relatórios de Fretes são sempre vinculados a este setor.
 FREIGHT_SECTOR_CODE: Final[str] = "TRANSPORTE"
 FREIGHT_SECTOR_NAME: Final[str] = "Transporte"
+# Gestão do Controle do Ônibus exige escopo GLOBAL ou SETOR = RH.
+RH_SECTOR_CODE: Final[str] = "RH"
+RH_SECTOR_NAME: Final[str] = "Recursos Humanos"
