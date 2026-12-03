@@ -325,15 +325,29 @@ def list_visible_launches(
     if id_localidade is not None:
         item_conditions.append(EntregaDiaria.id_localidade == id_localidade)
     if id_motorista is not None:
-        item_conditions.append(
-            exists(
+        driver_code = db.scalar(
+            select(Pessoa.codigo_pessoa).where(Pessoa.id_pessoa == id_motorista)
+        )
+        if driver_code is not None:
+            driver_exists = exists(
+                select(EntregaParticipante.id_entrega_diaria)
+                .select_from(EntregaParticipante)
+                .join(Pessoa, Pessoa.id_pessoa == EntregaParticipante.id_pessoa)
+                .where(
+                    EntregaParticipante.id_entrega_diaria == EntregaDiaria.id_entrega_diaria,
+                    Pessoa.codigo_pessoa == driver_code,
+                    EntregaParticipante.papel_participante == "MOTORISTA",
+                )
+            )
+        else:
+            driver_exists = exists(
                 select(EntregaParticipante.id_entrega_diaria).where(
                     EntregaParticipante.id_entrega_diaria == EntregaDiaria.id_entrega_diaria,
                     EntregaParticipante.id_pessoa == id_motorista,
                     EntregaParticipante.papel_participante == "MOTORISTA",
                 )
             )
-        )
+        item_conditions.append(driver_exists)
     if id_motivo_nao_entrega is not None:
         reason_conditions = [
             EntregaMotivo.id_entrega_diaria == EntregaDiaria.id_entrega_diaria,

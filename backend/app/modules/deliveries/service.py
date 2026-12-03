@@ -103,6 +103,25 @@ def _validate_references(
                 raise ConflictError(
                     "Classifique como Entregas próprias ou terceirizadas todas as pessoas da equipe."
                 )
+            if (
+                participant.papel_participante == "MOTORISTA"
+                and person.tipo_transporte_entrega == "TERCEIRIZADA"
+            ):
+                if person.modalidade_terceirizada not in {
+                    "AGREGADO",
+                    "TRANSPORTADORA_INDEPENDENTE",
+                }:
+                    raise ConflictError(
+                        "Defina a modalidade de Fretes (Agregado ou Transportadora independente) do motorista terceirizado no cadastro antes de lançar."
+                    )
+                if (
+                    person.modalidade_terceirizada == "TRANSPORTADORA_INDEPENDENTE"
+                    and person.codigo_transportadora_independente
+                    not in {"JUST_IN_TIME", "PAULO_CRUZ"}
+                ):
+                    raise ConflictError(
+                        "Defina a transportadora (Paulo Cruz ou Just In Time) do motorista no cadastro antes de lançar."
+                    )
             transport_types.add(person.tipo_transporte_entrega)
         if len(transport_types) != 1:
             raise ConflictError(

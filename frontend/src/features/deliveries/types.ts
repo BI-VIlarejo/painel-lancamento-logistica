@@ -19,6 +19,7 @@ export type LocalityCatalogItem = {
 };
 export type PersonCatalogItem = {
   id_pessoa: number;
+  codigo_pessoa?: string;
   nome_exibicao: string;
   tipo_funcao: string;
   tipo_transporte_entrega: DeliveryTransportType | null;

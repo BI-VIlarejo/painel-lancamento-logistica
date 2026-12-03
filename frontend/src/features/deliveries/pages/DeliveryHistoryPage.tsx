@@ -6,6 +6,7 @@ import { deliveriesApi } from "../api";
 import { catalogsApi } from "../../catalogs/api";
 import { DeliveryCsvImportDialog } from "../components/DeliveryCsvImportDialog";
 import { messageFromApiError } from "../../../shared/api/apiError";
+import { parseUtcTimestamp } from "../../../shared/dateTime";
 import { createDeliveryHistoryWorkbook } from "../historyWorkbook";
 import { deliveryTransportLabel, nonDeliveryReasonGroupLabel, nonDeliveryReasonGroups } from "../classifications";
 import { feedbackApi } from "../../feedback/api";
@@ -34,7 +35,7 @@ function formatDate(value: string): string {
 }
 
 function formatDateTime(value: string): string {
-  return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+  return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(parseUtcTimestamp(value));
 }
 
 function operationName(item: DeliveryItemResponse): string {
@@ -88,7 +89,16 @@ function deliveryTypeDescription(item: DeliveryItemResponse): string {
     .filter((type): type is DeliveryTransportType => type !== null));
   if (types.size > 1) return "Equipe mista";
   if (item.participantes.some((person) => person.tipo_transporte_entrega === null)) return "Sem classificação";
-  return deliveryTransportLabel([...types][0]);
+  const singleType = [...types][0];
+  if (singleType !== "TERCEIRIZADA") return deliveryTransportLabel(singleType);
+  const driver = item.participantes.find((person) => person.papel_participante === "MOTORISTA");
+  if (driver?.modalidade_terceirizada === "AGREGADO") return "Terceirizada · Agregado";
+  if (driver?.modalidade_terceirizada === "TRANSPORTADORA_INDEPENDENTE") {
+    if (driver.codigo_transportadora_independente === "PAULO_CRUZ") return "Terceirizada · Paulo Cruz";
+    if (driver.codigo_transportadora_independente === "JUST_IN_TIME") return "Terceirizada · JUST IN TIME";
+    return "Terceirizada · Transportadora";
+  }
+  return "Terceirizada · Sem modalidade";
 }
 
 function reasonDescription(item: DeliveryItemResponse): string {
@@ -99,12 +109,16 @@ function reasonDescription(item: DeliveryItemResponse): string {
 
 function itemMatchesFilters(
   item: DeliveryItemResponse,
-  filters: Pick<DeliveryHistoryFilters, "id_localidade" | "id_motorista" | "id_motivo_nao_entrega" | "grupo_motivo" | "tipo_operacao" | "data_de" | "data_ate">,
+  filters: Pick<DeliveryHistoryFilters, "id_localidade" | "id_motorista" | "id_motivo_nao_entrega" | "grupo_motivo" | "tipo_operacao" | "data_de" | "data_ate"> & { codigo_motorista?: string },
 ): boolean {
   if (filters.id_localidade !== undefined && item.id_localidade !== filters.id_localidade) return false;
   if (filters.data_de && item.data_entrega < filters.data_de) return false;
   if (filters.data_ate && item.data_entrega > filters.data_ate) return false;
-  if (filters.id_motorista !== undefined && !item.participantes.some((person) => person.papel_participante === "MOTORISTA" && person.id_pessoa === filters.id_motorista)) return false;
+  if (filters.id_motorista !== undefined && !item.participantes.some((person) =>
+    person.papel_participante === "MOTORISTA"
+    && (person.id_pessoa === filters.id_motorista
+      || (filters.codigo_motorista !== undefined && person.codigo_pessoa === filters.codigo_motorista)),
+  )) return false;
   if ((filters.id_motivo_nao_entrega !== undefined || filters.grupo_motivo) && !item.motivos.some((reason) =>
     (filters.id_motivo_nao_entrega === undefined || reason.id_motivo_nao_entrega === filters.id_motivo_nao_entrega)
     && (!filters.grupo_motivo || reason.grupo_motivo === filters.grupo_motivo)
@@ -307,9 +321,13 @@ export function DeliveryHistoryPage({ onNavigate, canCreate, canEditDraft, canCo
   const activeFilterCount = [localityId, driverId, reasonGroup, reasonId, operation, mineOnly, fromDate, toDate].filter(Boolean).length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const currentPage = Math.floor(offset / pageSize) + 1;
+  const selectedDriverCode = driverId
+    ? drivers.find((driver) => String(driver.id_pessoa) === driverId)?.codigo_pessoa
+    : undefined;
   const selectedItemFilters = {
     id_localidade: localityId ? Number(localityId) : undefined,
     id_motorista: driverId ? Number(driverId) : undefined,
+    codigo_motorista: selectedDriverCode,
     id_motivo_nao_entrega: reasonId ? Number(reasonId) : undefined,
     grupo_motivo: reasonGroup || undefined,
     tipo_operacao: operation || undefined,

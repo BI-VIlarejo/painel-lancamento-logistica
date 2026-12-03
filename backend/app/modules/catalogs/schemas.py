@@ -37,6 +37,7 @@ class PersonCatalogItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id_pessoa: int
+    codigo_pessoa: str
     nome_exibicao: str
     tipo_funcao: str
     tipo_transporte_entrega: str | None
