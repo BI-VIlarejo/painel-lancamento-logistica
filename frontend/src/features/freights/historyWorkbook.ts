@@ -1,4 +1,5 @@
 import { Workbook } from "exceljs";
+import { parseUtcTimestamp } from "../../shared/dateTime";
 import type { CellValue } from "exceljs";
 import type { FreightHistoryFilters, FreightResponse } from "./types";
 
@@ -146,7 +147,7 @@ export async function createFreightHistoryWorkbook(
       sourceCell(imported.arquivo),
       sourceCell(imported.aba),
       sourceCell(imported.linha),
-      new Date(item.criado_em),
+      parseUtcTimestamp(item.criado_em),
       item.tipo_transporte === "TRANSPORTADORA" ? "Não se aplica" : numberValue(item.km_inicial),
       item.tipo_transporte === "TRANSPORTADORA" ? "Não se aplica" : numberValue(item.km_final),
       item.tipo_transporte === "TRANSPORTADORA" ? "Não se aplica" : numberValue(item.km_rodado),

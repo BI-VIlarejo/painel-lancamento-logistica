@@ -16,6 +16,7 @@ import type {
   FreightTransportType,
 } from "../types";
 import { messageFromApiError } from "../../../shared/api/apiError";
+import { parseUtcTimestamp } from "../../../shared/dateTime";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";
 import styles from "./FreightDeliveryQueue.module.css";
@@ -56,7 +57,7 @@ function calendarParts(isoDate: string): { weekday: string; day: string; monthYe
 
 function formatLaunchTimestamp(isoValue: string | null): string | null {
   if (!isoValue) return null;
-  const date = new Date(isoValue);
+  const date = parseUtcTimestamp(isoValue);
   if (Number.isNaN(date.getTime())) return null;
   return launchDateTimeFormatter.format(date).replace(", ", " às ");
 }

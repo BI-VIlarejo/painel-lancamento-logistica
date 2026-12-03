@@ -5,6 +5,7 @@ import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { isDemoMode } from "../../../shared/api/apiClient";
 import { messageFromApiError } from "../../../shared/api/apiError";
+import { parseUtcTimestamp } from "../../../shared/dateTime";
 import { feedbackApi } from "../api";
 import { FeedbackCsvImportDialog } from "../components/FeedbackCsvImportDialog";
 import type {
@@ -105,7 +106,7 @@ function FeedbackDetails({ item, onClose }: { item: FeedbackItem; onClose: () =>
         <div className={cx(styles, commonStyles, "detail-report")}><span>Relato</span><p>{item.relato}</p></div>
       </div>
       <div className={cx(styles, commonStyles, "detail-footer")}>
-        <span>Registrado em {new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.criado_em))}</span>
+        <span>Registrado em {new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(parseUtcTimestamp(item.criado_em))}</span>
         <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={onClose}>Fechar</button>
       </div>
     </section>
