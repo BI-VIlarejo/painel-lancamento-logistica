@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -842,3 +842,592 @@ class OnibusTerminalSyncResponse(BaseModel):
     ja_processados: int
     recusados: int
     itens: list[OnibusTerminalSyncItemResult]
+
+
+# ---------------------------------------------------------------------------
+# Gestão (Agora) e Supervisão (Pendências e Registro Manual)
+# ---------------------------------------------------------------------------
+
+
+type OnibusMotivoManual = Literal["NAO_RECONHECIDO", "SEM_BIOMETRIA", "FALHA_TERMINAL", "OUTRO"]
+type OnibusTentativaSituacao = Literal["PENDENTE", "REGISTRADA", "DESCARTADA", "VENCIDA"]
+
+
+class OnibusPainelABordoItem(BaseModel):
+    """Colaborador atualmente a bordo exibido no card expansível da tela Agora."""
+
+    codigo_embarque: UUID
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    embarque_em: datetime
+    origem: str
+    motivo_manual: str | None = None
+    registrado_offline: bool
+    sem_localizacao: bool
+
+
+class OnibusPainelViagemItem(BaseModel):
+    """Card de viagem aberta na tela Agora com terminal e lista a bordo."""
+
+    id_viagem: int
+    codigo_viagem: UUID
+    id_veiculo: int
+    nome_veiculo: str
+    placa_veiculo: str | None
+    id_rota: int | None
+    nome_rota: str | None
+    sentido: OnibusSentido
+    distancia_km: Decimal | None
+    id_pessoa_motorista: int
+    nome_motorista: str
+    abertura_por: str
+    iniciada_em: datetime
+    fecha_automatico_em: datetime
+    a_bordo_count: int
+    pendentes_viagem_count: int
+    terminal_apelido: str | None
+    terminal_ultimo_contato_em: datetime | None
+    terminal_online: bool
+    a_bordo: list[OnibusPainelABordoItem]
+
+
+class OnibusPainelTerminalItem(BaseModel):
+    """Situação de comunicação dos terminais ativos na tela Agora."""
+
+    id_terminal: int
+    codigo_terminal: UUID
+    apelido: str
+    id_veiculo: int | None
+    nome_veiculo: str | None
+    pareado: bool
+    online: bool
+    ultimo_contato_em: datetime | None
+    versao_modelo_facial: str | None
+    viagem_aberta_codigo: UUID | None = None
+
+
+class OnibusPainelKpisDia(BaseModel):
+    """Indicadores operacionais do dia atual (America/Sao_Paulo) no painel Agora."""
+
+    viagens_abertas: int
+    viagens_concluidas_hoje: int
+    colaboradores_a_bordo: int
+    embarques_hoje: int
+    embarques_faciais_hoje: int
+    embarques_manuais_hoje: int
+    pendencias_abertas: int
+
+
+class OnibusPainelResponse(BaseModel):
+    """Resposta agregada da tela Agora para atualização automática a cada 30s."""
+
+    atualizado_em: datetime
+    pendentes_reconhecimento_count: int
+    kpis_dia: OnibusPainelKpisDia
+    viagens_abertas: list[OnibusPainelViagemItem]
+    terminais: list[OnibusPainelTerminalItem]
+
+
+class OnibusPendenciaSugestao(BaseModel):
+    """Pessoa sugerida para resolução rápida de pendência pela supervisão."""
+
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    distancia: Decimal | None = None
+    origem_sugestao: Literal["CANDIDATO_1", "CANDIDATO_2", "ROTA_HABITUAL"]
+    ja_embarcou_na_viagem: bool = False
+
+
+class OnibusPendenciaItem(BaseModel):
+    """Falha ou ambiguidade do reconhecimento encaminhada à fila de supervisão."""
+
+    id_tentativa: int
+    ocorrida_em: datetime
+    motivo: str
+    situacao: OnibusTentativaSituacao
+    id_viagem: int | None
+    codigo_viagem: UUID | None
+    viagem_iniciada_em: datetime | None
+    viagem_encerrada_em: datetime | None
+    id_veiculo: int | None
+    nome_veiculo: str | None
+    nome_rota: str | None
+    sentido: OnibusSentido | None
+    nome_motorista: str | None
+    terminal_apelido: str | None
+    id_evidencia: int | None
+    evidencia_disponivel: bool
+    distancia_melhor: Decimal | None
+    distancia_segunda: Decimal | None
+    duracao_ms: int | None
+    latitude: Decimal | None
+    longitude: Decimal | None
+    precisao_m: Decimal | None
+    resolvida_em: datetime | None
+    resolvida_por_nome: str | None
+    motivo_descarte: str | None
+    prazo_expira_em: datetime | None
+    fora_do_prazo_24h: bool
+    sugestoes: list[OnibusPendenciaSugestao]
+
+
+class OnibusPendenciaPage(BaseModel):
+    """Página estável de pendências e recusas de reconhecimento."""
+
+    items: list[OnibusPendenciaItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class OnibusPendenciaRegistrarRequest(BaseModel):
+    """Confirmação manual da supervisão vinculada a uma pendência do terminal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id_pessoa: int = Field(ge=1)
+    motivo_manual: OnibusMotivoManual = "NAO_RECONHECIDO"
+    motivo_manual_texto: str | None = Field(default=None, max_length=300)
+
+    @field_validator("motivo_manual_texto")
+    @classmethod
+    def validate_motivo_texto(cls, value: str | None) -> str | None:
+        return _clean_text(value)
+
+    @model_validator(mode="after")
+    def validate_outro(self) -> OnibusPendenciaRegistrarRequest:
+        if self.motivo_manual == "OUTRO" and (
+            not self.motivo_manual_texto or len(self.motivo_manual_texto) < 3
+        ):
+            raise ValueError("Descreva o motivo manual com pelo menos 3 caracteres.")
+        return self
+
+
+class OnibusPendenciaDescartarRequest(BaseModel):
+    """Descarte auditado de pendência pela supervisão."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    motivo: str = Field(min_length=3, max_length=300)
+
+    @field_validator("motivo")
+    @classmethod
+    def validate_motivo(cls, value: str) -> str:
+        return _clean_required_text(value, "Motivo do descarte", min_length=3)
+
+
+class OnibusRegistroManualAvulsoRequest(BaseModel):
+    """Registro manual avulso sem tentativa prévia no terminal (Regra 5.11)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id_pessoa: int = Field(ge=1)
+    embarque_em: datetime
+    motivo_manual: OnibusMotivoManual
+    motivo_manual_texto: str | None = Field(default=None, max_length=300)
+    chave_idempotencia: UUID | None = None
+
+    @field_validator("motivo_manual_texto")
+    @classmethod
+    def validate_motivo_texto(cls, value: str | None) -> str | None:
+        return _clean_text(value)
+
+    @model_validator(mode="after")
+    def validate_outro(self) -> OnibusRegistroManualAvulsoRequest:
+        if self.motivo_manual == "OUTRO" and (
+            not self.motivo_manual_texto or len(self.motivo_manual_texto) < 3
+        ):
+            raise ValueError("Descreva o motivo manual com pelo menos 3 caracteres.")
+        return self
+
+
+class OnibusRegistroManualResponse(BaseModel):
+    """Resposta ao gravar um embarque manual pela supervisão."""
+
+    codigo_embarque: UUID
+    codigo_viagem: UUID
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    origem: str
+    motivo_manual: str
+    embarque_em: datetime
+    fechou_embarque_anterior: bool = False
+    id_tentativa_origem: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Viagens (Histórico, Detalhe e Ações Corretivas da Gestão)
+# ---------------------------------------------------------------------------
+
+
+type OnibusViagemStatusFiltro = Literal["TODAS", "ABERTA", "ENCERRADA", "FECHADA_AUTOMATICO"]
+type OnibusPessoaUsoSort = Literal["viagens_desc", "viagens_asc", "nome_asc", "ultima_desc"]
+
+
+class OnibusGestaoOpenTripRequest(BaseModel):
+    """Abertura de viagem sem terminal pela gestão (Regra 4.8 / 7.4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id_veiculo: int = Field(ge=1)
+    id_rota: int = Field(ge=1)
+    sentido: OnibusSentido
+    id_pessoa_motorista: int = Field(ge=1)
+    motivo: str = Field(min_length=3, max_length=300)
+    chave_idempotencia: UUID | None = None
+
+    @field_validator("motivo")
+    @classmethod
+    def validate_motivo(cls, value: str) -> str:
+        return _clean_required_text(value, "Motivo da abertura", min_length=3)
+
+
+class OnibusGestaoCloseTripRequest(BaseModel):
+    """Encerramento corretivo de viagem pela gestão (motivo obrigatório)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    motivo: str = Field(min_length=3, max_length=300)
+
+    @field_validator("motivo")
+    @classmethod
+    def validate_motivo(cls, value: str) -> str:
+        return _clean_required_text(value, "Motivo do encerramento", min_length=3)
+
+
+class OnibusViagemSummaryItem(BaseModel):
+    """Linha resumida de viagem para listagem histórica e cabeçalho de detalhe."""
+
+    id_viagem: int
+    codigo_viagem: UUID
+    id_veiculo: int
+    nome_veiculo: str
+    placa_veiculo: str | None
+    id_rota: int | None
+    nome_rota: str | None
+    horario_previsto_rota: str | None
+    sentido: OnibusSentido
+    distancia_km: Decimal | None
+    id_pessoa_motorista: int
+    nome_motorista: str
+    abertura_por: str
+    aberta_offline: bool
+    iniciada_em: datetime
+    encerrada_em: datetime | None
+    encerrada_por: str | None
+    encerramento_por: str | None
+    motivo_encerramento: str | None
+    fechada_automaticamente: bool
+    duracao_minutos: int | None
+    total_embarques: int
+    embarques_faciais: int
+    embarques_manuais: int
+    a_bordo_count: int
+    pendentes_count: int
+
+
+class OnibusViagemPage(BaseModel):
+    """Página estável do histórico de viagens."""
+
+    items: list[OnibusViagemSummaryItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class OnibusViagemEmbarqueItem(BaseModel):
+    """Embarque detalhado dentro de uma viagem."""
+
+    id_embarque: int
+    codigo_embarque: UUID
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    origem: str
+    embarque_em: datetime
+    saida_em: datetime | None
+    modo_saida: str | None
+    registrado_offline: bool
+    distancia_facial: Decimal | None
+    duracao_ms: int | None
+    id_evidencia: int | None
+    evidencia_disponivel: bool
+    usuario_registro_nome: str | None
+    motivo_manual: str | None
+    motivo_manual_texto: str | None
+    latitude: Decimal | None
+    longitude: Decimal | None
+    precisao_m: Decimal | None
+    sem_localizacao: bool
+
+
+class OnibusViagemEventoItem(BaseModel):
+    """Evento de auditoria vinculado à viagem ou aos seus embarques."""
+
+    id_evento: int
+    entidade_tipo: str
+    tipo_evento: str
+    ator_nome: str | None
+    ocorrido_em: datetime
+    detalhes: dict[str, object]
+
+
+class OnibusViagemDetailResponse(BaseModel):
+    """Detalhe completo de uma viagem (passageiros, recusas, GPS e eventos)."""
+
+    viagem: OnibusViagemSummaryItem
+    inicio_lat: Decimal | None
+    inicio_lng: Decimal | None
+    inicio_precisao_m: Decimal | None
+    fim_lat: Decimal | None
+    fim_lng: Decimal | None
+    encerrada_por_usuario_nome: str | None
+    pode_registrar_manual: bool
+    prazo_manual_ate: datetime | None
+    embarques: list[OnibusViagemEmbarqueItem]
+    tentativas: list[OnibusPendenciaItem]
+    eventos: list[OnibusViagemEventoItem]
+
+
+# ---------------------------------------------------------------------------
+# Uso por Colaborador, Indicadores (4.9) e Métricas Técnicas (12.2)
+# ---------------------------------------------------------------------------
+
+
+class OnibusPessoaUsoItem(BaseModel):
+    """Resumo de uso do ônibus por colaborador no período."""
+
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    biometria_situacao: OnibusBiometriaSituacao
+    ativo: bool
+    total_embarques: int
+    embarques_faciais: int
+    embarques_manuais: int
+    ultima_viagem_em: datetime | None
+
+
+class OnibusPessoaUsoPage(BaseModel):
+    """Página de uso por colaborador com média do período."""
+
+    items: list[OnibusPessoaUsoItem]
+    total: int
+    media_viagens_por_colaborador: float
+    limit: int
+    offset: int
+
+
+class OnibusPessoaEmbarqueItem(BaseModel):
+    """Histórico individual de embarque de um colaborador."""
+
+    codigo_embarque: UUID
+    codigo_viagem: UUID
+    nome_veiculo: str
+    nome_rota: str | None
+    sentido: OnibusSentido
+    embarque_em: datetime
+    saida_em: datetime | None
+    modo_saida: str | None
+    origem: str
+    motivo_manual: str | None
+    registrado_offline: bool
+    sem_localizacao: bool
+    id_evidencia: int | None
+    evidencia_disponivel: bool
+
+
+class OnibusPessoaEmbarquePage(BaseModel):
+    """Página do histórico de embarques de um colaborador."""
+
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    biometria_situacao: OnibusBiometriaSituacao
+    items: list[OnibusPessoaEmbarqueItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class OnibusSemBiometriaItem(BaseModel):
+    """Colaborador ativo sem biometria cadastrada (para acompanhamento e agendamento)."""
+
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    biometria_situacao: OnibusBiometriaSituacao
+    embarques_manuais_periodo: int = 0
+
+
+class OnibusIndicadoresCadastrados(BaseModel):
+    """Cobertura biométrica de passageiros ativos."""
+
+    total_ativos: int
+    com_biometria: int
+    sem_biometria_pendente: int
+    sem_biometria_recusada: int
+    cobertura_percentual: float
+    sem_biometria_lista: list[OnibusSemBiometriaItem]
+
+
+class OnibusIndicadoresViagens(BaseModel):
+    """Resumo de viagens concluídas e abertas no período."""
+
+    total_feitas: int
+    encerradas_motorista: int
+    encerradas_gestao: int
+    fechadas_automaticamente: int
+    abertas_no_periodo: int
+
+
+class OnibusIndicadoresEmbarques(BaseModel):
+    """Resumo de embarques e médias de ocupação/uso no período."""
+
+    total: int
+    faciais: int
+    manuais: int
+    taxa_facial_percentual: float
+    ocupacao_media_por_viagem: float
+    colaboradores_distintos_periodo: int
+    media_colaboradores_por_dia: float
+    media_viagens_por_colaborador: float
+
+
+class OnibusIndicadorDiaItem(BaseModel):
+    """Série diária de viagens, pessoas distintas, embarques e KM."""
+
+    data: date
+    viagens_feitas: int
+    fechadas_automaticamente: int
+    colaboradores_distintos: int
+    embarques: int
+    embarques_faciais: int
+    embarques_manuais: int
+    km_total: Decimal
+
+
+class OnibusIndicadorRotaItem(BaseModel):
+    """Agregação de viagens, ocupação e KM planejado por rota/horário."""
+
+    id_rota: int | None
+    nome_rota: str
+    horario_previsto: str | None
+    sentido_padrao: OnibusSentido | None
+    viagens_feitas: int
+    embarques: int
+    colaboradores_distintos: int
+    ocupacao_media: float
+    km_total: Decimal
+
+
+class OnibusIndicadoresResponse(BaseModel):
+    """Painel gerencial de indicadores do Controle do Ônibus (Seção 4.9)."""
+
+    periodo_de: date
+    periodo_ate: date
+    cadastrados: OnibusIndicadoresCadastrados
+    viagens: OnibusIndicadoresViagens
+    embarques: OnibusIndicadoresEmbarques
+    km_total: Decimal
+    por_dia: list[OnibusIndicadorDiaItem]
+    por_rota: list[OnibusIndicadorRotaItem]
+    por_colaborador: list[OnibusPessoaUsoItem]
+    manuais_sem_biometria: list[OnibusSemBiometriaItem]
+
+
+class OnibusContagemMotivoItem(BaseModel):
+    """Contagem e percentual por motivo (recusas ou registros manuais)."""
+
+    motivo: str
+    quantidade: int
+    percentual: float
+
+
+class OnibusMetricaDiaItem(BaseModel):
+    """Série diária de desempenho do reconhecimento facial."""
+
+    data: date
+    embarques_faciais: int
+    embarques_manuais: int
+    recusas: int
+    ambiguos: int
+    tempo_medio_ms: int | None
+    registros_offline: int
+
+
+class OnibusMetricaVeiculoItem(BaseModel):
+    """Desempenho do reconhecimento agregado por ônibus."""
+
+    id_veiculo: int | None
+    nome_veiculo: str
+    viagens: int
+    embarques_faciais: int
+    embarques_manuais: int
+    recusas: int
+    tempo_medio_ms: int | None
+
+
+class OnibusMetricaHorarioItem(BaseModel):
+    """Tempo por pessoa e por viagem agrupado por horário/rota."""
+
+    horario_label: str
+    viagens: int
+    embarques_faciais: int
+    embarques_manuais: int
+    tempo_medio_ms: int | None
+    tempo_total_embarque_medio_seg: int | None
+
+
+class OnibusFalhaRepetidaItem(BaseModel):
+    """Colaborador com falhas repetidas no período (candidato a recadastro facial)."""
+
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    biometria_situacao: OnibusBiometriaSituacao
+    ocorrencias_falha: int
+    viagens_com_falha: int
+    ultima_ocorrencia_em: datetime | None
+
+
+class OnibusMetricasResumo(BaseModel):
+    """KPIs técnicos consolidados do reconhecimento facial (Seção 12.2)."""
+
+    total_embarques: int
+    embarques_faciais: int
+    embarques_manuais: int
+    taxa_reconhecimento_facial_pct: float
+    total_recusas: int
+    recusas_nao_reconhecido: int
+    recusas_ambiguo: int
+    recusas_leituras_divergentes: int
+    taxa_primeira_tentativa_pct: float
+    taxa_ate_terceira_tentativa_pct: float
+    tempo_medio_ms: int | None
+    registros_offline: int
+    terminais_sem_contato: int
+
+
+class OnibusMetricasReconhecimentoResponse(BaseModel):
+    """Painel técnico de reconhecimento facial, recusas e saúde dos terminais."""
+
+    periodo_de: date
+    periodo_ate: date
+    resumo: OnibusMetricasResumo
+    manuais_por_motivo: list[OnibusContagemMotivoItem]
+    recusas_por_motivo: list[OnibusContagemMotivoItem]
+    por_dia: list[OnibusMetricaDiaItem]
+    por_veiculo: list[OnibusMetricaVeiculoItem]
+    por_horario: list[OnibusMetricaHorarioItem]
+    falhas_repetidas: list[OnibusFalhaRepetidaItem]

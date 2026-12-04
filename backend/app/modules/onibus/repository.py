@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from app.modules.auth.models import Usuario
 from app.modules.catalogs.models import Setor
 
 from .models import (
@@ -623,3 +624,534 @@ def expire_old_pendencias(db: Session, *, closed_before: datetime) -> int:
         .execution_options(synchronize_session="fetch")
     )
     return int(result.rowcount or 0)
+
+
+# ---------------------------------------------------------------------------
+# Consultas em lote para Painel Agora, Pendências e Registro Manual
+# ---------------------------------------------------------------------------
+
+
+def list_all_open_viagens(db: Session) -> list[OnibusViagem]:
+    return list(
+        db.scalars(
+            select(OnibusViagem)
+            .where(OnibusViagem.encerrada_em.is_(None))
+            .order_by(OnibusViagem.iniciada_em.asc(), OnibusViagem.id_viagem.asc())
+        ).all()
+    )
+
+
+def get_viagem(db: Session, id_viagem: int) -> OnibusViagem | None:
+    return db.get(OnibusViagem, id_viagem)
+
+
+def get_viagem_by_codigo(db: Session, codigo_viagem: str) -> OnibusViagem | None:
+    return db.scalar(select(OnibusViagem).where(OnibusViagem.codigo_viagem == codigo_viagem))
+
+
+def list_veiculos_by_ids(db: Session, ids: Sequence[int]) -> dict[int, OnibusVeiculo]:
+    unique_ids = list({i for i in ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(OnibusVeiculo).where(OnibusVeiculo.id_veiculo.in_(unique_ids))
+    ).all()
+    return {row.id_veiculo: row for row in rows}
+
+
+def list_terminais_by_ids(db: Session, ids: Sequence[int]) -> dict[int, OnibusTerminal]:
+    unique_ids = list({i for i in ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(OnibusTerminal).where(OnibusTerminal.id_terminal.in_(unique_ids))
+    ).all()
+    return {row.id_terminal: row for row in rows}
+
+
+def list_pessoas_by_ids(db: Session, ids: Sequence[int]) -> dict[int, OnibusPessoa]:
+    unique_ids = list({i for i in ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(OnibusPessoa).where(OnibusPessoa.id_pessoa.in_(unique_ids))
+    ).all()
+    return {row.id_pessoa: row for row in rows}
+
+
+def list_usuarios_by_ids(db: Session, ids: Sequence[int]) -> dict[int, Usuario]:
+    unique_ids = list({i for i in ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(Usuario).where(Usuario.id_usuario.in_(unique_ids))
+    ).all()
+    return {row.id_usuario: row for row in rows}
+
+
+def list_viagens_by_ids(db: Session, ids: Sequence[int]) -> dict[int, OnibusViagem]:
+    unique_ids = list({i for i in ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(OnibusViagem).where(OnibusViagem.id_viagem.in_(unique_ids))
+    ).all()
+    return {row.id_viagem: row for row in rows}
+
+
+def list_a_bordo_by_viagem_ids(
+    db: Session,
+    viagem_ids: Sequence[int],
+) -> dict[int, list[tuple[OnibusEmbarque, OnibusPessoa]]]:
+    unique_ids = list({i for i in viagem_ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.execute(
+        select(OnibusEmbarque, OnibusPessoa)
+        .join(OnibusPessoa, OnibusPessoa.id_pessoa == OnibusEmbarque.id_pessoa)
+        .where(
+            OnibusEmbarque.id_viagem.in_(unique_ids),
+            OnibusEmbarque.saida_em.is_(None),
+        )
+        .order_by(OnibusEmbarque.id_viagem.asc(), OnibusEmbarque.embarque_em.desc())
+    ).all()
+    grouped: dict[int, list[tuple[OnibusEmbarque, OnibusPessoa]]] = {vid: [] for vid in unique_ids}
+    for emb, pessoa in rows:
+        grouped.setdefault(emb.id_viagem, []).append((emb, pessoa))
+    return grouped
+
+
+def count_pending_by_viagem_ids(
+    db: Session,
+    viagem_ids: Sequence[int],
+) -> dict[int, int]:
+    unique_ids = list({i for i in viagem_ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.execute(
+        select(OnibusTentativa.id_viagem, func.count(OnibusTentativa.id_tentativa))
+        .where(
+            OnibusTentativa.id_viagem.in_(unique_ids),
+            OnibusTentativa.situacao == "PENDENTE",
+        )
+        .group_by(OnibusTentativa.id_viagem)
+    ).all()
+    return {int(row[0]): int(row[1]) for row in rows if row[0] is not None}
+
+
+def count_all_pending_tentativas(db: Session) -> int:
+    return int(
+        db.scalar(
+            select(func.count(OnibusTentativa.id_tentativa)).where(
+                OnibusTentativa.situacao == "PENDENTE"
+            )
+        )
+        or 0
+    )
+
+
+def count_painel_kpis_dia(
+    db: Session,
+    *,
+    day_start_utc: datetime,
+    day_end_utc: datetime,
+) -> tuple[int, int, int, int]:
+    """Retorna (viagens_concluidas_hoje, embarques_hoje, faciais_hoje, manuais_hoje)."""
+    closed_today = int(
+        db.scalar(
+            select(func.count(OnibusViagem.id_viagem)).where(
+                OnibusViagem.encerrada_em.is_not(None),
+                OnibusViagem.encerrada_em >= day_start_utc,
+                OnibusViagem.encerrada_em < day_end_utc,
+            )
+        )
+        or 0
+    )
+    rows = db.execute(
+        select(OnibusEmbarque.origem, func.count(OnibusEmbarque.id_embarque))
+        .where(
+            OnibusEmbarque.embarque_em >= day_start_utc,
+            OnibusEmbarque.embarque_em < day_end_utc,
+        )
+        .group_by(OnibusEmbarque.origem)
+    ).all()
+    by_origin = {str(row[0]): int(row[1]) for row in rows}
+    facial = by_origin.get("FACIAL", 0)
+    manual = by_origin.get("MANUAL_SUPERVISAO", 0)
+    return closed_today, facial + manual, facial, manual
+
+
+def list_pendencias(
+    db: Session,
+    *,
+    situacao: str | None = "PENDENTE",
+    id_viagem: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[OnibusTentativa], int]:
+    statement = select(OnibusTentativa)
+    if situacao is not None:
+        statement = statement.where(OnibusTentativa.situacao == situacao)
+    else:
+        statement = statement.where(
+            OnibusTentativa.situacao.in_(("PENDENTE", "REGISTRADA", "DESCARTADA", "VENCIDA"))
+        )
+    if id_viagem is not None:
+        statement = statement.where(OnibusTentativa.id_viagem == id_viagem)
+
+    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    rows = list(
+        db.scalars(
+            statement.order_by(
+                OnibusTentativa.ocorrida_em.desc(),
+                OnibusTentativa.id_tentativa.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return rows, total
+
+
+def get_tentativa(
+    db: Session,
+    id_tentativa: int,
+    *,
+    for_update: bool = False,
+) -> OnibusTentativa | None:
+    statement = select(OnibusTentativa).where(OnibusTentativa.id_tentativa == id_tentativa)
+    if for_update:
+        statement = statement.with_for_update()
+    return db.scalar(statement)
+
+
+def list_valid_evidencia_ids(
+    db: Session,
+    evidencia_ids: Sequence[int],
+    *,
+    now: datetime,
+) -> set[int]:
+    unique_ids = list({i for i in evidencia_ids if i is not None})
+    if not unique_ids:
+        return set()
+    rows = db.scalars(
+        select(OnibusEvidencia.id_evidencia).where(
+            OnibusEvidencia.id_evidencia.in_(unique_ids),
+            OnibusEvidencia.expira_em > now,
+        )
+    ).all()
+    return {int(row) for row in rows}
+
+
+def get_evidencia(db: Session, id_evidencia: int) -> OnibusEvidencia | None:
+    return db.get(OnibusEvidencia, id_evidencia)
+
+
+def list_boarded_person_ids_by_viagem(
+    db: Session,
+    viagem_ids: Sequence[int],
+) -> dict[int, set[int]]:
+    unique_ids = list({i for i in viagem_ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.execute(
+        select(OnibusEmbarque.id_viagem, OnibusEmbarque.id_pessoa).where(
+            OnibusEmbarque.id_viagem.in_(unique_ids)
+        )
+    ).all()
+    grouped: dict[int, set[int]] = {}
+    for vid, pid in rows:
+        grouped.setdefault(int(vid), set()).add(int(pid))
+    return grouped
+
+
+def list_habitual_passengers_by_rota_ids(
+    db: Session,
+    rota_ids: Sequence[int],
+) -> dict[int, list[OnibusPessoa]]:
+    unique_ids = list({i for i in rota_ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.scalars(
+        select(OnibusPessoa)
+        .where(
+            OnibusPessoa.ativo.is_(True),
+            OnibusPessoa.eh_passageiro.is_(True),
+            OnibusPessoa.id_rota_habitual.in_(unique_ids),
+        )
+        .order_by(OnibusPessoa.nome_completo.asc())
+    ).all()
+    grouped: dict[int, list[OnibusPessoa]] = {}
+    for person in rows:
+        if person.id_rota_habitual is not None:
+            grouped.setdefault(person.id_rota_habitual, []).append(person)
+    return grouped
+
+
+# ---------------------------------------------------------------------------
+# Consultas para Histórico de Viagens, Indicadores e Métricas Técnicas
+# ---------------------------------------------------------------------------
+
+
+def list_viagens_filtered(
+    db: Session,
+    *,
+    start_utc: datetime | None = None,
+    end_utc: datetime | None = None,
+    id_veiculo: int | None = None,
+    id_rota: int | None = None,
+    sentido: str | None = None,
+    status: str = "TODAS",
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[OnibusViagem], int]:
+    statement = select(OnibusViagem)
+    if start_utc is not None:
+        statement = statement.where(OnibusViagem.iniciada_em >= start_utc)
+    if end_utc is not None:
+        statement = statement.where(OnibusViagem.iniciada_em < end_utc)
+    if id_veiculo is not None:
+        statement = statement.where(OnibusViagem.id_veiculo == id_veiculo)
+    if id_rota is not None:
+        statement = statement.where(OnibusViagem.id_rota == id_rota)
+    if sentido is not None:
+        statement = statement.where(OnibusViagem.sentido == sentido)
+    if status == "ABERTA":
+        statement = statement.where(OnibusViagem.encerrada_em.is_(None))
+    elif status == "ENCERRADA":
+        statement = statement.where(OnibusViagem.encerrada_em.is_not(None))
+    elif status == "FECHADA_AUTOMATICO":
+        statement = statement.where(OnibusViagem.encerrada_por == "SISTEMA")
+
+    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    rows = list(
+        db.scalars(
+            statement.order_by(OnibusViagem.iniciada_em.desc(), OnibusViagem.id_viagem.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return rows, total
+
+
+def summarize_embarques_by_viagem_ids(
+    db: Session,
+    viagem_ids: Sequence[int],
+) -> dict[int, dict[str, int]]:
+    """Retorna {id_viagem: {total, faciais, manuais, a_bordo}} em 1 consulta agregada."""
+    unique_ids = list({i for i in viagem_ids if i is not None})
+    if not unique_ids:
+        return {}
+    rows = db.execute(
+        select(
+            OnibusEmbarque.id_viagem,
+            OnibusEmbarque.origem,
+            OnibusEmbarque.saida_em.is_(None).label("aberto"),
+            func.count(OnibusEmbarque.id_embarque),
+        )
+        .where(OnibusEmbarque.id_viagem.in_(unique_ids))
+        .group_by(OnibusEmbarque.id_viagem, OnibusEmbarque.origem, OnibusEmbarque.saida_em.is_(None))
+    ).all()
+    summary: dict[int, dict[str, int]] = {}
+    for vid, origem, aberto, count in rows:
+        bucket = summary.setdefault(
+            int(vid),
+            {"total": 0, "faciais": 0, "manuais": 0, "a_bordo": 0},
+        )
+        c = int(count)
+        bucket["total"] += c
+        if origem == "FACIAL":
+            bucket["faciais"] += c
+        else:
+            bucket["manuais"] += c
+        if aberto:
+            bucket["a_bordo"] += c
+    return summary
+
+
+def list_embarques_for_viagem(
+    db: Session,
+    id_viagem: int,
+) -> list[tuple[OnibusEmbarque, OnibusPessoa]]:
+    rows = db.execute(
+        select(OnibusEmbarque, OnibusPessoa)
+        .join(OnibusPessoa, OnibusPessoa.id_pessoa == OnibusEmbarque.id_pessoa)
+        .where(OnibusEmbarque.id_viagem == id_viagem)
+        .order_by(OnibusEmbarque.embarque_em.asc(), OnibusEmbarque.id_embarque.asc())
+    ).all()
+    return [(row[0], row[1]) for row in rows]
+
+
+def list_eventos_for_viagem(
+    db: Session,
+    *,
+    id_viagem: int,
+    embarque_ids: Sequence[int],
+    tentativa_ids: Sequence[int],
+) -> list[OnibusEvento]:
+    predicates = [
+        (OnibusEvento.entidade_tipo == "VIAGEM") & (OnibusEvento.entidade_id == id_viagem)
+    ]
+    if embarque_ids:
+        predicates.append(
+            (OnibusEvento.entidade_tipo == "EMBARQUE")
+            & (OnibusEvento.entidade_id.in_(list(embarque_ids)))
+        )
+    if tentativa_ids:
+        predicates.append(
+            (OnibusEvento.entidade_tipo == "TENTATIVA")
+            & (OnibusEvento.entidade_id.in_(list(tentativa_ids)))
+        )
+    return list(
+        db.scalars(
+            select(OnibusEvento)
+            .where(or_(*predicates))
+            .order_by(OnibusEvento.ocorrido_em.asc(), OnibusEvento.id_evento.asc())
+        ).all()
+    )
+
+
+def list_tentativas_filtered(
+    db: Session,
+    *,
+    start_utc: datetime | None = None,
+    end_utc: datetime | None = None,
+    motivo: str | None = None,
+    situacao: str | None = None,
+    id_veiculo: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[OnibusTentativa], int]:
+    statement = select(OnibusTentativa)
+    if start_utc is not None:
+        statement = statement.where(OnibusTentativa.ocorrida_em >= start_utc)
+    if end_utc is not None:
+        statement = statement.where(OnibusTentativa.ocorrida_em < end_utc)
+    if motivo is not None:
+        statement = statement.where(OnibusTentativa.motivo == motivo)
+    if situacao is not None:
+        statement = statement.where(OnibusTentativa.situacao == situacao)
+    if id_veiculo is not None:
+        statement = statement.where(OnibusTentativa.id_veiculo == id_veiculo)
+
+    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    rows = list(
+        db.scalars(
+            statement.order_by(
+                OnibusTentativa.ocorrida_em.desc(),
+                OnibusTentativa.id_tentativa.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return rows, total
+
+
+def list_active_passengers(db: Session) -> list[OnibusPessoa]:
+    return list(
+        db.scalars(
+            select(OnibusPessoa)
+            .where(OnibusPessoa.ativo.is_(True), OnibusPessoa.eh_passageiro.is_(True))
+            .order_by(OnibusPessoa.nome_completo.asc())
+        ).all()
+    )
+
+
+def list_viagens_in_period(
+    db: Session,
+    *,
+    start_utc: datetime,
+    end_utc: datetime,
+    id_rota: int | None = None,
+    sentido: str | None = None,
+    id_veiculo: int | None = None,
+) -> list[OnibusViagem]:
+    statement = select(OnibusViagem).where(
+        OnibusViagem.iniciada_em >= start_utc,
+        OnibusViagem.iniciada_em < end_utc,
+    )
+    if id_rota is not None:
+        statement = statement.where(OnibusViagem.id_rota == id_rota)
+    if sentido is not None:
+        statement = statement.where(OnibusViagem.sentido == sentido)
+    if id_veiculo is not None:
+        statement = statement.where(OnibusViagem.id_veiculo == id_veiculo)
+    return list(db.scalars(statement.order_by(OnibusViagem.iniciada_em.asc())).all())
+
+
+def list_embarques_in_period(
+    db: Session,
+    *,
+    start_utc: datetime | None = None,
+    end_utc: datetime | None = None,
+    id_rota: int | None = None,
+    sentido: str | None = None,
+    id_veiculo: int | None = None,
+    id_pessoa: int | None = None,
+) -> list[tuple[OnibusEmbarque, OnibusViagem, OnibusPessoa]]:
+    statement = (
+        select(OnibusEmbarque, OnibusViagem, OnibusPessoa)
+        .join(OnibusViagem, OnibusViagem.id_viagem == OnibusEmbarque.id_viagem)
+        .join(OnibusPessoa, OnibusPessoa.id_pessoa == OnibusEmbarque.id_pessoa)
+    )
+    if start_utc is not None:
+        statement = statement.where(OnibusEmbarque.embarque_em >= start_utc)
+    if end_utc is not None:
+        statement = statement.where(OnibusEmbarque.embarque_em < end_utc)
+    if id_rota is not None:
+        statement = statement.where(OnibusViagem.id_rota == id_rota)
+    if sentido is not None:
+        statement = statement.where(OnibusViagem.sentido == sentido)
+    if id_veiculo is not None:
+        statement = statement.where(OnibusViagem.id_veiculo == id_veiculo)
+    if id_pessoa is not None:
+        statement = statement.where(OnibusEmbarque.id_pessoa == id_pessoa)
+    statement = statement.order_by(
+        OnibusEmbarque.embarque_em.desc(),
+        OnibusEmbarque.id_embarque.desc(),
+    )
+    return [(row[0], row[1], row[2]) for row in db.execute(statement).all()]
+
+
+def list_pessoa_embarques_page(
+    db: Session,
+    *,
+    id_pessoa: int,
+    start_utc: datetime | None = None,
+    end_utc: datetime | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[tuple[OnibusEmbarque, OnibusViagem]], int]:
+    base = (
+        select(OnibusEmbarque, OnibusViagem)
+        .join(OnibusViagem, OnibusViagem.id_viagem == OnibusEmbarque.id_viagem)
+        .where(OnibusEmbarque.id_pessoa == id_pessoa)
+    )
+    if start_utc is not None:
+        base = base.where(OnibusEmbarque.embarque_em >= start_utc)
+    if end_utc is not None:
+        base = base.where(OnibusEmbarque.embarque_em < end_utc)
+    total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    rows = db.execute(
+        base.order_by(OnibusEmbarque.embarque_em.desc(), OnibusEmbarque.id_embarque.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return [(row[0], row[1]) for row in rows], total
+
+
+def list_tentativas_in_period(
+    db: Session,
+    *,
+    start_utc: datetime,
+    end_utc: datetime,
+    id_veiculo: int | None = None,
+) -> list[OnibusTentativa]:
+    statement = select(OnibusTentativa).where(
+        OnibusTentativa.ocorrida_em >= start_utc,
+        OnibusTentativa.ocorrida_em < end_utc,
+    )
+    if id_veiculo is not None:
+        statement = statement.where(OnibusTentativa.id_veiculo == id_veiculo)
+    return list(db.scalars(statement.order_by(OnibusTentativa.ocorrida_em.asc())).all())

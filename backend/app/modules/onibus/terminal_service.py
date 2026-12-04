@@ -129,10 +129,14 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _to_naive_utc(dt: datetime) -> datetime:
+def to_naive_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt
     return dt.astimezone(UTC).replace(tzinfo=None)
+
+
+def _to_naive_utc(dt: datetime) -> datetime:
+    return to_naive_utc(dt)
 
 
 def _limiter_hash(*parts: str) -> str:
@@ -783,13 +787,14 @@ def close_current_trip(
 # ---------------------------------------------------------------------------
 
 
-def _close_previous_open_boarding_if_any(
+def close_previous_open_boarding_if_any(
     db: Session,
     *,
     id_pessoa: int,
     current_viagem_id: int,
     now: datetime,
-    terminal: OnibusTerminal,
+    terminal: OnibusTerminal | None = None,
+    id_usuario_ator: int | None = None,
 ) -> bool:
     """Regra 5.6: fecha embarque aberto em outra viagem com NOVO_EMBARQUE e audita."""
     prev = repository.get_open_embarque_for_pessoa(
@@ -807,7 +812,8 @@ def _close_previous_open_boarding_if_any(
         entidade_tipo="EMBARQUE",
         entidade_id=prev.id_embarque,
         tipo_evento="EMBARQUE_FECHADO_NOVO_EMBARQUE",
-        id_terminal_ator=terminal.id_terminal,
+        id_terminal_ator=terminal.id_terminal if terminal is not None else None,
+        id_usuario_ator=id_usuario_ator,
         ocorrido_em=now,
         detalhes={
             "id_pessoa": id_pessoa,
@@ -816,6 +822,23 @@ def _close_previous_open_boarding_if_any(
         },
     )
     return True
+
+
+def _close_previous_open_boarding_if_any(
+    db: Session,
+    *,
+    id_pessoa: int,
+    current_viagem_id: int,
+    now: datetime,
+    terminal: OnibusTerminal,
+) -> bool:
+    return close_previous_open_boarding_if_any(
+        db,
+        id_pessoa=id_pessoa,
+        current_viagem_id=current_viagem_id,
+        now=now,
+        terminal=terminal,
+    )
 
 
 def register_boarding(

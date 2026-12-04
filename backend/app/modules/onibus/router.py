@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
+from typing import Literal
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_permission
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 
-from . import service, terminal_service
+from . import analytics_service, management_service, service, terminal_service
 from .models import OnibusTerminal
 from .schemas import (
     OnibusBiometriaRecusaRequest,
@@ -16,19 +20,38 @@ from .schemas import (
     OnibusBiometriaTesteRequest,
     OnibusBiometriaTesteResponse,
     OnibusBiometriaUpsertRequest,
+    OnibusGestaoCloseTripRequest,
+    OnibusGestaoOpenTripRequest,
+    OnibusIndicadoresResponse,
+    OnibusMetricasReconhecimentoResponse,
+    OnibusPainelResponse,
     OnibusPairingCodeResponse,
+    OnibusPendenciaDescartarRequest,
+    OnibusPendenciaPage,
+    OnibusPendenciaRegistrarRequest,
     OnibusPessoaCreate,
     OnibusPessoaCsvImportRequest,
     OnibusPessoaCsvImportResponse,
+    OnibusPessoaEmbarquePage,
     OnibusPessoaPage,
     OnibusPessoaPapelFiltro,
     OnibusPessoaPinInput,
     OnibusPessoaResponse,
     OnibusPessoaSearchItem,
     OnibusPessoaUpdate,
+    OnibusPessoaUsoPage,
+    OnibusPessoaUsoSort,
+    OnibusRegistroManualAvulsoRequest,
+    OnibusRegistroManualResponse,
     OnibusRotaCreate,
     OnibusRotaResponse,
     OnibusRotaUpdate,
+    OnibusSentido,
+    OnibusTentativaSituacao,
+    OnibusViagemDetailResponse,
+    OnibusViagemPage,
+    OnibusViagemStatusFiltro,
+    OnibusViagemSummaryItem,
     OnibusTerminalABordoItem,
     OnibusTerminalBoardRequest,
     OnibusTerminalBoardResponse,
@@ -57,6 +80,20 @@ router = APIRouter(prefix="/onibus", tags=["Ônibus"])
 _view_access = require_permission(PermissionCode.BUS_VIEW)
 _admin_access = require_permission(PermissionCode.BUS_ADMIN)
 _manual_access = require_permission(PermissionCode.BUS_MANUAL_REGISTER)
+_export_access = require_permission(PermissionCode.BUS_EXPORT)
+
+
+def _csv_response(content: str, *, filename: str) -> Response:
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _no_store(response: Response) -> None:
@@ -262,6 +299,83 @@ def list_pessoas(
         papel=papel,
         biometria_situacao=biometria_situacao,
         busca=busca,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/pessoas/uso/export.csv")
+def export_pessoas_uso_csv(
+    db: DatabaseSession,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    busca: str | None = Query(default=None, max_length=120),
+    access: AuthorizationContext = Depends(_export_access),  # noqa: B008
+) -> Response:
+    """Exporta uso por colaborador em CSV auditado."""
+    content = analytics_service.export_pessoas_uso_csv(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_rota=id_rota,
+        sentido=sentido,
+        busca=busca,
+    )
+    return _csv_response(content, filename="onibus-uso-por-colaborador.csv")
+
+
+@router.get("/pessoas/uso", response_model=OnibusPessoaUsoPage)
+def list_pessoas_uso(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    busca: str | None = Query(default=None, max_length=120),
+    ordenacao: OnibusPessoaUsoSort = "viagens_desc",
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusPessoaUsoPage:
+    """Lista viagens por colaborador no período com ordenação e média."""
+    _no_store(response)
+    return analytics_service.list_pessoas_uso(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_rota=id_rota,
+        sentido=sentido,
+        busca=busca,
+        ordenacao=ordenacao,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/pessoas/{id_pessoa}/embarques", response_model=OnibusPessoaEmbarquePage)
+def list_pessoa_embarques(
+    id_pessoa: int,
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusPessoaEmbarquePage:
+    """Lista o histórico individual de embarques de um colaborador."""
+    _no_store(response)
+    return analytics_service.list_pessoa_embarques(
+        db,
+        id_pessoa=id_pessoa,
+        access=access,
+        de=de,
+        ate=ate,
         limit=limit,
         offset=offset,
     )
@@ -526,3 +640,356 @@ def sync_terminal_offline(
     """Sincroniza em ordem os registros enfileirados offline no celular do ônibus."""
     _no_store(response)
     return terminal_service.sync_offline_batch(db, terminal=terminal, payload=payload)
+
+
+# ---------------------------------------------------------------------------
+# Gestão (Painel Agora), Supervisão e Evidências
+# ---------------------------------------------------------------------------
+
+
+@router.get("/painel", response_model=OnibusPainelResponse)
+def get_painel_agora(
+    db: DatabaseSession,
+    response: Response,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusPainelResponse:
+    """Visão ao vivo do Controle do Ônibus (viagens abertas, a bordo, terminais e KPIs)."""
+    _no_store(response)
+    return management_service.get_painel(db, access=access)
+
+
+@router.get("/pendencias", response_model=OnibusPendenciaPage)
+def list_pendencias(
+    db: DatabaseSession,
+    response: Response,
+    situacao: Literal["PENDENTE", "REGISTRADA", "DESCARTADA", "VENCIDA", "TODAS"] = "PENDENTE",
+    id_viagem: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_manual_access),  # noqa: B008
+) -> OnibusPendenciaPage:
+    """Lista pendências de reconhecimento com sugestões e situação da foto de evidência."""
+    _no_store(response)
+    return management_service.list_pendencias(
+        db,
+        access=access,
+        situacao=None if situacao == "TODAS" else situacao,
+        id_viagem=id_viagem,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/pendencias/{id_tentativa}/registrar",
+    response_model=OnibusRegistroManualResponse,
+)
+def resolve_pendencia_registrar(
+    id_tentativa: int,
+    payload: OnibusPendenciaRegistrarRequest,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_manual_access),  # noqa: B008
+) -> OnibusRegistroManualResponse:
+    """Registra embarque MANUAL_SUPERVISAO a partir de uma pendência do terminal."""
+    _no_store(response)
+    return management_service.resolve_pendencia_registrar(
+        db,
+        id_tentativa=id_tentativa,
+        payload=payload,
+        access=access,
+    )
+
+
+@router.post(
+    "/pendencias/{id_tentativa}/descartar",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def discard_pendencia(
+    id_tentativa: int,
+    payload: OnibusPendenciaDescartarRequest,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_manual_access),  # noqa: B008
+) -> Response:
+    """Descarta uma pendência de reconhecimento com justificativa auditada."""
+    _no_store(response)
+    management_service.discard_pendencia(
+        db,
+        id_tentativa=id_tentativa,
+        payload=payload,
+        access=access,
+    )
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
+
+
+@router.post(
+    "/viagens/{codigo_viagem}/registros-manuais",
+    response_model=OnibusRegistroManualResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_manual_boarding(
+    codigo_viagem: UUID,
+    payload: OnibusRegistroManualAvulsoRequest,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    idempotency_key: UUID | None = Header(default=None, alias="Idempotency-Key"),  # noqa: B008
+    access: AuthorizationContext = Depends(_manual_access),  # noqa: B008
+) -> OnibusRegistroManualResponse:
+    """Registra embarque manual avulso dentro da janela da viagem (até 24h após encerrar)."""
+    _no_store(response)
+    return management_service.create_manual_boarding(
+        db,
+        codigo_viagem=codigo_viagem,
+        payload=payload,
+        idempotency_key=idempotency_key,
+        access=access,
+    )
+
+
+@router.get("/evidencias/{id_evidencia}")
+def get_evidencia_image(
+    id_evidencia: int,
+    db: DatabaseSession,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> Response:
+    """Devolve foto JPEG descriptografada (sem cache) e grava evento EVIDENCIA_VISUALIZADA."""
+    jpeg_bytes = management_service.get_evidencia_image(
+        db,
+        id_evidencia=id_evidencia,
+        access=access,
+    )
+    return Response(
+        content=jpeg_bytes,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Viagens (Histórico, Detalhe, Abertura/Encerramento Gestão e CSV)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/viagens/export.csv")
+def export_viagens_csv(
+    db: DatabaseSession,
+    de: date | None = None,
+    ate: date | None = None,
+    id_veiculo: int | None = Query(default=None, ge=1),
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    status_filtro: OnibusViagemStatusFiltro = Query(default="TODAS", alias="status"),
+    access: AuthorizationContext = Depends(_export_access),  # noqa: B008
+) -> Response:
+    """Exporta histórico de viagens em CSV auditado (sem fotos de evidência)."""
+    content = analytics_service.export_viagens_csv(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_veiculo=id_veiculo,
+        id_rota=id_rota,
+        sentido=sentido,
+        status=status_filtro,
+    )
+    return _csv_response(content, filename="onibus-viagens.csv")
+
+
+@router.get("/viagens", response_model=OnibusViagemPage)
+def list_viagens(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    id_veiculo: int | None = Query(default=None, ge=1),
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    status_filtro: OnibusViagemStatusFiltro = Query(default="TODAS", alias="status"),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusViagemPage:
+    """Histórico paginado de viagens com filtros por período, ônibus, rota e situação."""
+    _no_store(response)
+    return management_service.list_viagens(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_veiculo=id_veiculo,
+        id_rota=id_rota,
+        sentido=sentido,
+        status=status_filtro,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/viagens",
+    response_model=OnibusViagemSummaryItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def open_trip_gestao(
+    payload: OnibusGestaoOpenTripRequest,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    idempotency_key: UUID | None = Header(default=None, alias="Idempotency-Key"),  # noqa: B008
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusViagemSummaryItem:
+    """Abre viagem sem terminal pela gestão (ONIBUS:ADMINISTRAR) com motivo auditado."""
+    _no_store(response)
+    return management_service.open_trip_gestao(
+        db,
+        payload=payload,
+        idempotency_key=idempotency_key,
+        access=access,
+    )
+
+
+@router.get("/viagens/{codigo_viagem}", response_model=OnibusViagemDetailResponse)
+def get_viagem_detail(
+    codigo_viagem: UUID,
+    db: DatabaseSession,
+    response: Response,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusViagemDetailResponse:
+    """Detalhe completo da viagem com embarques, coordenadas, recusas e auditoria."""
+    _no_store(response)
+    return management_service.get_viagem_detail(
+        db,
+        codigo_viagem=codigo_viagem,
+        access=access,
+    )
+
+
+@router.post(
+    "/viagens/{codigo_viagem}/encerrar",
+    response_model=OnibusViagemSummaryItem,
+)
+def close_trip_gestao(
+    codigo_viagem: UUID,
+    payload: OnibusGestaoCloseTripRequest,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusViagemSummaryItem:
+    """Encerra viagem aberta pela gestão com motivo obrigatório."""
+    _no_store(response)
+    return management_service.close_trip_gestao(
+        db,
+        codigo_viagem=codigo_viagem,
+        payload=payload,
+        access=access,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Indicadores (4.9), Recusas e Métricas Técnicas (12.2)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/indicadores/export.csv")
+def export_indicadores_csv(
+    db: DatabaseSession,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = Query(default=None, ge=1),
+    access: AuthorizationContext = Depends(_export_access),  # noqa: B008
+) -> Response:
+    """Exporta o painel de indicadores em CSV auditado."""
+    content = analytics_service.export_indicadores_csv(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_rota=id_rota,
+        sentido=sentido,
+        id_pessoa=id_pessoa,
+    )
+    return _csv_response(content, filename="onibus-indicadores.csv")
+
+
+@router.get("/indicadores", response_model=OnibusIndicadoresResponse)
+def get_indicadores(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = Query(default=None, ge=1),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusIndicadoresResponse:
+    """Retorna indicadores gerenciais do Controle do Ônibus (Seção 4.9)."""
+    _no_store(response)
+    return analytics_service.get_indicadores(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_rota=id_rota,
+        sentido=sentido,
+        id_pessoa=id_pessoa,
+    )
+
+
+@router.get("/tentativas", response_model=OnibusPendenciaPage)
+def list_tentativas(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    motivo: str | None = Query(default=None, max_length=24),
+    situacao: OnibusTentativaSituacao | None = None,
+    id_veiculo: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusPendenciaPage:
+    """Lista recusas e tentativas de reconhecimento com filtros para a aba Reconhecimento."""
+    _no_store(response)
+    return management_service.list_tentativas(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        motivo=motivo,
+        situacao=situacao,
+        id_veiculo=id_veiculo,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/metricas/reconhecimento", response_model=OnibusMetricasReconhecimentoResponse)
+def get_metricas_reconhecimento(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    id_veiculo: int | None = Query(default=None, ge=1),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusMetricasReconhecimentoResponse:
+    """Retorna métricas técnicas de reconhecimento facial (Seção 12.2)."""
+    _no_store(response)
+    return analytics_service.get_metricas_reconhecimento(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_veiculo=id_veiculo,
+    )

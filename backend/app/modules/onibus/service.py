@@ -75,7 +75,7 @@ def _database_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailab
     )
 
 
-def _require_onibus_scope(
+def require_onibus_scope(
     db: Session,
     access: AuthorizationContext,
     *,
@@ -95,6 +95,15 @@ def _require_onibus_scope(
     raise PermissionDeniedError(
         "O módulo Controle do Ônibus exige acesso global ou acesso ao setor RH."
     )
+
+
+def _require_onibus_scope(
+    db: Session,
+    access: AuthorizationContext,
+    *,
+    allow_any_sector: bool = False,
+) -> None:
+    require_onibus_scope(db, access, allow_any_sector=allow_any_sector)
 
 
 def _veiculo_response(veiculo: OnibusVeiculo) -> OnibusVeiculoResponse:
