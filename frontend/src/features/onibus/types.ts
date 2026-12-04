@@ -364,3 +364,512 @@ export type OnibusTerminalSyncResponse = {
     mensagem: string | null;
   }>;
 };
+
+export type OnibusPessoaSearchItem = {
+  id_pessoa: number;
+  codigo_pessoa: string;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  biometria_situacao: OnibusBiometriaSituacao;
+};
+
+export type OnibusMotivoManual = "NAO_RECONHECIDO" | "SEM_BIOMETRIA" | "FALHA_TERMINAL" | "OUTRO";
+export type OnibusTentativaSituacao = "PENDENTE" | "REGISTRADA" | "DESCARTADA" | "VENCIDA";
+export type OnibusPendenciaSituacaoFiltro = OnibusTentativaSituacao | "TODAS";
+export type OnibusViagemStatusFiltro = "TODAS" | "ABERTA" | "ENCERRADA" | "FECHADA_AUTOMATICO";
+export type OnibusPessoaUsoSort = "viagens_desc" | "viagens_asc" | "nome_asc" | "ultima_desc";
+
+export type OnibusPainelABordoItem = {
+  codigo_embarque: string;
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  embarque_em: string;
+  origem: string;
+  motivo_manual: string | null;
+  registrado_offline: boolean;
+  sem_localizacao: boolean;
+};
+
+export type OnibusPainelViagemItem = {
+  id_viagem: number;
+  codigo_viagem: string;
+  id_veiculo: number;
+  nome_veiculo: string;
+  placa_veiculo: string | null;
+  id_rota: number | null;
+  nome_rota: string | null;
+  sentido: OnibusSentido;
+  distancia_km: string | number | null;
+  id_pessoa_motorista: number;
+  nome_motorista: string;
+  abertura_por: string;
+  iniciada_em: string;
+  fecha_automatico_em: string;
+  a_bordo_count: number;
+  pendentes_viagem_count: number;
+  terminal_apelido: string | null;
+  terminal_ultimo_contato_em: string | null;
+  terminal_online: boolean;
+  a_bordo: OnibusPainelABordoItem[];
+};
+
+export type OnibusPainelTerminalItem = {
+  id_terminal: number;
+  codigo_terminal: string;
+  apelido: string;
+  id_veiculo: number | null;
+  nome_veiculo: string | null;
+  pareado: boolean;
+  online: boolean;
+  ultimo_contato_em: string | null;
+  versao_modelo_facial: string | null;
+  viagem_aberta_codigo: string | null;
+};
+
+export type OnibusPainelKpisDia = {
+  viagens_abertas: number;
+  viagens_concluidas_hoje: number;
+  colaboradores_a_bordo: number;
+  embarques_hoje: number;
+  embarques_faciais_hoje: number;
+  embarques_manuais_hoje: number;
+  pendencias_abertas: number;
+};
+
+export type OnibusPainelResponse = {
+  atualizado_em: string;
+  pendentes_reconhecimento_count: number;
+  kpis_dia: OnibusPainelKpisDia;
+  viagens_abertas: OnibusPainelViagemItem[];
+  terminais: OnibusPainelTerminalItem[];
+};
+
+export type OnibusPendenciaSugestao = {
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  distancia: string | number | null;
+  origem_sugestao: "CANDIDATO_1" | "CANDIDATO_2" | "ROTA_HABITUAL";
+  ja_embarcou_na_viagem: boolean;
+};
+
+export type OnibusPendenciaItem = {
+  id_tentativa: number;
+  ocorrida_em: string;
+  motivo: string;
+  situacao: OnibusTentativaSituacao;
+  id_viagem: number | null;
+  codigo_viagem: string | null;
+  viagem_iniciada_em: string | null;
+  viagem_encerrada_em: string | null;
+  id_veiculo: number | null;
+  nome_veiculo: string | null;
+  nome_rota: string | null;
+  sentido: OnibusSentido | null;
+  nome_motorista: string | null;
+  terminal_apelido: string | null;
+  id_evidencia: number | null;
+  evidencia_disponivel: boolean;
+  distancia_melhor: string | number | null;
+  distancia_segunda: string | number | null;
+  duracao_ms: number | null;
+  latitude: string | number | null;
+  longitude: string | number | null;
+  precisao_m: string | number | null;
+  resolvida_em: string | null;
+  resolvida_por_nome: string | null;
+  motivo_descarte: string | null;
+  prazo_expira_em: string | null;
+  fora_do_prazo_24h: boolean;
+  sugestoes: OnibusPendenciaSugestao[];
+};
+
+export type OnibusPendenciaPage = {
+  items: OnibusPendenciaItem[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type OnibusPendenciaListFilters = {
+  situacao?: OnibusPendenciaSituacaoFiltro;
+  id_viagem?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type OnibusPendenciaRegistrarRequest = {
+  id_pessoa: number;
+  motivo_manual: OnibusMotivoManual;
+  motivo_manual_texto?: string | null;
+};
+
+export type OnibusPendenciaDescartarRequest = {
+  motivo: string;
+};
+
+export type OnibusRegistroManualAvulsoRequest = {
+  id_pessoa: number;
+  embarque_em: string;
+  motivo_manual: OnibusMotivoManual;
+  motivo_manual_texto?: string | null;
+  chave_idempotencia?: string;
+};
+
+export type OnibusRegistroManualResponse = {
+  codigo_embarque: string;
+  codigo_viagem: string;
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  origem: string;
+  motivo_manual: string;
+  embarque_em: string;
+  fechou_embarque_anterior: boolean;
+  id_tentativa_origem: number | null;
+};
+
+export type OnibusGestaoOpenTripRequest = {
+  id_veiculo: number;
+  id_rota: number;
+  sentido: OnibusSentido;
+  id_pessoa_motorista: number;
+  motivo: string;
+  chave_idempotencia?: string;
+};
+
+export type OnibusGestaoCloseTripRequest = {
+  motivo: string;
+};
+
+export type OnibusViagemSummaryItem = {
+  id_viagem: number;
+  codigo_viagem: string;
+  id_veiculo: number;
+  nome_veiculo: string;
+  placa_veiculo: string | null;
+  id_rota: number | null;
+  nome_rota: string | null;
+  horario_previsto_rota: string | null;
+  sentido: OnibusSentido;
+  distancia_km: string | number | null;
+  id_pessoa_motorista: number;
+  nome_motorista: string;
+  abertura_por: string;
+  aberta_offline: boolean;
+  iniciada_em: string;
+  encerrada_em: string | null;
+  encerrada_por: string | null;
+  encerramento_por: string | null;
+  motivo_encerramento: string | null;
+  fechada_automaticamente: boolean;
+  duracao_minutos: number | null;
+  total_embarques: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  a_bordo_count: number;
+  pendentes_count: number;
+};
+
+export type OnibusViagemPage = {
+  items: OnibusViagemSummaryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type OnibusViagemListFilters = {
+  de?: string;
+  ate?: string;
+  id_veiculo?: number;
+  id_rota?: number;
+  sentido?: OnibusSentido;
+  status?: OnibusViagemStatusFiltro;
+  limit?: number;
+  offset?: number;
+};
+
+export type OnibusViagemEmbarqueItem = {
+  id_embarque: number;
+  codigo_embarque: string;
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  origem: string;
+  embarque_em: string;
+  saida_em: string | null;
+  modo_saida: string | null;
+  registrado_offline: boolean;
+  distancia_facial: string | number | null;
+  duracao_ms: number | null;
+  id_evidencia: number | null;
+  evidencia_disponivel: boolean;
+  usuario_registro_nome: string | null;
+  motivo_manual: string | null;
+  motivo_manual_texto: string | null;
+  latitude: string | number | null;
+  longitude: string | number | null;
+  precisao_m: string | number | null;
+  sem_localizacao: boolean;
+};
+
+export type OnibusViagemEventoItem = {
+  id_evento: number;
+  entidade_tipo: string;
+  tipo_evento: string;
+  ator_nome: string | null;
+  ocorrido_em: string;
+  detalhes: Record<string, unknown>;
+};
+
+export type OnibusViagemDetailResponse = {
+  viagem: OnibusViagemSummaryItem;
+  inicio_lat: string | number | null;
+  inicio_lng: string | number | null;
+  inicio_precisao_m: string | number | null;
+  fim_lat: string | number | null;
+  fim_lng: string | number | null;
+  encerrada_por_usuario_nome: string | null;
+  pode_registrar_manual: boolean;
+  prazo_manual_ate: string | null;
+  embarques: OnibusViagemEmbarqueItem[];
+  tentativas: OnibusPendenciaItem[];
+  eventos: OnibusViagemEventoItem[];
+};
+
+export type OnibusPessoaUsoItem = {
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  biometria_situacao: OnibusBiometriaSituacao;
+  ativo: boolean;
+  total_embarques: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  ultima_viagem_em: string | null;
+};
+
+export type OnibusPessoaUsoPage = {
+  items: OnibusPessoaUsoItem[];
+  total: number;
+  media_viagens_por_colaborador: number;
+  limit: number;
+  offset: number;
+};
+
+export type OnibusPessoaUsoFilters = {
+  de?: string;
+  ate?: string;
+  id_rota?: number;
+  sentido?: OnibusSentido;
+  busca?: string;
+  ordenacao?: OnibusPessoaUsoSort;
+  limit?: number;
+  offset?: number;
+};
+
+export type OnibusPessoaEmbarqueItem = {
+  codigo_embarque: string;
+  codigo_viagem: string;
+  nome_veiculo: string;
+  nome_rota: string | null;
+  sentido: OnibusSentido;
+  embarque_em: string;
+  saida_em: string | null;
+  modo_saida: string | null;
+  origem: string;
+  motivo_manual: string | null;
+  registrado_offline: boolean;
+  sem_localizacao: boolean;
+  id_evidencia: number | null;
+  evidencia_disponivel: boolean;
+};
+
+export type OnibusPessoaEmbarquePage = {
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  biometria_situacao: OnibusBiometriaSituacao;
+  items: OnibusPessoaEmbarqueItem[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type OnibusSemBiometriaItem = {
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  biometria_situacao: OnibusBiometriaSituacao;
+  embarques_manuais_periodo: number;
+};
+
+export type OnibusIndicadoresCadastrados = {
+  total_ativos: number;
+  com_biometria: number;
+  sem_biometria_pendente: number;
+  sem_biometria_recusada: number;
+  cobertura_percentual: number;
+  sem_biometria_lista: OnibusSemBiometriaItem[];
+};
+
+export type OnibusIndicadoresViagens = {
+  total_feitas: number;
+  encerradas_motorista: number;
+  encerradas_gestao: number;
+  fechadas_automaticamente: number;
+  abertas_no_periodo: number;
+};
+
+export type OnibusIndicadoresEmbarques = {
+  total: number;
+  faciais: number;
+  manuais: number;
+  taxa_facial_percentual: number;
+  ocupacao_media_por_viagem: number;
+  colaboradores_distintos_periodo: number;
+  media_colaboradores_por_dia: number;
+  media_viagens_por_colaborador: number;
+};
+
+export type OnibusIndicadorDiaItem = {
+  data: string;
+  viagens_feitas: number;
+  fechadas_automaticamente: number;
+  colaboradores_distintos: number;
+  embarques: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  km_total: string | number;
+};
+
+export type OnibusIndicadorRotaItem = {
+  id_rota: number | null;
+  nome_rota: string;
+  horario_previsto: string | null;
+  sentido_padrao: OnibusSentido | null;
+  viagens_feitas: number;
+  embarques: number;
+  colaboradores_distintos: number;
+  ocupacao_media: number;
+  km_total: string | number;
+};
+
+export type OnibusIndicadoresResponse = {
+  periodo_de: string;
+  periodo_ate: string;
+  cadastrados: OnibusIndicadoresCadastrados;
+  viagens: OnibusIndicadoresViagens;
+  embarques: OnibusIndicadoresEmbarques;
+  km_total: string | number;
+  por_dia: OnibusIndicadorDiaItem[];
+  por_rota: OnibusIndicadorRotaItem[];
+  por_colaborador: OnibusPessoaUsoItem[];
+  manuais_sem_biometria: OnibusSemBiometriaItem[];
+};
+
+export type OnibusIndicadoresFilters = {
+  de?: string;
+  ate?: string;
+  id_rota?: number;
+  sentido?: OnibusSentido;
+  id_pessoa?: number;
+};
+
+export type OnibusContagemMotivoItem = {
+  motivo: string;
+  quantidade: number;
+  percentual: number;
+};
+
+export type OnibusMetricaDiaItem = {
+  data: string;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  recusas: number;
+  ambiguos: number;
+  tempo_medio_ms: number | null;
+  registros_offline: number;
+};
+
+export type OnibusMetricaVeiculoItem = {
+  id_veiculo: number | null;
+  nome_veiculo: string;
+  viagens: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  recusas: number;
+  tempo_medio_ms: number | null;
+};
+
+export type OnibusMetricaHorarioItem = {
+  horario_label: string;
+  viagens: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  tempo_medio_ms: number | null;
+  tempo_total_embarque_medio_seg: number | null;
+};
+
+export type OnibusFalhaRepetidaItem = {
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  biometria_situacao: OnibusBiometriaSituacao;
+  ocorrencias_falha: number;
+  viagens_com_falha: number;
+  ultima_ocorrencia_em: string | null;
+};
+
+export type OnibusMetricasResumo = {
+  total_embarques: number;
+  embarques_faciais: number;
+  embarques_manuais: number;
+  taxa_reconhecimento_facial_pct: number;
+  total_recusas: number;
+  recusas_nao_reconhecido: number;
+  recusas_ambiguo: number;
+  recusas_leituras_divergentes: number;
+  taxa_primeira_tentativa_pct: number;
+  taxa_ate_terceira_tentativa_pct: number;
+  tempo_medio_ms: number | null;
+  registros_offline: number;
+  terminais_sem_contato: number;
+};
+
+export type OnibusMetricasReconhecimentoResponse = {
+  periodo_de: string;
+  periodo_ate: string;
+  resumo: OnibusMetricasResumo;
+  manuais_por_motivo: OnibusContagemMotivoItem[];
+  recusas_por_motivo: OnibusContagemMotivoItem[];
+  por_dia: OnibusMetricaDiaItem[];
+  por_veiculo: OnibusMetricaVeiculoItem[];
+  por_horario: OnibusMetricaHorarioItem[];
+  falhas_repetidas: OnibusFalhaRepetidaItem[];
+};
+
+export type OnibusTentativaListFilters = {
+  de?: string;
+  ate?: string;
+  motivo?: string;
+  situacao?: OnibusTentativaSituacao;
+  id_veiculo?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type OnibusMetricasFilters = {
+  de?: string;
+  ate?: string;
+  id_veiculo?: number;
+};

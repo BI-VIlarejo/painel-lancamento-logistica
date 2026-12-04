@@ -46,7 +46,7 @@ const supportSectorPermissionCodes = [
   "FEEDBACK_CLIENTES:ACESSAR",
 ];
 const transportSectorPermissionCodes = ["FRETES:VER", "FRETES:CRIAR", "AGREGADOS:VER"];
-const rhSectorPermissionCodes = ["ONIBUS:VER", "ONIBUS:ADMINISTRAR"];
+const rhSectorPermissionCodes = ["ONIBUS:VER", "ONIBUS:ADMINISTRAR", "ONIBUS:REGISTRAR_MANUAL"];
 
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
@@ -93,6 +93,7 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
   const canCreateFreights = permissions.includes("FRETES:CRIAR");
   const canViewAggregatePayments = permissions.includes("AGREGADOS:VER");
   const canViewBus = permissions.includes("ONIBUS:VER");
+  const canManualBus = permissions.includes("ONIBUS:REGISTRAR_MANUAL");
   const canAdminBus = permissions.includes("ONIBUS:ADMINISTRAR");
   const supportSectorId = sectorCatalog.find((sector) => sector.codigo === "SUPORTE")?.id_setor;
   const transportSectorId = sectorCatalog.find((sector) => sector.codigo === "TRANSPORTE")?.id_setor;
@@ -122,7 +123,8 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     && hasScopedSectorPermission(supportSectorId, supportSectorPermissionCodes);
   const transportFolderVisible = (canCreateFreights || canViewFreights || canViewAggregatePayments)
     && hasScopedSectorPermission(transportSectorId, transportSectorPermissionCodes);
-  const rhFolderVisible = (canViewBus || canAdminBus) && hasRhPermission(rhSectorPermissionCodes);
+  const rhFolderVisible = (canViewBus || canAdminBus || canManualBus)
+    && (hasRhPermission(rhSectorPermissionCodes) || canManualBus);
   const supportIndicatorsVisible = canViewDashboard
     && hasScopedSectorPermission(supportSectorId, ["PAINEL_GERENCIAL:ACESSAR"]);
   const transportIndicatorsVisible = canViewDashboard
@@ -271,8 +273,43 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
         {
           id: "rh-bus",
           label: "Controle do Ônibus",
-          visible: canViewBus || canAdminBus,
+          visible: canViewBus || canAdminBus || canManualBus,
           children: [
+            {
+              id: "onibus-agora",
+              path: "/rh/onibus",
+              label: "Agora",
+              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 7.5v4.5l3 2" /></svg>,
+            },
+            {
+              id: "onibus-pendencias",
+              path: "/rh/onibus/pendencias",
+              label: "Pendências de reconhecimento",
+              visible: canManualBus,
+              icon: <svg viewBox="0 0 24 24"><path d="M12 4 3.5 19h17L12 4Z" /><path d="M12 10v4M12 16.8h.01" /></svg>,
+            },
+            {
+              id: "onibus-viagens",
+              path: "/rh/onibus/viagens",
+              label: "Viagens",
+              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><path d="M4.5 7.5A8 8 0 1 1 4 13M4 4v4h4M12 7v5l3 2" /></svg>,
+            },
+            {
+              id: "onibus-indicadores",
+              path: "/rh/onibus/indicadores",
+              label: "Indicadores",
+              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-7" /><path d="M16 6h3v3" /></svg>,
+            },
+            {
+              id: "onibus-reconhecimento",
+              path: "/rh/onibus/reconhecimento",
+              label: "Reconhecimento",
+              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
+              icon: <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" /><circle cx="12" cy="10.5" r="2.5" /><path d="M8.5 16.5a3.8 3.8 0 0 1 7 0" /></svg>,
+            },
             {
               id: "onibus-pessoas",
               path: "/rh/onibus/pessoas",
@@ -433,10 +470,20 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
       ? "Painel Gerencial de Transportes"
     : path === "/painel"
       ? "Painel gerencial"
-      : path === "/rh/onibus/pessoas"
-        ? "Colaboradores e motoristas"
-        : path === "/rh/onibus/cadastros"
-          ? "Ônibus, rotas e terminais"
+      : path === "/rh/onibus"
+        ? "Agora"
+        : path === "/rh/onibus/pendencias"
+          ? "Pendências de reconhecimento"
+          : path === "/rh/onibus/viagens"
+            ? "Viagens"
+            : path === "/rh/onibus/indicadores"
+              ? "Indicadores"
+              : path === "/rh/onibus/reconhecimento"
+                ? "Reconhecimento"
+                : path === "/rh/onibus/pessoas"
+              ? "Colaboradores e motoristas"
+              : path === "/rh/onibus/cadastros"
+                ? "Ônibus, rotas e terminais"
       : path === "/cadastros"
         ? administrationTitle
         : path === "/feedback"

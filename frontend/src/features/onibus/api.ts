@@ -1,29 +1,52 @@
-import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
+import { apiBlob, apiRequest, isDemoMode } from "../../shared/api/apiClient";
+import { parseUtcTimestamp } from "../../shared/dateTime";
 import { onibusDemoApi } from "./demoApi";
 import type {
   OnibusBiometriaRecusaRequest,
   OnibusBiometriaTesteRequest,
   OnibusBiometriaTesteResponse,
   OnibusBiometriaUpsertRequest,
+  OnibusGestaoCloseTripRequest,
+  OnibusGestaoOpenTripRequest,
+  OnibusIndicadoresFilters,
+  OnibusIndicadoresResponse,
+  OnibusMetricasFilters,
+  OnibusMetricasReconhecimentoResponse,
+  OnibusPainelResponse,
   OnibusPairingCodeResponse,
+  OnibusPendenciaDescartarRequest,
+  OnibusPendenciaListFilters,
+  OnibusPendenciaPage,
+  OnibusPendenciaRegistrarRequest,
   OnibusPessoa,
   OnibusPessoaCreate,
   OnibusPessoaCsvImportRequest,
   OnibusPessoaCsvImportResponse,
   OnibusPessoaCsvRowInput,
+  OnibusPessoaEmbarquePage,
   OnibusPessoaListFilters,
   OnibusPessoaPage,
   OnibusPessoaPinInput,
+  OnibusPessoaSearchItem,
   OnibusPessoaUpdate,
+  OnibusPessoaUsoFilters,
+  OnibusPessoaUsoPage,
+  OnibusRegistroManualAvulsoRequest,
+  OnibusRegistroManualResponse,
   OnibusRota,
   OnibusRotaCreate,
   OnibusRotaUpdate,
+  OnibusTentativaListFilters,
   OnibusTerminal,
   OnibusTerminalCreate,
   OnibusTerminalUpdate,
   OnibusVeiculo,
   OnibusVeiculoCreate,
   OnibusVeiculoUpdate,
+  OnibusViagemDetailResponse,
+  OnibusViagemListFilters,
+  OnibusViagemPage,
+  OnibusViagemSummaryItem,
 } from "./types";
 
 function withQuery(path: string, params: Record<string, string | number | boolean | undefined>): string {
@@ -142,6 +165,224 @@ export const onibusApi = {
       body: payload,
     });
   },
+
+  searchPessoas(q: string): Promise<OnibusPessoaSearchItem[]> {
+    if (isDemoMode) return onibusDemoApi.searchPessoas(q);
+    return apiRequest<OnibusPessoaSearchItem[]>(withQuery("/onibus/pessoas/busca", { q: q.trim() }));
+  },
+
+  getPainel(): Promise<OnibusPainelResponse> {
+    if (isDemoMode) return onibusDemoApi.getPainel();
+    return apiRequest<OnibusPainelResponse>("/onibus/painel");
+  },
+
+  listPendencias(filters: OnibusPendenciaListFilters = {}): Promise<OnibusPendenciaPage> {
+    if (isDemoMode) return onibusDemoApi.listPendencias(filters);
+    return apiRequest<OnibusPendenciaPage>(
+      withQuery("/onibus/pendencias", {
+        situacao: filters.situacao ?? "PENDENTE",
+        id_viagem: filters.id_viagem,
+        limit: filters.limit,
+        offset: filters.offset,
+      }),
+    );
+  },
+
+  resolvePendenciaRegistrar(
+    idTentativa: number,
+    payload: OnibusPendenciaRegistrarRequest,
+  ): Promise<OnibusRegistroManualResponse> {
+    if (isDemoMode) return onibusDemoApi.resolvePendenciaRegistrar(idTentativa, payload);
+    return apiRequest<OnibusRegistroManualResponse>(`/onibus/pendencias/${idTentativa}/registrar`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  discardPendencia(idTentativa: number, payload: OnibusPendenciaDescartarRequest): Promise<void> {
+    if (isDemoMode) return onibusDemoApi.discardPendencia(idTentativa, payload);
+    return apiRequest<void>(`/onibus/pendencias/${idTentativa}/descartar`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  createManualBoarding(
+    codigoViagem: string,
+    payload: OnibusRegistroManualAvulsoRequest,
+    idempotencyKey?: string,
+  ): Promise<OnibusRegistroManualResponse> {
+    if (isDemoMode) return onibusDemoApi.createManualBoarding(codigoViagem, payload);
+    return apiRequest<OnibusRegistroManualResponse>(`/onibus/viagens/${codigoViagem}/registros-manuais`, {
+      method: "POST",
+      body: payload,
+      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? crypto.randomUUID(),
+    });
+  },
+
+  getEvidenciaBlob(idEvidencia: number): Promise<Blob> {
+    if (isDemoMode) return onibusDemoApi.getEvidenciaBlob(idEvidencia);
+    return apiBlob(`/onibus/evidencias/${idEvidencia}`, "image/jpeg");
+  },
+
+  listViagens(filters: OnibusViagemListFilters = {}): Promise<OnibusViagemPage> {
+    if (isDemoMode) return onibusDemoApi.listViagens(filters);
+    return apiRequest<OnibusViagemPage>(
+      withQuery("/onibus/viagens", {
+        de: filters.de,
+        ate: filters.ate,
+        id_veiculo: filters.id_veiculo,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        status: filters.status ?? "TODAS",
+        limit: filters.limit,
+        offset: filters.offset,
+      }),
+    );
+  },
+
+  openTripGestao(
+    payload: OnibusGestaoOpenTripRequest,
+    idempotencyKey?: string,
+  ): Promise<OnibusViagemSummaryItem> {
+    if (isDemoMode) return onibusDemoApi.openTripGestao(payload);
+    return apiRequest<OnibusViagemSummaryItem>("/onibus/viagens", {
+      method: "POST",
+      body: payload,
+      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? crypto.randomUUID(),
+    });
+  },
+
+  getViagemDetail(codigoViagem: string): Promise<OnibusViagemDetailResponse> {
+    if (isDemoMode) return onibusDemoApi.getViagemDetail(codigoViagem);
+    return apiRequest<OnibusViagemDetailResponse>(`/onibus/viagens/${codigoViagem}`);
+  },
+
+  closeTripGestao(
+    codigoViagem: string,
+    payload: OnibusGestaoCloseTripRequest,
+  ): Promise<OnibusViagemSummaryItem> {
+    if (isDemoMode) return onibusDemoApi.closeTripGestao(codigoViagem, payload);
+    return apiRequest<OnibusViagemSummaryItem>(`/onibus/viagens/${codigoViagem}/encerrar`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  exportViagensCsv(filters: OnibusViagemListFilters = {}): Promise<Blob> {
+    if (isDemoMode) return onibusDemoApi.exportViagensCsv(filters);
+    return apiBlob(
+      withQuery("/onibus/viagens/export.csv", {
+        de: filters.de,
+        ate: filters.ate,
+        id_veiculo: filters.id_veiculo,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        status: filters.status ?? "TODAS",
+      }),
+      "text/csv",
+    );
+  },
+
+  listPessoasUso(filters: OnibusPessoaUsoFilters = {}): Promise<OnibusPessoaUsoPage> {
+    if (isDemoMode) return onibusDemoApi.listPessoasUso(filters);
+    return apiRequest<OnibusPessoaUsoPage>(
+      withQuery("/onibus/pessoas/uso", {
+        de: filters.de,
+        ate: filters.ate,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        busca: filters.busca?.trim() || undefined,
+        ordenacao: filters.ordenacao,
+        limit: filters.limit,
+        offset: filters.offset,
+      }),
+    );
+  },
+
+  exportPessoasUsoCsv(filters: OnibusPessoaUsoFilters = {}): Promise<Blob> {
+    if (isDemoMode) return onibusDemoApi.exportPessoasUsoCsv(filters);
+    return apiBlob(
+      withQuery("/onibus/pessoas/uso/export.csv", {
+        de: filters.de,
+        ate: filters.ate,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        busca: filters.busca?.trim() || undefined,
+      }),
+      "text/csv",
+    );
+  },
+
+  listPessoaEmbarques(
+    idPessoa: number,
+    filters: { de?: string; ate?: string; limit?: number; offset?: number } = {},
+  ): Promise<OnibusPessoaEmbarquePage> {
+    if (isDemoMode) return onibusDemoApi.listPessoaEmbarques(idPessoa, filters);
+    return apiRequest<OnibusPessoaEmbarquePage>(
+      withQuery(`/onibus/pessoas/${idPessoa}/embarques`, {
+        de: filters.de,
+        ate: filters.ate,
+        limit: filters.limit,
+        offset: filters.offset,
+      }),
+    );
+  },
+
+  getIndicadores(filters: OnibusIndicadoresFilters = {}): Promise<OnibusIndicadoresResponse> {
+    if (isDemoMode) return onibusDemoApi.getIndicadores(filters);
+    return apiRequest<OnibusIndicadoresResponse>(
+      withQuery("/onibus/indicadores", {
+        de: filters.de,
+        ate: filters.ate,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        id_pessoa: filters.id_pessoa,
+      }),
+    );
+  },
+
+  exportIndicadoresCsv(filters: OnibusIndicadoresFilters = {}): Promise<Blob> {
+    if (isDemoMode) return onibusDemoApi.exportIndicadoresCsv(filters);
+    return apiBlob(
+      withQuery("/onibus/indicadores/export.csv", {
+        de: filters.de,
+        ate: filters.ate,
+        id_rota: filters.id_rota,
+        sentido: filters.sentido,
+        id_pessoa: filters.id_pessoa,
+      }),
+      "text/csv",
+    );
+  },
+
+  listTentativas(filters: OnibusTentativaListFilters = {}): Promise<OnibusPendenciaPage> {
+    if (isDemoMode) return onibusDemoApi.listTentativas(filters);
+    return apiRequest<OnibusPendenciaPage>(
+      withQuery("/onibus/tentativas", {
+        de: filters.de,
+        ate: filters.ate,
+        motivo: filters.motivo,
+        situacao: filters.situacao,
+        id_veiculo: filters.id_veiculo,
+        limit: filters.limit,
+        offset: filters.offset,
+      }),
+    );
+  },
+
+  getMetricasReconhecimento(
+    filters: OnibusMetricasFilters = {},
+  ): Promise<OnibusMetricasReconhecimentoResponse> {
+    if (isDemoMode) return onibusDemoApi.getMetricasReconhecimento(filters);
+    return apiRequest<OnibusMetricasReconhecimentoResponse>(
+      withQuery("/onibus/metricas/reconhecimento", {
+        de: filters.de,
+        ate: filters.ate,
+        id_veiculo: filters.id_veiculo,
+      }),
+    );
+  },
 };
 
 function parseCsvBool(raw: string | undefined, defaultValue: boolean): boolean {
@@ -238,14 +479,173 @@ export function formatKm(value: string | number): string {
 
 export function formatApiDateTime(value: string | null | undefined, fallback = "—"): string {
   if (!value) return fallback;
-  const hasTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
-  const date = new Date(hasTz ? value : `${value}Z`);
+  const date = parseUtcTimestamp(value);
   if (Number.isNaN(date.getTime())) return fallback;
   return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
+}
+
+export function formatApiTime(value: string | null | undefined, fallback = "—"): string {
+  if (!value) return fallback;
+  const date = parseUtcTimestamp(value);
+  if (Number.isNaN(date.getTime())) return fallback;
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+export function formatIsoDateBr(isoDate: string | null | undefined, fallback = "—"): string {
+  if (!isoDate) return fallback;
+  const [y, m, d] = isoDate.split("-");
+  if (!y || !m || !d) return isoDate;
+  return `${d}/${m}/${y}`;
+}
+
+export function todayIsoBr(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === "year")?.value ?? "2026";
+  const m = parts.find((p) => p.type === "month")?.value ?? "01";
+  const d = parts.find((p) => p.type === "day")?.value ?? "01";
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function monthStartIsoBr(isoDate?: string): string {
+  const base = isoDate ?? todayIsoBr();
+  return `${base.slice(0, 7)}-01`;
+}
+
+export function toBrDatetimeLocalInput(utcIso: string): string {
+  const date = parseUtcTimestamp(utcIso);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
+  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:${pick("minute")}`;
+}
+
+export function brDatetimeLocalToIsoUtc(localValue: string): string {
+  // America/Sao_Paulo não usa horário de verão (-03:00 fixo desde 2019).
+  const parsed = new Date(`${localValue}:00-03:00`);
+  return parsed.toISOString();
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function formatMotivoManual(code: string | null | undefined): string {
+  switch (code) {
+    case "NAO_RECONHECIDO":
+      return "Rosto não reconhecido";
+    case "SEM_BIOMETRIA":
+      return "Sem biometria cadastrada";
+    case "FALHA_TERMINAL":
+      return "Falha no terminal";
+    case "OUTRO":
+      return "Outro motivo";
+    default:
+      return code || "—";
+  }
+}
+
+export function formatMotivoRecusa(code: string | null | undefined): string {
+  switch (code) {
+    case "NAO_RECONHECIDO":
+      return "Não reconhecido";
+    case "AMBIGUO":
+      return "Ambíguo (rostos parecidos)";
+    case "LEITURAS_DIVERGENTES":
+      return "Leituras divergentes";
+    case "SEM_VIAGEM_ABERTA":
+      return "Sem viagem aberta";
+    case "PESSOA_INATIVA":
+      return "Pessoa inativa";
+    case "SEM_LOCALIZACAO":
+      return "Sem localização";
+    default:
+      return code || "—";
+  }
+}
+
+export function formatOrigemEmbarque(origem: string): string {
+  if (origem === "FACIAL") return "Facial";
+  if (origem === "MANUAL_SUPERVISAO") return "Manual";
+  return origem;
+}
+
+export function formatEncerradaPor(code: string | null | undefined): string {
+  switch (code) {
+    case "MOTORISTA":
+      return "Motorista";
+    case "GESTAO":
+      return "Gestão";
+    case "SISTEMA":
+      return "Fechada automaticamente";
+    default:
+      return "Em andamento";
+  }
+}
+
+export function formatModoSaida(code: string | null | undefined): string {
+  switch (code) {
+    case "FIM_VIAGEM":
+      return "Fim da viagem";
+    case "NOVO_EMBARQUE":
+      return "Novo embarque";
+    case "GESTAO":
+      return "Gestão";
+    default:
+      return "A bordo";
+  }
+}
+
+export function formatTipoEvento(code: string): string {
+  const labels: Record<string, string> = {
+    VIAGEM_ABERTA: "Viagem aberta no terminal",
+    VIAGEM_ABERTA_GESTAO: "Viagem aberta pela gestão",
+    VIAGEM_ENCERRADA: "Viagem encerrada pelo motorista",
+    VIAGEM_ENCERRADA_GESTAO: "Viagem encerrada pela gestão",
+    VIAGEM_ENCERRADA_SISTEMA: "Fechamento automático (90 min)",
+    EMBARQUE_FACIAL: "Embarque facial",
+    EMBARQUE_MANUAL_PENDENCIA: "Embarque manual (pendência resolvida)",
+    EMBARQUE_MANUAL_AVULSO: "Embarque manual avulso",
+    PENDENCIA_DESCARTADA: "Pendência descartada",
+    EMBARQUE_FECHADO_NOVO_EMBARQUE: "Saída por novo embarque em outra viagem",
+    EVIDENCIA_VISUALIZADA: "Foto de evidência visualizada",
+  };
+  return labels[code] ?? code;
 }

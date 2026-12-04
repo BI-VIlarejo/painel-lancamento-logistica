@@ -3,25 +3,48 @@ import type {
   OnibusBiometriaTesteRequest,
   OnibusBiometriaTesteResponse,
   OnibusBiometriaUpsertRequest,
+  OnibusGestaoCloseTripRequest,
+  OnibusGestaoOpenTripRequest,
+  OnibusIndicadoresFilters,
+  OnibusIndicadoresResponse,
+  OnibusMetricasFilters,
+  OnibusMetricasReconhecimentoResponse,
+  OnibusPainelResponse,
   OnibusPairingCodeResponse,
+  OnibusPendenciaDescartarRequest,
+  OnibusPendenciaItem,
+  OnibusPendenciaListFilters,
+  OnibusPendenciaPage,
+  OnibusPendenciaRegistrarRequest,
   OnibusPessoa,
   OnibusPessoaCreate,
   OnibusPessoaCsvImportRequest,
   OnibusPessoaCsvImportResponse,
   OnibusPessoaCsvRowResult,
+  OnibusPessoaEmbarquePage,
   OnibusPessoaListFilters,
   OnibusPessoaPage,
   OnibusPessoaPinInput,
+  OnibusPessoaSearchItem,
   OnibusPessoaUpdate,
+  OnibusPessoaUsoFilters,
+  OnibusPessoaUsoPage,
+  OnibusRegistroManualAvulsoRequest,
+  OnibusRegistroManualResponse,
   OnibusRota,
   OnibusRotaCreate,
   OnibusRotaUpdate,
+  OnibusTentativaListFilters,
   OnibusTerminal,
   OnibusTerminalCreate,
   OnibusTerminalUpdate,
   OnibusVeiculo,
   OnibusVeiculoCreate,
   OnibusVeiculoUpdate,
+  OnibusViagemDetailResponse,
+  OnibusViagemListFilters,
+  OnibusViagemPage,
+  OnibusViagemSummaryItem,
 } from "./types";
 
 const DEMO_ONIBUS_KEY = "lancamento-logistica:demo-onibus-v1";
@@ -772,6 +795,564 @@ export const onibusDemoApi = {
       mensagem: ok
         ? `Reconhecimento confirmado para ${target.nome_completo}.`
         : `Reconhecido como ${best1.pessoa.nome_completo}.`,
+    };
+  },
+
+  async searchPessoas(q: string): Promise<OnibusPessoaSearchItem[]> {
+    await pause();
+    const state = readState();
+    const term = q.trim().toLowerCase();
+    if (term.length < 3) return [];
+    return state.pessoas
+      .filter(
+        (p) =>
+          p.ativo
+          && p.eh_passageiro
+          && (p.nome_completo.toLowerCase().includes(term) || p.matricula.toLowerCase().includes(term)),
+      )
+      .slice(0, 15)
+      .map((p) => ({
+        id_pessoa: p.id_pessoa,
+        codigo_pessoa: p.codigo_pessoa,
+        nome_completo: p.nome_completo,
+        matricula: p.matricula,
+        setor_trabalho: p.setor_trabalho,
+        biometria_situacao: p.biometria_situacao,
+      }));
+  },
+
+  async getPainel(): Promise<OnibusPainelResponse> {
+    await pause();
+    const state = readState();
+    const now = nowIso();
+    const veiculo = state.veiculos[0];
+    const rota = state.rotas[0];
+    const motorista = state.pessoas.find((p) => p.eh_motorista) ?? state.pessoas[0];
+    const pass = state.pessoas.find((p) => p.eh_passageiro);
+    const term = state.terminais[0];
+    return {
+      atualizado_em: now,
+      pendentes_reconhecimento_count: 1,
+      kpis_dia: {
+        viagens_abertas: veiculo ? 1 : 0,
+        viagens_concluidas_hoje: 2,
+        colaboradores_a_bordo: pass ? 1 : 0,
+        embarques_hoje: 14,
+        embarques_faciais_hoje: 13,
+        embarques_manuais_hoje: 1,
+        pendencias_abertas: 1,
+      },
+      viagens_abertas: veiculo && motorista
+        ? [
+            {
+              id_viagem: 101,
+              codigo_viagem: "11111111-1111-4111-8111-111111111101",
+              id_veiculo: veiculo.id_veiculo,
+              nome_veiculo: veiculo.nome,
+              placa_veiculo: veiculo.placa,
+              id_rota: rota?.id_rota ?? null,
+              nome_rota: rota?.nome ?? null,
+              sentido: "ENTRADA",
+              distancia_km: rota?.distancia_km ?? "18.5",
+              id_pessoa_motorista: motorista.id_pessoa,
+              nome_motorista: motorista.nome_completo,
+              abertura_por: "FACIAL",
+              iniciada_em: new Date(Date.now() - 18 * 60_000).toISOString(),
+              fecha_automatico_em: new Date(Date.now() + 72 * 60_000).toISOString(),
+              a_bordo_count: pass ? 1 : 0,
+              pendentes_viagem_count: 1,
+              terminal_apelido: term?.apelido ?? null,
+              terminal_ultimo_contato_em: now,
+              terminal_online: true,
+              a_bordo: pass
+                ? [
+                    {
+                      codigo_embarque: uuid(),
+                      id_pessoa: pass.id_pessoa,
+                      nome_completo: pass.nome_completo,
+                      matricula: pass.matricula,
+                      setor_trabalho: pass.setor_trabalho,
+                      embarque_em: new Date(Date.now() - 12 * 60_000).toISOString(),
+                      origem: "FACIAL",
+                      motivo_manual: null,
+                      registrado_offline: false,
+                      sem_localizacao: false,
+                    },
+                  ]
+                : [],
+            },
+          ]
+        : [],
+      terminais: state.terminais.map((t, idx) => ({
+        id_terminal: t.id_terminal,
+        codigo_terminal: t.codigo_terminal,
+        apelido: t.apelido,
+        id_veiculo: t.id_veiculo,
+        nome_veiculo: t.nome_veiculo,
+        pareado: idx === 0 ? true : t.pareado,
+        online: idx === 0,
+        ultimo_contato_em: idx === 0 ? now : t.ultimo_contato_em,
+        versao_modelo_facial: idx === 0 ? "face-api-1.7.13/faceRecognitionNet" : t.versao_modelo_facial,
+        viagem_aberta_codigo: idx === 0 ? "11111111-1111-4111-8111-111111111101" : null,
+      })),
+    };
+  },
+
+  async listPendencias(filters: OnibusPendenciaListFilters = {}): Promise<OnibusPendenciaPage> {
+    await pause();
+    const state = readState();
+    const pass = state.pessoas.filter((p) => p.eh_passageiro);
+    const sample: OnibusPendenciaItem = {
+      id_tentativa: 501,
+      ocorrida_em: new Date(Date.now() - 10 * 60_000).toISOString(),
+      motivo: "NAO_RECONHECIDO",
+      situacao: "PENDENTE",
+      id_viagem: 101,
+      codigo_viagem: "11111111-1111-4111-8111-111111111101",
+      viagem_iniciada_em: new Date(Date.now() - 18 * 60_000).toISOString(),
+      viagem_encerrada_em: null,
+      id_veiculo: state.veiculos[0]?.id_veiculo ?? 1,
+      nome_veiculo: state.veiculos[0]?.nome ?? "Ônibus 01",
+      nome_rota: state.rotas[0]?.nome ?? "Centro → Empresa · 08:00",
+      sentido: "ENTRADA",
+      nome_motorista: state.pessoas[0]?.nome_completo ?? "Motorista",
+      terminal_apelido: state.terminais[0]?.apelido ?? "Terminal 01",
+      id_evidencia: 901,
+      evidencia_disponivel: true,
+      distancia_melhor: "0.5412",
+      distancia_segunda: "0.6820",
+      duracao_ms: 1420,
+      latitude: "-22.906847",
+      longitude: "-43.172896",
+      precisao_m: "14.0",
+      resolvida_em: null,
+      resolvida_por_nome: null,
+      motivo_descarte: null,
+      prazo_expira_em: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      fora_do_prazo_24h: false,
+      sugestoes: pass.slice(0, 2).map((p, idx) => ({
+        id_pessoa: p.id_pessoa,
+        nome_completo: p.nome_completo,
+        matricula: p.matricula,
+        setor_trabalho: p.setor_trabalho,
+        distancia: idx === 0 ? "0.5412" : null,
+        origem_sugestao: idx === 0 ? "CANDIDATO_1" : "ROTA_HABITUAL",
+        ja_embarcou_na_viagem: idx === 0,
+      })),
+    };
+    const items = !filters.situacao || filters.situacao === "TODAS" || filters.situacao === sample.situacao
+      ? [sample]
+      : [];
+    return { items, total: items.length, limit: filters.limit ?? 50, offset: filters.offset ?? 0 };
+  },
+
+  async resolvePendenciaRegistrar(
+    idTentativa: number,
+    payload: OnibusPendenciaRegistrarRequest,
+  ): Promise<OnibusRegistroManualResponse> {
+    await pause();
+    const state = readState();
+    const p = state.pessoas.find((item) => item.id_pessoa === payload.id_pessoa) ?? state.pessoas[0];
+    return {
+      codigo_embarque: uuid(),
+      codigo_viagem: "11111111-1111-4111-8111-111111111101",
+      id_pessoa: p?.id_pessoa ?? payload.id_pessoa,
+      nome_completo: p?.nome_completo ?? "Colaborador Demo",
+      matricula: p?.matricula ?? "COL-000",
+      origem: "MANUAL_SUPERVISAO",
+      motivo_manual: payload.motivo_manual,
+      embarque_em: nowIso(),
+      fechou_embarque_anterior: false,
+      id_tentativa_origem: idTentativa,
+    };
+  },
+
+  async discardPendencia(_idTentativa: number, _payload: OnibusPendenciaDescartarRequest): Promise<void> {
+    await pause();
+  },
+
+  async createManualBoarding(
+    codigoViagem: string,
+    payload: OnibusRegistroManualAvulsoRequest,
+  ): Promise<OnibusRegistroManualResponse> {
+    await pause();
+    const state = readState();
+    const p = state.pessoas.find((item) => item.id_pessoa === payload.id_pessoa) ?? state.pessoas[0];
+    return {
+      codigo_embarque: uuid(),
+      codigo_viagem: codigoViagem,
+      id_pessoa: p?.id_pessoa ?? payload.id_pessoa,
+      nome_completo: p?.nome_completo ?? "Colaborador Demo",
+      matricula: p?.matricula ?? "COL-000",
+      origem: "MANUAL_SUPERVISAO",
+      motivo_manual: payload.motivo_manual,
+      embarque_em: payload.embarque_em,
+      fechou_embarque_anterior: false,
+      id_tentativa_origem: null,
+    };
+  },
+
+  async getEvidenciaBlob(idEvidencia: number): Promise<Blob> {
+    await pause();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240"><rect width="320" height="240" fill="#1b2c47"/><circle cx="160" cy="95" r="42" fill="#4f6b8f"/><rect x="92" y="148" width="136" height="62" rx="31" fill="#4f6b8f"/><text x="160" y="228" text-anchor="middle" fill="#cbd7e6" font-family="sans-serif" font-size="12">Evidência demo #${idEvidencia}</text></svg>`;
+    return new Blob([svg], { type: "image/svg+xml" });
+  },
+
+  async listViagens(filters: OnibusViagemListFilters = {}): Promise<OnibusViagemPage> {
+    await pause();
+    const state = readState();
+    const v = state.veiculos[0];
+    const r = state.rotas[0];
+    const m = state.pessoas[0];
+    const sample: OnibusViagemSummaryItem = {
+      id_viagem: 101,
+      codigo_viagem: "11111111-1111-4111-8111-111111111101",
+      id_veiculo: v?.id_veiculo ?? 1,
+      nome_veiculo: v?.nome ?? "Ônibus 01",
+      placa_veiculo: v?.placa ?? "RJV4E12",
+      id_rota: r?.id_rota ?? 1,
+      nome_rota: r?.nome ?? "Centro → Empresa · 08:00",
+      horario_previsto_rota: r?.horario_previsto ?? "08:00",
+      sentido: "ENTRADA",
+      distancia_km: r?.distancia_km ?? "18.5",
+      id_pessoa_motorista: m?.id_pessoa ?? 1,
+      nome_motorista: m?.nome_completo ?? "Motorista",
+      abertura_por: "FACIAL",
+      aberta_offline: false,
+      iniciada_em: new Date(Date.now() - 18 * 60_000).toISOString(),
+      encerrada_em: null,
+      encerrada_por: null,
+      encerramento_por: null,
+      motivo_encerramento: null,
+      fechada_automaticamente: false,
+      duracao_minutos: null,
+      total_embarques: 1,
+      embarques_faciais: 1,
+      embarques_manuais: 0,
+      a_bordo_count: 1,
+      pendentes_count: 1,
+    };
+    return { items: [sample], total: 1, limit: filters.limit ?? 50, offset: filters.offset ?? 0 };
+  },
+
+  async openTripGestao(payload: OnibusGestaoOpenTripRequest): Promise<OnibusViagemSummaryItem> {
+    await pause();
+    const state = readState();
+    const v = state.veiculos.find((item) => item.id_veiculo === payload.id_veiculo);
+    const r = state.rotas.find((item) => item.id_rota === payload.id_rota);
+    const m = state.pessoas.find((item) => item.id_pessoa === payload.id_pessoa_motorista);
+    return {
+      id_viagem: 102,
+      codigo_viagem: uuid(),
+      id_veiculo: payload.id_veiculo,
+      nome_veiculo: v?.nome ?? "Ônibus",
+      placa_veiculo: v?.placa ?? null,
+      id_rota: payload.id_rota,
+      nome_rota: r?.nome ?? null,
+      horario_previsto_rota: r?.horario_previsto ?? null,
+      sentido: payload.sentido,
+      distancia_km: r?.distancia_km ?? null,
+      id_pessoa_motorista: payload.id_pessoa_motorista,
+      nome_motorista: m?.nome_completo ?? "Motorista",
+      abertura_por: "GESTAO",
+      aberta_offline: false,
+      iniciada_em: nowIso(),
+      encerrada_em: null,
+      encerrada_por: null,
+      encerramento_por: null,
+      motivo_encerramento: null,
+      fechada_automaticamente: false,
+      duracao_minutos: null,
+      total_embarques: 0,
+      embarques_faciais: 0,
+      embarques_manuais: 0,
+      a_bordo_count: 0,
+      pendentes_count: 0,
+    };
+  },
+
+  async getViagemDetail(codigoViagem: string): Promise<OnibusViagemDetailResponse> {
+    await pause();
+    const page = await onibusDemoApi.listViagens();
+    const pend = await onibusDemoApi.listPendencias({ situacao: "TODAS" });
+    const state = readState();
+    const p = state.pessoas.find((item) => item.eh_passageiro) ?? state.pessoas[0];
+    return {
+      viagem: { ...page.items[0], codigo_viagem: codigoViagem },
+      inicio_lat: "-22.906847",
+      inicio_lng: "-43.172896",
+      inicio_precisao_m: "12.0",
+      fim_lat: null,
+      fim_lng: null,
+      encerrada_por_usuario_nome: null,
+      pode_registrar_manual: true,
+      prazo_manual_ate: null,
+      embarques: p
+        ? [
+            {
+              id_embarque: 1,
+              codigo_embarque: uuid(),
+              id_pessoa: p.id_pessoa,
+              nome_completo: p.nome_completo,
+              matricula: p.matricula,
+              setor_trabalho: p.setor_trabalho,
+              origem: "FACIAL",
+              embarque_em: new Date(Date.now() - 12 * 60_000).toISOString(),
+              saida_em: null,
+              modo_saida: null,
+              registrado_offline: false,
+              distancia_facial: "0.2810",
+              duracao_ms: 920,
+              id_evidencia: 901,
+              evidencia_disponivel: true,
+              usuario_registro_nome: "Terminal 01",
+              motivo_manual: null,
+              motivo_manual_texto: null,
+              latitude: "-22.906847",
+              longitude: "-43.172896",
+              precisao_m: "14.0",
+              sem_localizacao: false,
+            },
+          ]
+        : [],
+      tentativas: pend.items,
+      eventos: [
+        {
+          id_evento: 1,
+          entidade_tipo: "VIAGEM",
+          tipo_evento: "VIAGEM_ABERTA",
+          ator_nome: "Terminal · Celular Ônibus 01",
+          ocorrido_em: new Date(Date.now() - 18 * 60_000).toISOString(),
+          detalhes: { abertura_por: "FACIAL" },
+        },
+      ],
+    };
+  },
+
+  async closeTripGestao(
+    codigoViagem: string,
+    payload: OnibusGestaoCloseTripRequest,
+  ): Promise<OnibusViagemSummaryItem> {
+    await pause();
+    const page = await onibusDemoApi.listViagens();
+    return {
+      ...page.items[0],
+      codigo_viagem: codigoViagem,
+      encerrada_em: nowIso(),
+      encerrada_por: "GESTAO",
+      motivo_encerramento: payload.motivo,
+      duracao_minutos: 25,
+      a_bordo_count: 0,
+    };
+  },
+
+  async exportViagensCsv(_filters: OnibusViagemListFilters = {}): Promise<Blob> {
+    await pause();
+    return new Blob(["\ufeffcodigo_viagem;onibus;rota\r\ndemo;Onibus 01;Centro -> Empresa\r\n"], {
+      type: "text/csv;charset=utf-8",
+    });
+  },
+
+  async listPessoasUso(filters: OnibusPessoaUsoFilters = {}): Promise<OnibusPessoaUsoPage> {
+    await pause();
+    const state = readState();
+    const items = state.pessoas
+      .filter((p) => p.eh_passageiro)
+      .map((p, idx) => ({
+        id_pessoa: p.id_pessoa,
+        nome_completo: p.nome_completo,
+        matricula: p.matricula,
+        setor_trabalho: p.setor_trabalho,
+        biometria_situacao: p.biometria_situacao,
+        ativo: p.ativo,
+        total_embarques: 10 - idx * 3,
+        embarques_faciais: 9 - idx * 3,
+        embarques_manuais: 1,
+        ultima_viagem_em: nowIso(),
+      }));
+    return {
+      items,
+      total: items.length,
+      media_viagens_por_colaborador: items.length ? 8.5 : 0,
+      limit: filters.limit ?? 50,
+      offset: filters.offset ?? 0,
+    };
+  },
+
+  async exportPessoasUsoCsv(_filters: OnibusPessoaUsoFilters = {}): Promise<Blob> {
+    await pause();
+    return new Blob(["\ufeffmatricula;nome_completo;total_embarques\r\nCOL-101;Ana Paula;10\r\n"], {
+      type: "text/csv;charset=utf-8",
+    });
+  },
+
+  async listPessoaEmbarques(
+    idPessoa: number,
+    filters: { de?: string; ate?: string; limit?: number; offset?: number } = {},
+  ): Promise<OnibusPessoaEmbarquePage> {
+    await pause();
+    const state = readState();
+    const p = state.pessoas.find((item) => item.id_pessoa === idPessoa) ?? state.pessoas[0];
+    return {
+      id_pessoa: p?.id_pessoa ?? idPessoa,
+      nome_completo: p?.nome_completo ?? "Colaborador Demo",
+      matricula: p?.matricula ?? "COL-000",
+      setor_trabalho: p?.setor_trabalho ?? null,
+      biometria_situacao: p?.biometria_situacao ?? "PENDENTE",
+      items: [],
+      total: 0,
+      limit: filters.limit ?? 50,
+      offset: filters.offset ?? 0,
+    };
+  },
+
+  async getIndicadores(filters: OnibusIndicadoresFilters = {}): Promise<OnibusIndicadoresResponse> {
+    await pause();
+    const state = readState();
+    const passengers = state.pessoas.filter((p) => p.ativo && p.eh_passageiro);
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      periodo_de: filters.de ?? today,
+      periodo_ate: filters.ate ?? today,
+      cadastrados: {
+        total_ativos: passengers.length,
+        com_biometria: passengers.filter((p) => p.biometria_situacao === "CADASTRADA").length,
+        sem_biometria_pendente: passengers.filter((p) => p.biometria_situacao === "PENDENTE").length,
+        sem_biometria_recusada: passengers.filter((p) => p.biometria_situacao === "RECUSADA").length,
+        cobertura_percentual: passengers.length ? 50 : 0,
+        sem_biometria_lista: passengers
+          .filter((p) => p.biometria_situacao !== "CADASTRADA")
+          .map((p) => ({
+            id_pessoa: p.id_pessoa,
+            nome_completo: p.nome_completo,
+            matricula: p.matricula,
+            setor_trabalho: p.setor_trabalho,
+            biometria_situacao: p.biometria_situacao,
+            embarques_manuais_periodo: 1,
+          })),
+      },
+      viagens: {
+        total_feitas: 4,
+        encerradas_motorista: 3,
+        encerradas_gestao: 0,
+        fechadas_automaticamente: 1,
+        abertas_no_periodo: 1,
+      },
+      embarques: {
+        total: 24,
+        faciais: 22,
+        manuais: 2,
+        taxa_facial_percentual: 91.7,
+        ocupacao_media_por_viagem: 6.0,
+        colaboradores_distintos_periodo: passengers.length,
+        media_colaboradores_por_dia: passengers.length,
+        media_viagens_por_colaborador: 6.0,
+      },
+      km_total: "74.0",
+      por_dia: [
+        {
+          data: today,
+          viagens_feitas: 4,
+          fechadas_automaticamente: 1,
+          colaboradores_distintos: passengers.length,
+          embarques: 24,
+          embarques_faciais: 22,
+          embarques_manuais: 2,
+          km_total: "74.0",
+        },
+      ],
+      por_rota: state.rotas.slice(0, 2).map((r) => ({
+        id_rota: r.id_rota,
+        nome_rota: r.nome,
+        horario_previsto: r.horario_previsto,
+        sentido_padrao: r.sentido_padrao,
+        viagens_feitas: 2,
+        embarques: 12,
+        colaboradores_distintos: passengers.length,
+        ocupacao_media: 6.0,
+        km_total: "37.0",
+      })),
+      por_colaborador: (await onibusDemoApi.listPessoasUso()).items,
+      manuais_sem_biometria: [],
+    };
+  },
+
+  async exportIndicadoresCsv(_filters: OnibusIndicadoresFilters = {}): Promise<Blob> {
+    await pause();
+    return new Blob(["\ufeffsecao;chave;embarques\r\nRESUMO;demo;24\r\n"], {
+      type: "text/csv;charset=utf-8",
+    });
+  },
+
+  async listTentativas(filters: OnibusTentativaListFilters = {}): Promise<OnibusPendenciaPage> {
+    return onibusDemoApi.listPendencias({
+      situacao: filters.situacao ?? "TODAS",
+      limit: filters.limit,
+      offset: filters.offset,
+    });
+  },
+
+  async getMetricasReconhecimento(
+    filters: OnibusMetricasFilters = {},
+  ): Promise<OnibusMetricasReconhecimentoResponse> {
+    await pause();
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      periodo_de: filters.de ?? today,
+      periodo_ate: filters.ate ?? today,
+      resumo: {
+        total_embarques: 24,
+        embarques_faciais: 22,
+        embarques_manuais: 2,
+        taxa_reconhecimento_facial_pct: 91.7,
+        total_recusas: 3,
+        recusas_nao_reconhecido: 2,
+        recusas_ambiguo: 1,
+        recusas_leituras_divergentes: 0,
+        taxa_primeira_tentativa_pct: 88.0,
+        taxa_ate_terceira_tentativa_pct: 96.0,
+        tempo_medio_ms: 1120,
+        registros_offline: 1,
+        terminais_sem_contato: 0,
+      },
+      manuais_por_motivo: [{ motivo: "NAO_RECONHECIDO", quantidade: 2, percentual: 100 }],
+      recusas_por_motivo: [
+        { motivo: "NAO_RECONHECIDO", quantidade: 2, percentual: 66.7 },
+        { motivo: "AMBIGUO", quantidade: 1, percentual: 33.3 },
+      ],
+      por_dia: [
+        {
+          data: today,
+          embarques_faciais: 22,
+          embarques_manuais: 2,
+          recusas: 3,
+          ambiguos: 1,
+          tempo_medio_ms: 1120,
+          registros_offline: 1,
+        },
+      ],
+      por_veiculo: [
+        {
+          id_veiculo: 1,
+          nome_veiculo: "Ônibus 01 · Frota Vilarejo",
+          viagens: 4,
+          embarques_faciais: 22,
+          embarques_manuais: 2,
+          recusas: 3,
+          tempo_medio_ms: 1120,
+        },
+      ],
+      por_horario: [
+        {
+          horario_label: "08:00 · Centro → Empresa · 08:00",
+          viagens: 2,
+          embarques_faciais: 12,
+          embarques_manuais: 1,
+          tempo_medio_ms: 1080,
+          tempo_total_embarque_medio_seg: 95,
+        },
+      ],
+      falhas_repetidas: [],
     };
   },
 };

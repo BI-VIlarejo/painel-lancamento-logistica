@@ -21,6 +21,11 @@ const AuditPage = lazy(() => import("../features/audit/pages/AuditPage").then((m
 const FreightLaunchPage = lazy(() => import("../features/freights/pages/FreightLaunchPage").then((module) => ({ default: module.FreightLaunchPage })));
 const FreightHistoryPage = lazy(() => import("../features/freights/pages/FreightHistoryPage").then((module) => ({ default: module.FreightHistoryPage })));
 const AggregatePaymentsPage = lazy(() => import("../features/freights/pages/AggregatePaymentsPage").then((module) => ({ default: module.AggregatePaymentsPage })));
+const OnibusAgoraPage = lazy(() => import("../features/onibus/pages/OnibusAgoraPage").then((module) => ({ default: module.OnibusAgoraPage })));
+const OnibusPendenciasPage = lazy(() => import("../features/onibus/pages/OnibusPendenciasPage").then((module) => ({ default: module.OnibusPendenciasPage })));
+const OnibusViagensPage = lazy(() => import("../features/onibus/pages/OnibusViagensPage").then((module) => ({ default: module.OnibusViagensPage })));
+const OnibusIndicadoresPage = lazy(() => import("../features/onibus/pages/OnibusIndicadoresPage").then((module) => ({ default: module.OnibusIndicadoresPage })));
+const OnibusReconhecimentoPage = lazy(() => import("../features/onibus/pages/OnibusReconhecimentoPage").then((module) => ({ default: module.OnibusReconhecimentoPage })));
 const OnibusCadastrosPage = lazy(() => import("../features/onibus/pages/OnibusCadastrosPage").then((module) => ({ default: module.OnibusCadastrosPage })));
 const OnibusPessoasPage = lazy(() => import("../features/onibus/pages/OnibusPessoasPage").then((module) => ({ default: module.OnibusPessoasPage })));
 const OnibusTerminalPairPage = lazy(() => import("../features/onibus/pages/OnibusTerminalPairPage").then((module) => ({ default: module.OnibusTerminalPairPage })));
@@ -46,11 +51,14 @@ function PortalApp() {
   const canViewAggregatePayments = permissions.includes("AGREGADOS:VER");
   const canExportAggregatePayments = permissions.includes("AGREGADOS:EXPORTAR");
   const canViewBus = permissions.includes("ONIBUS:VER");
+  const canManualBus = permissions.includes("ONIBUS:REGISTRAR_MANUAL");
+  const canExportBus = permissions.includes("ONIBUS:EXPORTAR");
   const canAdminBus = permissions.includes("ONIBUS:ADMINISTRAR");
   const editMatch = path.match(/^\/entregas\/([0-9a-f-]{36})$/i);
   const freightEditMatch = path.match(/^\/fretes\/([0-9a-f-]{36})$/i);
-  const knownPath = ["/", "/login", "/entregas", "/historico", "/fretes", "/fretes/historico", "/fretes/pagamentos", "/rh/onibus/pessoas", "/rh/onibus/cadastros", "/feedback", "/painel", "/indicadores/pessoas", "/indicadores/transportes", "/cadastros", "/auditoria", "/trocar-senha", "/redefinir-senha"].includes(path) || Boolean(editMatch) || Boolean(freightEditMatch);
-  const defaultPath = canCreate ? "/entregas" : canView ? "/historico" : canCreateFreights ? "/fretes" : canViewFreights ? "/fretes/historico" : canViewAggregatePayments ? "/fretes/pagamentos" : canViewBus || canAdminBus ? "/rh/onibus/pessoas" : canAccessFeedback ? "/feedback" : canViewDashboard ? "/painel" : canManageAccess || canManageCatalogs ? "/cadastros" : canViewAudit ? "/auditoria" : "/entregas";
+  const busTripMatch = path.match(/^\/rh\/onibus\/viagens\/([0-9a-f-]{36})$/i);
+  const knownPath = ["/", "/login", "/entregas", "/historico", "/fretes", "/fretes/historico", "/fretes/pagamentos", "/rh/onibus", "/rh/onibus/pendencias", "/rh/onibus/viagens", "/rh/onibus/indicadores", "/rh/onibus/reconhecimento", "/rh/onibus/pessoas", "/rh/onibus/cadastros", "/feedback", "/painel", "/indicadores/pessoas", "/indicadores/transportes", "/cadastros", "/auditoria", "/trocar-senha", "/redefinir-senha"].includes(path) || Boolean(editMatch) || Boolean(freightEditMatch) || Boolean(busTripMatch);
+  const defaultPath = canCreate ? "/entregas" : canView ? "/historico" : canCreateFreights ? "/fretes" : canViewFreights ? "/fretes/historico" : canViewAggregatePayments ? "/fretes/pagamentos" : canViewBus ? "/rh/onibus" : canManualBus ? "/rh/onibus/pendencias" : canAdminBus ? "/rh/onibus/pessoas" : canAccessFeedback ? "/feedback" : canViewDashboard ? "/painel" : canManageAccess || canManageCatalogs ? "/cadastros" : canViewAudit ? "/auditoria" : "/entregas";
 
   useEffect(() => {
     if (isTerminalRoute) return;
@@ -98,7 +106,7 @@ function PortalApp() {
     </Suspense>;
   }
 
-  const currentPath = freightEditMatch ? "/fretes/historico" : ["/historico", "/fretes", "/fretes/historico", "/fretes/pagamentos", "/rh/onibus/pessoas", "/rh/onibus/cadastros", "/feedback", "/painel", "/indicadores/pessoas", "/indicadores/transportes", "/cadastros", "/auditoria", "/trocar-senha"].includes(path) ? path : "/entregas";
+  const currentPath = freightEditMatch ? "/fretes/historico" : busTripMatch ? "/rh/onibus/viagens" : ["/historico", "/fretes", "/fretes/historico", "/fretes/pagamentos", "/rh/onibus", "/rh/onibus/pendencias", "/rh/onibus/viagens", "/rh/onibus/indicadores", "/rh/onibus/reconhecimento", "/rh/onibus/pessoas", "/rh/onibus/cadastros", "/feedback", "/painel", "/indicadores/pessoas", "/indicadores/transportes", "/cadastros", "/auditoria", "/trocar-senha"].includes(path) ? path : "/entregas";
   return (
     <AppShell
       user={user}
@@ -127,6 +135,16 @@ function PortalApp() {
           ? <FreightHistoryPage onNavigate={navigate} canCreate={canCreateFreights} canViewPayments={canViewAggregatePayments} />
           : path === "/fretes/pagamentos" && canViewAggregatePayments
           ? <AggregatePaymentsPage canExport={canExportAggregatePayments} canEditFreights={canCreateFreights && canViewFreights} onNavigate={navigate} />
+          : path === "/rh/onibus" && canViewBus
+          ? <OnibusAgoraPage canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate} />
+          : path === "/rh/onibus/pendencias" && canManualBus
+          ? <OnibusPendenciasPage onNavigate={navigate} />
+          : (path === "/rh/onibus/viagens" || Boolean(busTripMatch)) && canViewBus
+          ? <OnibusViagensPage codigoViagem={busTripMatch?.[1]} canAdmin={canAdminBus} canManual={canManualBus} canExport={canExportBus} onNavigate={navigate} />
+          : path === "/rh/onibus/indicadores" && canViewBus
+          ? <OnibusIndicadoresPage canExport={canExportBus} onNavigate={navigate} />
+          : path === "/rh/onibus/reconhecimento" && canViewBus
+          ? <OnibusReconhecimentoPage onNavigate={navigate} />
           : path === "/rh/onibus/cadastros" && canAdminBus
           ? <OnibusCadastrosPage onNavigate={navigate} />
           : path === "/rh/onibus/pessoas" && (canViewBus || canAdminBus)
@@ -165,6 +183,16 @@ function PortalApp() {
                 {canViewAggregatePayments && currentPath !== "/fretes/pagamentos" && (
                   <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/fretes/pagamentos")}>
                     Pagamentos de transporte
+                  </button>
+                )}
+                {canViewBus && currentPath !== "/rh/onibus" && (
+                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus")}>
+                    Controle do ônibus (Agora)
+                  </button>
+                )}
+                {canManualBus && currentPath !== "/rh/onibus/pendencias" && (
+                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus/pendencias")}>
+                    Pendências de reconhecimento
                   </button>
                 )}
                 {(canViewBus || canAdminBus) && currentPath !== "/rh/onibus/pessoas" && (

@@ -1,0 +1,901 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import styles from "./OnibusPages.module.css";
+import commonStyles from "../../../shared/styles/common.module.css";
+import { cx } from "../../../shared/styles/classNames";
+import { messageFromApiError } from "../../../shared/api/apiError";
+import { LoadingState } from "../../../shared/components/LoadingState";
+import {
+  downloadBlob,
+  formatApiDateTime,
+  formatApiTime,
+  formatIsoDateBr,
+  formatKm,
+  formatModoSaida,
+  formatMotivoManual,
+  formatOrigemEmbarque,
+  monthStartIsoBr,
+  onibusApi,
+  shiftIsoDate,
+  todayIsoBr,
+} from "../api";
+import { EvidenciaModal, type EvidenciaPreviewTarget } from "../components/EvidenciaViewer";
+import type {
+  OnibusIndicadoresResponse,
+  OnibusPessoa,
+  OnibusPessoaEmbarquePage,
+  OnibusPessoaUsoSort,
+  OnibusRota,
+  OnibusSentido,
+} from "../types";
+
+type Props = {
+  canExport: boolean;
+  onNavigate: (path: string) => void;
+};
+
+export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
+  const today = todayIsoBr();
+  const [de, setDe] = useState(() => shiftIsoDate(today, -29));
+  const [ate, setAte] = useState(today);
+  const [idRota, setIdRota] = useState("");
+  const [sentido, setSentido] = useState("");
+  const [idPessoa, setIdPessoa] = useState("");
+
+  const [rotas, setRotas] = useState<OnibusRota[]>([]);
+  const [passageiros, setPassageiros] = useState<OnibusPessoa[]>([]);
+
+  const [data, setData] = useState<OnibusIndicadoresResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [exportingKind, setExportingKind] = useState<"indicadores" | "uso" | null>(null);
+
+  // Filtro/ordenação local da tabela "Viagens por colaborador"
+  const [colabSearch, setColabSearch] = useState("");
+  const [colabSort, setColabSort] = useState<OnibusPessoaUsoSort>("viagens_desc");
+
+  // Modal de histórico individual do colaborador
+  const [historyTargetId, setHistoryTargetId] = useState<number | null>(null);
+  const [historyData, setHistoryData] = useState<OnibusPessoaEmbarquePage | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
+
+  useEffect(() => {
+    void Promise.all([
+      onibusApi.listRotas(),
+      onibusApi.listPessoas({ papel: "PASSAGEIRO", limit: 100 }),
+    ])
+      .then(([routeList, peoplePage]) => {
+        setRotas(routeList);
+        setPassageiros(peoplePage.items);
+      })
+      .catch(() => {
+        // Filtros auxiliares opcionais.
+      });
+  }, []);
+
+  const loadIndicadores = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await onibusApi.getIndicadores({
+        de: de || undefined,
+        ate: ate || undefined,
+        id_rota: idRota ? Number(idRota) : undefined,
+        sentido: (sentido || undefined) as OnibusSentido | undefined,
+        id_pessoa: idPessoa ? Number(idPessoa) : undefined,
+      });
+      setData(res);
+    } catch (err: unknown) {
+      setError(messageFromApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [de, ate, idRota, sentido, idPessoa]);
+
+  useEffect(() => {
+    void loadIndicadores();
+  }, [loadIndicadores]);
+
+  useEffect(() => {
+    if (historyTargetId === null) {
+      setHistoryData(null);
+      setHistoryError("");
+      setHistoryLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError("");
+    void onibusApi
+      .listPessoaEmbarques(historyTargetId, {
+        de: de || undefined,
+        ate: ate || undefined,
+        limit: 100,
+        offset: 0,
+      })
+      .then((page) => {
+        if (!cancelled) setHistoryData(page);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setHistoryError(messageFromApiError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [historyTargetId, de, ate]);
+
+  const applyRange = (nextDe: string, nextAte: string) => {
+    setDe(nextDe);
+    setAte(nextAte);
+  };
+
+  const handleExportIndicadores = async () => {
+    setExportingKind("indicadores");
+    setError("");
+    try {
+      const blob = await onibusApi.exportIndicadoresCsv({
+        de: de || undefined,
+        ate: ate || undefined,
+        id_rota: idRota ? Number(idRota) : undefined,
+        sentido: (sentido || undefined) as OnibusSentido | undefined,
+        id_pessoa: idPessoa ? Number(idPessoa) : undefined,
+      });
+      downloadBlob(blob, `onibus-indicadores-${de}-a-${ate}.csv`);
+      setNotice("CSV de indicadores exportado com sucesso (ação registrada na auditoria).");
+    } catch (err: unknown) {
+      setError(messageFromApiError(err));
+    } finally {
+      setExportingKind(null);
+    }
+  };
+
+  const handleExportUso = async () => {
+    setExportingKind("uso");
+    setError("");
+    try {
+      const blob = await onibusApi.exportPessoasUsoCsv({
+        de: de || undefined,
+        ate: ate || undefined,
+        id_rota: idRota ? Number(idRota) : undefined,
+        sentido: (sentido || undefined) as OnibusSentido | undefined,
+        busca: colabSearch.trim() || undefined,
+      });
+      downloadBlob(blob, `onibus-uso-por-colaborador-${de}-a-${ate}.csv`);
+      setNotice("CSV de uso por colaborador exportado com sucesso (ação registrada na auditoria).");
+    } catch (err: unknown) {
+      setError(messageFromApiError(err));
+    } finally {
+      setExportingKind(null);
+    }
+  };
+
+  const maxDayPeople = useMemo(
+    () => Math.max(1, ...(data?.por_dia.map((d) => d.colaboradores_distintos) ?? [1])),
+    [data],
+  );
+  const maxRouteKm = useMemo(
+    () => Math.max(1, ...(data?.por_rota.map((r) => Number(r.km_total) || 0) ?? [1])),
+    [data],
+  );
+
+  const visibleColaboradores = useMemo(() => {
+    const base = data?.por_colaborador ?? [];
+    const term = colabSearch.trim().toLowerCase();
+    const filtered = term
+      ? base.filter(
+          (c) =>
+            c.nome_completo.toLowerCase().includes(term)
+            || c.matricula.toLowerCase().includes(term)
+            || (c.setor_trabalho ?? "").toLowerCase().includes(term),
+        )
+      : base;
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (colabSort === "viagens_asc") {
+        return a.total_embarques - b.total_embarques || a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
+      }
+      if (colabSort === "nome_asc") {
+        return a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
+      }
+      if (colabSort === "ultima_desc") {
+        return (b.ultima_viagem_em ?? "").localeCompare(a.ultima_viagem_em ?? "");
+      }
+      return b.total_embarques - a.total_embarques || a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
+    });
+    return sorted;
+  }, [data, colabSearch, colabSort]);
+
+  return (
+    <div className={cx(styles, commonStyles, "onibus-page")}>
+      <div className={cx(styles, commonStyles, "page-header")}>
+        <div>
+          <h1 className={cx(styles, commonStyles, "page-title")}>Indicadores do Controle do Ônibus</h1>
+          <p className={cx(styles, commonStyles, "page-subtitle")}>
+            Acompanhamento de cobertura biométrica, viagens realizadas, uso por colaborador e KM total das rotas.
+          </p>
+        </div>
+        <div className={cx(styles, commonStyles, "header-actions")}>
+          {canExport && (
+            <>
+              <button
+                className={cx(styles, commonStyles, "button button-secondary")}
+                type="button"
+                disabled={exportingKind !== null}
+                onClick={() => void handleExportUso()}
+              >
+                {exportingKind === "uso" ? "Exportando..." : "CSV por colaborador"}
+              </button>
+              <button
+                className={cx(styles, commonStyles, "button button-primary")}
+                type="button"
+                disabled={exportingKind !== null}
+                onClick={() => void handleExportIndicadores()}
+              >
+                {exportingKind === "indicadores" ? "Exportando..." : "Exportar indicadores (CSV)"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <div className={cx(styles, commonStyles, "alert alert-success")} role="status">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className={cx(styles, commonStyles, "alert alert-error")} role="alert">
+          {error}
+        </div>
+      )}
+
+      <section className={cx(styles, commonStyles, "panel")}>
+        <div className={cx(styles, commonStyles, "filter-bar")}>
+          <div className={cx(styles, commonStyles, "quick-range-row")}>
+            <button className={cx(styles, commonStyles, "preset-chip")} type="button" onClick={() => applyRange(today, today)}>
+              Hoje
+            </button>
+            <button
+              className={cx(styles, commonStyles, "preset-chip")}
+              type="button"
+              onClick={() => {
+                const yesterday = shiftIsoDate(today, -1);
+                applyRange(yesterday, yesterday);
+              }}
+            >
+              Ontem
+            </button>
+            <button
+              className={cx(styles, commonStyles, "preset-chip")}
+              type="button"
+              onClick={() => applyRange(shiftIsoDate(today, -6), today)}
+            >
+              7 dias
+            </button>
+            <button
+              className={cx(styles, commonStyles, "preset-chip")}
+              type="button"
+              onClick={() => applyRange(shiftIsoDate(today, -29), today)}
+            >
+              30 dias
+            </button>
+            <button
+              className={cx(styles, commonStyles, "preset-chip")}
+              type="button"
+              onClick={() => applyRange(monthStartIsoBr(today), today)}
+            >
+              Este mês
+            </button>
+          </div>
+          {data && (
+            <span className={cx(styles, commonStyles, "subtext")}>
+              Período: {formatIsoDateBr(data.periodo_de)} a {formatIsoDateBr(data.periodo_ate)}
+            </span>
+          )}
+        </div>
+
+        <div className={cx(styles, commonStyles, "filter-bar")}>
+          <div className={cx(styles, commonStyles, "filter-group")}>
+            <label className={cx(styles, commonStyles, "date-field")}>
+              <span>De</span>
+              <input type="date" value={de} onChange={(e) => setDe(e.target.value)} />
+            </label>
+            <label className={cx(styles, commonStyles, "date-field")}>
+              <span>Até</span>
+              <input type="date" value={ate} onChange={(e) => setAte(e.target.value)} />
+            </label>
+            <label className={cx(styles, commonStyles, "select-field")}>
+              <span>Rota / Horário</span>
+              <select value={idRota} onChange={(e) => setIdRota(e.target.value)}>
+                <option value="">Todas</option>
+                {rotas.map((r) => (
+                  <option key={r.id_rota} value={r.id_rota}>
+                    {r.horario_previsto ? `${r.horario_previsto} · ` : ""}
+                    {r.nome}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={cx(styles, commonStyles, "select-field")}>
+              <span>Sentido</span>
+              <select value={sentido} onChange={(e) => setSentido(e.target.value)}>
+                <option value="">Todos</option>
+                <option value="ENTRADA">Entrada</option>
+                <option value="SAIDA">Saída</option>
+              </select>
+            </label>
+            <label className={cx(styles, commonStyles, "select-field")}>
+              <span>Colaborador</span>
+              <select value={idPessoa} onChange={(e) => setIdPessoa(e.target.value)}>
+                <option value="">Todos</option>
+                {passageiros.map((p) => (
+                  <option key={p.id_pessoa} value={p.id_pessoa}>
+                    {p.nome_completo} ({p.matricula})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {loading && !data ? (
+        <LoadingState label="Calculando indicadores do Controle do Ônibus..." />
+      ) : data ? (
+        <>
+          <section className={cx(styles, commonStyles, "summary-strip")} aria-label="Indicadores principais">
+            <div className={cx(styles, commonStyles, "summary-cell")}>
+              <span className={cx(styles, commonStyles, "summary-label")}>Colaboradores cadastrados</span>
+              <strong className={cx(styles, commonStyles, "summary-value")}>
+                {data.cadastrados.total_ativos}
+              </strong>
+              <span className={cx(styles, commonStyles, "summary-hint")}>
+                {data.cadastrados.com_biometria} com biometria ({data.cadastrados.cobertura_percentual}%) ·{" "}
+                {data.cadastrados.sem_biometria_pendente + data.cadastrados.sem_biometria_recusada} sem
+              </span>
+            </div>
+            <div className={cx(styles, commonStyles, "summary-cell")}>
+              <span className={cx(styles, commonStyles, "summary-label")}>Viagens feitas</span>
+              <strong className={cx(styles, commonStyles, "summary-value")}>
+                {data.viagens.total_feitas}
+              </strong>
+              <span className={cx(styles, commonStyles, "summary-hint")}>
+                {data.viagens.encerradas_motorista} motorista · {data.viagens.encerradas_gestao} gestão ·{" "}
+                {data.viagens.fechadas_automaticamente} auto
+              </span>
+            </div>
+            <div className={cx(styles, commonStyles, "summary-cell")}>
+              <span className={cx(styles, commonStyles, "summary-label")}>Colaboradores / dia</span>
+              <strong className={cx(styles, commonStyles, "summary-value")}>
+                {data.embarques.media_colaboradores_por_dia.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}
+              </strong>
+              <span className={cx(styles, commonStyles, "summary-hint")}>
+                {data.embarques.colaboradores_distintos_periodo} distintos · média{" "}
+                {data.embarques.media_viagens_por_colaborador.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}{" "}
+                viagens/pessoa
+              </span>
+            </div>
+            <div className={cx(styles, commonStyles, "summary-cell")}>
+              <span className={cx(styles, commonStyles, "summary-label")}>KM total das rotas</span>
+              <strong className={cx(styles, commonStyles, "summary-value")}>{formatKm(data.km_total)}</strong>
+              <span className={cx(styles, commonStyles, "summary-hint")}>
+                {data.embarques.total} embarques ({data.embarques.taxa_facial_percentual}% facial) · ocup. média{" "}
+                {data.embarques.ocupacao_media_por_viagem.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}
+              </span>
+            </div>
+          </section>
+
+          {/* Cobertura biométrica + Lista de quem ainda está sem biometria */}
+          <div className={cx(styles, commonStyles, "analytics-two-col")}>
+            <section className={cx(styles, commonStyles, "panel")}>
+              <div className={cx(styles, commonStyles, "panel-toolbar")}>
+                <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+                  <h2>Cobertura biométrica ({data.cadastrados.cobertura_percentual}%)</h2>
+                  <p>Passageiros ativos com rosto cadastrado vs. pendentes e recusas LGPD.</p>
+                </div>
+                <button
+                  className={cx(styles, commonStyles, "table-action")}
+                  type="button"
+                  onClick={() => onNavigate("/rh/onibus/pessoas")}
+                >
+                  Gerenciar biometria →
+                </button>
+              </div>
+              <div className={cx(styles, commonStyles, "coverage-header")}>
+                <div className={cx(styles, commonStyles, "bar-track")}>
+                  <div
+                    className={cx(styles, commonStyles, "bar-fill bar-fill-green")}
+                    style={{ width: `${Math.min(100, Math.max(0, data.cadastrados.cobertura_percentual))}%` }}
+                  />
+                </div>
+                <div className={cx(styles, commonStyles, "coverage-stats")}>
+                  <span><strong>{data.cadastrados.com_biometria}</strong> com biometria</span>
+                  <span><strong>{data.cadastrados.sem_biometria_pendente}</strong> pendentes</span>
+                  <span><strong>{data.cadastrados.sem_biometria_recusada}</strong> recusas LGPD</span>
+                </div>
+              </div>
+              {data.cadastrados.sem_biometria_lista.length === 0 ? (
+                <div className={cx(styles, commonStyles, "empty-state")}>
+                  <h3>100% dos passageiros ativos com biometria cadastrada</h3>
+                  <p>Nenhum colaborador ativo pendente de cadastro facial.</p>
+                </div>
+              ) : (
+                <div className={cx(styles, commonStyles, "table-wrap")} style={{ maxHeight: 280, overflow: "auto" }}>
+                  <table className={cx(styles, commonStyles, "data-table")}>
+                    <thead>
+                      <tr>
+                        <th>Colaborador sem biometria</th>
+                        <th>Situação</th>
+                        <th style={{ textAlign: "right" }}>Manuais no período</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.cadastrados.sem_biometria_lista.map((p) => (
+                        <tr key={p.id_pessoa}>
+                          <td>
+                            <strong>{p.nome_completo}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              <span className={cx(styles, commonStyles, "mono")}>{p.matricula}</span>
+                              {p.setor_trabalho ? ` · ${p.setor_trabalho}` : ""}
+                            </span>
+                          </td>
+                          <td>
+                            <span
+                              className={cx(
+                                styles,
+                                commonStyles,
+                                `tag ${p.biometria_situacao === "RECUSADA" ? "tag-inactive" : "tag-warning"}`,
+                              )}
+                            >
+                              {p.biometria_situacao}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <strong>{p.embarques_manuais_periodo}</strong>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Registrados manualmente sem biometria no período (Seção 12.3) */}
+            <section className={cx(styles, commonStyles, "panel")}>
+              <div className={cx(styles, commonStyles, "panel-toolbar")}>
+                <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+                  <h2>Manuais sem biometria ({data.manuais_sem_biometria.length})</h2>
+                  <p>Colaboradores que precisaram de registro manual no período e ainda estão sem cadastro facial.</p>
+                </div>
+              </div>
+              {data.manuais_sem_biometria.length === 0 ? (
+                <div className={cx(styles, commonStyles, "empty-state")}>
+                  <h3>Nenhum embarque manual de pessoa sem biometria</h3>
+                  <p>Nenhuma pessoa sem biometria foi lançada manualmente no período selecionado.</p>
+                </div>
+              ) : (
+                <div className={cx(styles, commonStyles, "table-wrap")} style={{ maxHeight: 335, overflow: "auto" }}>
+                  <table className={cx(styles, commonStyles, "data-table")}>
+                    <thead>
+                      <tr>
+                        <th>Colaborador</th>
+                        <th>Biometria</th>
+                        <th style={{ textAlign: "right" }}>Embarques manuais</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.manuais_sem_biometria.map((p) => (
+                        <tr key={p.id_pessoa}>
+                          <td>
+                            <strong>{p.nome_completo}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              <span className={cx(styles, commonStyles, "mono")}>{p.matricula}</span>
+                              {p.setor_trabalho ? ` · ${p.setor_trabalho}` : ""}
+                            </span>
+                          </td>
+                          <td>
+                            <span
+                              className={cx(
+                                styles,
+                                commonStyles,
+                                `tag ${p.biometria_situacao === "RECUSADA" ? "tag-inactive" : "tag-warning"}`,
+                              )}
+                            >
+                              {p.biometria_situacao}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <strong>{p.embarques_manuais_periodo}</strong>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Por dia */}
+          <section className={cx(styles, commonStyles, "panel")}>
+            <div className={cx(styles, commonStyles, "panel-toolbar")}>
+              <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+                <h2>Evolução por dia</h2>
+                <p>Viagens concluídas, colaboradores distintos no dia, embarques por origem e KM rodado.</p>
+              </div>
+            </div>
+            {data.por_dia.length === 0 ? (
+              <div className={cx(styles, commonStyles, "empty-state")}>
+                <h3>Sem movimentação no período selecionado</h3>
+                <p>Amplie o intervalo de datas ou limpe os filtros de rota/colaborador.</p>
+              </div>
+            ) : (
+              <div className={cx(styles, commonStyles, "table-wrap")}>
+                <table className={cx(styles, commonStyles, "data-table")}>
+                  <thead>
+                    <tr>
+                      <th>Data</th>
+                      <th>Viagens feitas</th>
+                      <th>Colaboradores distintos no dia</th>
+                      <th>Embarques (facial / manual)</th>
+                      <th style={{ textAlign: "right" }}>KM no dia</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.por_dia.map((row) => {
+                      const widthPct = Math.round((row.colaboradores_distintos / maxDayPeople) * 100);
+                      return (
+                        <tr key={row.data}>
+                          <td><strong>{formatIsoDateBr(row.data)}</strong></td>
+                          <td>
+                            <div className={cx(styles, commonStyles, "tag-row")}>
+                              <strong>{row.viagens_feitas}</strong>
+                              {row.fechadas_automaticamente > 0 && (
+                                <span className={cx(styles, commonStyles, "tag tag-warning")}>
+                                  {row.fechadas_automaticamente} auto
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <div className={cx(styles, commonStyles, "mini-bar-cell")}>
+                              <strong>{row.colaboradores_distintos}</strong>
+                              <div className={cx(styles, commonStyles, "bar-track")}>
+                                <div className={cx(styles, commonStyles, "bar-fill bar-fill-blue")} style={{ width: `${widthPct}%` }} />
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <strong>{row.embarques}</strong>{" "}
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {row.embarques_faciais} facial · {row.embarques_manuais} manual
+                            </span>
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <strong>{formatKm(row.km_total)}</strong>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Por rota / horário */}
+          <section className={cx(styles, commonStyles, "panel")}>
+            <div className={cx(styles, commonStyles, "panel-toolbar")}>
+              <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+                <h2>Desempenho por rota e horário</h2>
+                <p>Ocupação média por viagem, pessoas atendidas e KM total planejado por rota.</p>
+              </div>
+            </div>
+            {data.por_rota.length === 0 ? (
+              <div className={cx(styles, commonStyles, "empty-state")}>
+                <h3>Nenhuma viagem registrada por rota neste período</h3>
+              </div>
+            ) : (
+              <div className={cx(styles, commonStyles, "table-wrap")}>
+                <table className={cx(styles, commonStyles, "data-table")}>
+                  <thead>
+                    <tr>
+                      <th>Rota / Horário</th>
+                      <th>Viagens</th>
+                      <th>Embarques</th>
+                      <th>Distintos</th>
+                      <th>Ocupação média</th>
+                      <th>KM total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.por_rota.map((row) => {
+                      const kmPct = Math.round(((Number(row.km_total) || 0) / maxRouteKm) * 100);
+                      return (
+                        <tr key={`${row.id_rota ?? "sem-rota"}-${row.nome_rota}`}>
+                          <td>
+                            <strong>{row.nome_rota}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {row.horario_previsto ? `Horário ${row.horario_previsto}` : "Sem horário"}
+                              {row.sentido_padrao ? ` · ${row.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
+                            </span>
+                          </td>
+                          <td><strong>{row.viagens_feitas}</strong></td>
+                          <td>{row.embarques}</td>
+                          <td>{row.colaboradores_distintos}</td>
+                          <td>
+                            <strong>{row.ocupacao_media.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}</strong>{" "}
+                            <span className={cx(styles, commonStyles, "subtext")}>pessoas/viagem</span>
+                          </td>
+                          <td>
+                            <div className={cx(styles, commonStyles, "mini-bar-cell")}>
+                              <strong>{formatKm(row.km_total)}</strong>
+                              <div className={cx(styles, commonStyles, "bar-track")}>
+                                <div className={cx(styles, commonStyles, "bar-fill")} style={{ width: `${kmPct}%` }} />
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Viagens por colaborador */}
+          <section className={cx(styles, commonStyles, "panel")}>
+            <div className={cx(styles, commonStyles, "panel-toolbar")}>
+              <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
+                <h2>Viagens por colaborador ({visibleColaboradores.length})</h2>
+                <p>
+                  Média no período:{" "}
+                  <strong>
+                    {data.embarques.media_viagens_por_colaborador.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}
+                  </strong>{" "}
+                  viagem(ns) por colaborador. Clique em "Ver histórico" para consultar os embarques individuais.
+                </p>
+              </div>
+            </div>
+            <div className={cx(styles, commonStyles, "filter-bar")}>
+              <div className={cx(styles, commonStyles, "filter-group")}>
+                <div className={cx(styles, commonStyles, "search-box")}>
+                  <input
+                    type="search"
+                    placeholder="Filtrar por nome, matrícula ou setor..."
+                    value={colabSearch}
+                    onChange={(e) => setColabSearch(e.target.value)}
+                  />
+                </div>
+                <label className={cx(styles, commonStyles, "select-field")}>
+                  <span>Ordenar por</span>
+                  <select
+                    value={colabSort}
+                    onChange={(e) => setColabSort(e.target.value as OnibusPessoaUsoSort)}
+                  >
+                    <option value="viagens_desc">Mais viagens</option>
+                    <option value="viagens_asc">Menos viagens</option>
+                    <option value="nome_asc">Nome (A–Z)</option>
+                    <option value="ultima_desc">Última viagem mais recente</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {visibleColaboradores.length === 0 ? (
+              <div className={cx(styles, commonStyles, "empty-state")}>
+                <h3>Nenhum colaborador encontrado neste filtro</h3>
+              </div>
+            ) : (
+              <div className={cx(styles, commonStyles, "table-wrap")}>
+                <table className={cx(styles, commonStyles, "data-table")}>
+                  <thead>
+                    <tr>
+                      <th>Colaborador</th>
+                      <th>Setor</th>
+                      <th>Biometria</th>
+                      <th>Viagens</th>
+                      <th>Última viagem</th>
+                      <th style={{ textAlign: "right" }}>Histórico</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleColaboradores.map((c) => (
+                      <tr key={c.id_pessoa}>
+                        <td>
+                          <strong>{c.nome_completo}</strong>
+                          <span className={cx(styles, commonStyles, "subtext mono")}>{c.matricula}</span>
+                        </td>
+                        <td>{c.setor_trabalho ?? "—"}</td>
+                        <td>
+                          <span
+                            className={cx(
+                              styles,
+                              commonStyles,
+                              `tag ${c.biometria_situacao === "CADASTRADA" ? "tag-active" : c.biometria_situacao === "PENDENTE" ? "tag-warning" : "tag-inactive"}`,
+                            )}
+                          >
+                            {c.biometria_situacao}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{c.total_embarques}</strong>
+                          <span className={cx(styles, commonStyles, "subtext")}>
+                            {c.embarques_faciais} facial · {c.embarques_manuais} manual
+                          </span>
+                        </td>
+                        <td>{formatApiDateTime(c.ultima_viagem_em)}</td>
+                        <td style={{ textAlign: "right" }}>
+                          <button
+                            className={cx(styles, commonStyles, "table-action")}
+                            type="button"
+                            onClick={() => setHistoryTargetId(c.id_pessoa)}
+                          >
+                            Ver histórico →
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      ) : null}
+
+      {/* Modal Histórico Individual do Colaborador */}
+      {historyTargetId !== null && (
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="person-history-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setHistoryTargetId(null);
+          }}
+        >
+          <div className={cx(styles, commonStyles, "modal-card modal-card-wide")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>Histórico individual · {formatIsoDateBr(de)} a {formatIsoDateBr(ate)}</p>
+                <h2 id="person-history-title">
+                  {historyData
+                    ? `${historyData.nome_completo} (${historyData.matricula})`
+                    : "Histórico de embarques"}
+                </h2>
+                {historyData?.setor_trabalho && (
+                  <span className={cx(styles, commonStyles, "subtext")}>{historyData.setor_trabalho}</span>
+                )}
+              </div>
+              <button
+                className={cx(styles, commonStyles, "modal-close")}
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setHistoryTargetId(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className={cx(styles, commonStyles, "modal-body")}>
+              {historyLoading ? (
+                <LoadingState label="Carregando embarques do colaborador..." />
+              ) : historyError ? (
+                <div className={cx(styles, commonStyles, "alert alert-error")} role="alert">
+                  {historyError}
+                </div>
+              ) : !historyData || historyData.items.length === 0 ? (
+                <div className={cx(styles, commonStyles, "empty-state")}>
+                  <h3>Nenhum embarque no período</h3>
+                  <p>Este colaborador não registrou embarques entre {formatIsoDateBr(de)} e {formatIsoDateBr(ate)}.</p>
+                </div>
+              ) : (
+                <div className={cx(styles, commonStyles, "table-wrap")}>
+                  <table className={cx(styles, commonStyles, "data-table")}>
+                    <thead>
+                      <tr>
+                        <th>Embarque / Saída</th>
+                        <th>Ônibus e Rota</th>
+                        <th>Origem</th>
+                        <th style={{ textAlign: "right" }}>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {historyData.items.map((emb) => (
+                        <tr key={emb.codigo_embarque}>
+                          <td>
+                            <strong>{formatApiDateTime(emb.embarque_em)}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {emb.saida_em
+                                ? `Saída ${formatApiTime(emb.saida_em)} (${formatModoSaida(emb.modo_saida)})`
+                                : "A bordo"}
+                            </span>
+                          </td>
+                          <td>
+                            <strong>{emb.nome_veiculo}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {emb.nome_rota ?? "Sem rota"} · {emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                            </span>
+                          </td>
+                          <td>
+                            <div className={cx(styles, commonStyles, "tag-row")}>
+                              <span
+                                className={cx(
+                                  styles,
+                                  commonStyles,
+                                  `tag ${emb.origem === "FACIAL" ? "tag-active" : "tag-warning"}`,
+                                )}
+                              >
+                                {formatOrigemEmbarque(emb.origem)}
+                              </span>
+                              {emb.motivo_manual && (
+                                <span className={cx(styles, commonStyles, "tag tag-inactive")}>
+                                  {formatMotivoManual(emb.motivo_manual)}
+                                </span>
+                              )}
+                              {emb.registrado_offline && (
+                                <span className={cx(styles, commonStyles, "tag tag-blue")}>Offline</span>
+                              )}
+                            </div>
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <div className={cx(styles, commonStyles, "row-actions")}>
+                              {emb.id_evidencia && emb.evidencia_disponivel && (
+                                <button
+                                  className={cx(styles, commonStyles, "table-action")}
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoTarget({
+                                      idEvidencia: emb.id_evidencia!,
+                                      titulo: `${historyData.nome_completo} (${historyData.matricula})`,
+                                      subtitulo: `${formatApiDateTime(emb.embarque_em)} · ${emb.nome_veiculo}`,
+                                    })
+                                  }
+                                >
+                                  Ver foto
+                                </button>
+                              )}
+                              <button
+                                className={cx(styles, commonStyles, "table-action")}
+                                type="button"
+                                onClick={() => {
+                                  setHistoryTargetId(null);
+                                  onNavigate(`/rh/onibus/viagens/${emb.codigo_viagem}`);
+                                }}
+                              >
+                                Viagem →
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  type="button"
+                  onClick={() => setHistoryTargetId(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <EvidenciaModal target={photoTarget} onClose={() => setPhotoTarget(null)} />
+    </div>
+  );
+}
