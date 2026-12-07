@@ -566,3 +566,124 @@ class OnibusTerminalFlowTests(TestCase):
             select(OnibusEvento).where(OnibusEvento.tipo_evento == "VIAGEM_ENCERRADA_SISTEMA")
         ).all()
         self.assertEqual(len(sys_events), 1)
+
+    def test_driver_register_passenger_with_biometry_and_duplicate_face_block(self):
+        term_headers = self._pair()
+
+        # Sem token válido de motorista -> 401
+        bad_token = self.client.post(
+            "/onibus/terminal/passageiros",
+            json={
+                "token_motorista": "token-invalido-1234567890",
+                "nome_completo": "Carla Nova",
+                "vetores": [_vec(9.10), _vec(9.11), _vec(9.12)],
+                "qualidade": ["0.91", "0.92", "0.93"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(bad_token.status_code, 401)
+
+        # Motorista se autentica por PIN
+        pin_resp = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"matricula": "MOT-01", "pin": "482910"},
+            headers=term_headers,
+        )
+        self.assertEqual(pin_resp.status_code, 200, pin_resp.text)
+        driver_token = pin_resp.json()["token_motorista"]
+
+        # Cadastro válido: somente nome + 3 amostras biométricas -> gera ONB-0001 e só papel passageiro
+        created = self.client.post(
+            "/onibus/terminal/passageiros",
+            json={
+                "token_motorista": driver_token,
+                "nome_completo": "Carla Nova",
+                "vetores": [_vec(9.10), _vec(9.11), _vec(9.12)],
+                "qualidade": ["0.91", "0.92", "0.93"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        data = created.json()
+        self.assertEqual(data["nome_completo"], "Carla Nova")
+        self.assertEqual(data["matricula"], "ONB-0001")
+        self.assertEqual(data["quantidade_templates"], 3)
+
+        # Confere no painel RH que foi criada estritamente como passageira (nunca motorista)
+        detail = self.client.get(f"/onibus/pessoas/{data['id_pessoa']}", headers=self.rh_headers)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        person = detail.json()
+        self.assertTrue(person["eh_passageiro"])
+        self.assertFalse(person["eh_motorista"])
+        self.assertEqual(person["biometria_situacao"], "CADASTRADA")
+
+        # Rosto duplicado (da recém-cadastrada Carla) é bloqueado com 409 biometria_duplicada
+        dup_passenger = self.client.post(
+            "/onibus/terminal/passageiros",
+            json={
+                "token_motorista": driver_token,
+                "nome_completo": "Outra Pessoa Mesmo Rosto",
+                "vetores": [_vec(9.105), _vec(9.112), _vec(9.118)],
+                "qualidade": ["0.90", "0.91", "0.92"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(dup_passenger.status_code, 409)
+        self.assertEqual(dup_passenger.json()["error"]["code"], "biometria_duplicada")
+
+        # Rosto do próprio motorista também é bloqueado como duplicado
+        dup_driver = self.client.post(
+            "/onibus/terminal/passageiros",
+            json={
+                "token_motorista": driver_token,
+                "nome_completo": "Motorista Duplicado",
+                "vetores": [_vec(5.00), _vec(5.01), _vec(5.02)],
+                "qualidade": ["0.90", "0.91", "0.92"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(dup_driver.status_code, 409)
+        self.assertEqual(dup_driver.json()["error"]["code"], "biometria_duplicada")
+
+        # Passageira recém-cadastrada já consegue embarcar imediatamente em uma viagem aberta
+        opened = self.client.post(
+            "/onibus/terminal/viagens",
+            json={
+                "token_motorista": driver_token,
+                "id_rota": self.rota["id_rota"],
+                "sentido": "ENTRADA",
+                "lat": "-22.371200",
+                "lng": "-41.785100",
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(opened.status_code, 201, opened.text)
+
+        board = self.client.post(
+            "/onibus/terminal/embarques",
+            json={
+                "leituras": [_vec(9.105), _vec(9.115)],
+                "versao_modelo": MODEL_VERSION,
+                "chave_idempotencia": str(uuid4()),
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(board.status_code, 201, board.text)
+        self.assertEqual(board.json()["nome_completo"], "Carla Nova")
+
+        # Auditoria gravou evento do terminal com origem TERMINAL_MOTORISTA
+        reg_events = self.db.scalars(
+            select(OnibusEvento).where(OnibusEvento.tipo_evento == "PESSOA_CADASTRADA_TERMINAL")
+        ).all()
+        self.assertEqual(len(reg_events), 1)
+        self.assertEqual(reg_events[0].id_terminal_ator, self.terminal["id_terminal"])
+        self.assertEqual(reg_events[0].detalhes["origem"], "TERMINAL_MOTORISTA")

@@ -65,6 +65,8 @@ from .schemas import (
     OnibusTerminalOpenTripRequest,
     OnibusTerminalPairRequest,
     OnibusTerminalPairResponse,
+    OnibusTerminalRegisterPassengerRequest,
+    OnibusTerminalRegisterPassengerResponse,
     OnibusTerminalResponse,
     OnibusTerminalSyncRequest,
     OnibusTerminalSyncResponse,
@@ -569,9 +571,25 @@ def identify_driver_pin(
     response: Response,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalDriverConfirmResponse:
-    """Autentica o motorista por matrícula + PIN (com rate limit) e emite token curto de 60 s."""
+    """Autentica o motorista por matrícula + PIN (com rate limit) e emite token temporário."""
     _no_store(response)
     return terminal_service.identify_driver_pin(db, terminal=terminal, payload=payload)
+
+
+@router.post(
+    "/terminal/passageiros",
+    response_model=OnibusTerminalRegisterPassengerResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_terminal_passenger(
+    payload: OnibusTerminalRegisterPassengerRequest,
+    db: DatabaseSession,
+    response: Response,
+    terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
+) -> OnibusTerminalRegisterPassengerResponse:
+    """Cadastra novo passageiro (nome + biometria) autorizado pelo motorista no terminal."""
+    _no_store(response)
+    return terminal_service.register_passenger(db, terminal=terminal, payload=payload)
 
 
 @router.post(

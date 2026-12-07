@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     onibus_margem_facial: float = Field(default=0.06, ge=0.01, le=0.30)
     onibus_fechamento_automatico_min: int = Field(default=90, ge=15, le=480)
     onibus_evidencia_retencao_dias: int = Field(default=15, ge=1, le=90)
-    onibus_driver_token_ttl_seconds: int = Field(default=60, ge=15, le=300)
+    onibus_driver_token_ttl_seconds: int = Field(default=300, ge=15, le=600)
     onibus_pairing_ttl_minutes: int = Field(default=15, ge=5, le=60)
 
     @model_validator(mode="after")

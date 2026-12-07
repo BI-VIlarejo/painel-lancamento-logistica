@@ -686,7 +686,7 @@ class OnibusTerminalDriverPinRequest(BaseModel):
 
 
 class OnibusTerminalDriverConfirmResponse(BaseModel):
-    """Resposta da identificação do motorista com token HMAC curto de 60 segundos."""
+    """Resposta da identificação do motorista com token HMAC temporário."""
 
     reconhecido: bool
     id_pessoa: int | None = None
@@ -695,6 +695,64 @@ class OnibusTerminalDriverConfirmResponse(BaseModel):
     token_motorista: str | None = None
     expira_em_segundos: int | None = None
     motivo: str | None = None
+
+
+class OnibusTerminalRegisterPassengerRequest(BaseModel):
+    """Cadastro rápido de passageiro (nome + biometria) feito pelo motorista no terminal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token_motorista: str = Field(min_length=10, max_length=400)
+    nome_completo: str = Field(min_length=2, max_length=160)
+    vetores: list[list[float]] = Field(min_length=3, max_length=5)
+    qualidade: list[Decimal] = Field(min_length=3, max_length=5)
+    versao_modelo: str = Field(min_length=3, max_length=60)
+    termo_lgpd_versao: str = Field(default="v1.0", min_length=2, max_length=20)
+
+    @field_validator("nome_completo")
+    @classmethod
+    def validate_nome(cls, value: str) -> str:
+        return _clean_required_text(value, "Nome completo", min_length=2)
+
+    @field_validator("vetores")
+    @classmethod
+    def validate_vetores(cls, value: list[list[float]]) -> list[list[float]]:
+        return _validate_vector_list(value, min_count=3, max_count=5)
+
+    @field_validator("versao_modelo")
+    @classmethod
+    def validate_versao_modelo(cls, value: str) -> str:
+        return _clean_required_text(value, "Versão do modelo facial", min_length=3)
+
+    @field_validator("termo_lgpd_versao")
+    @classmethod
+    def validate_termo(cls, value: str) -> str:
+        return _clean_required_text(value, "Versão do termo LGPD", min_length=2)
+
+    @field_validator("qualidade")
+    @classmethod
+    def validate_qualidades(cls, value: list[Decimal]) -> list[Decimal]:
+        for score in value:
+            if score < Decimal("0") or score > Decimal("1"):
+                raise ValueError("A qualidade de cada captura deve estar entre 0 e 1.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_matching_lengths(self) -> OnibusTerminalRegisterPassengerRequest:
+        if len(self.vetores) != len(self.qualidade):
+            raise ValueError("A lista de qualidade deve ter o mesmo tamanho da lista de vetores.")
+        return self
+
+
+class OnibusTerminalRegisterPassengerResponse(BaseModel):
+    """Confirmação do passageiro cadastrado pelo motorista no terminal."""
+
+    id_pessoa: int
+    codigo_pessoa: UUID
+    nome_completo: str
+    matricula: str
+    quantidade_templates: int
+    termo_lgpd_versao: str
 
 
 class OnibusTerminalOpenTripRequest(BaseModel):

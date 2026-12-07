@@ -305,7 +305,13 @@
 }
 
 .camera-oval-active {
-  border-color: #49b36b;
+  border-color: #4ade80;
+  box-shadow: 0 0 0 9999px rgba(13, 24, 41, 0.44), 0 0 0 5px rgba(74, 222, 128, 0.28);
+}
+
+.camera-oval-warn {
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 9999px rgba(13, 24, 41, 0.48), 0 0 0 5px rgba(251, 191, 36, 0.24);
 }
 
 .camera-hud-bottom {
@@ -327,6 +333,57 @@
   text-align: center;
   max-width: 92%;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.camera-instruction-ok {
+  background: rgba(22, 118, 59, 0.94);
+  border-color: rgba(134, 239, 172, 0.6);
+}
+
+.camera-instruction-warn {
+  background: rgba(180, 83, 9, 0.94);
+  border-color: rgba(253, 224, 71, 0.55);
+}
+
+.camera-instruction-error {
+  background: rgba(153, 27, 27, 0.96);
+  border-color: rgba(252, 165, 165, 0.6);
+}
+
+.camera-primary-btn {
+  min-height: 50px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--brand-navy);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.camera-primary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.camera-success-btn {
+  min-height: 50px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 10px;
+  background: #1f7a3e;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.camera-success-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .camera-cancel-row {
@@ -758,4 +815,63 @@
   color: var(--brand-navy);
   font-size: 22px;
   font-weight: 800;
+}
+
+.kiosk-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kiosk-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px;
+  border: 1.5px solid #dbe4ec;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: var(--brand-navy);
+  font-size: 13.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.kiosk-checkbox input {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex: 0 0 auto;
+  accent-color: var(--brand-navy);
+}
+
+.register-success-badge {
+  display: inline-grid;
+  width: 64px;
+  height: 64px;
+  place-items: center;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: #e6f6ec;
+  color: #166534;
+  font-size: 32px;
+  font-weight: 900;
+}
+
+.register-success-card {
+  text-align: center;
+}
+
+.register-success-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px auto 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #eef4fa;
+  color: var(--brand-navy);
+  font-size: 13px;
+  font-weight: 750;
 }

@@ -276,6 +276,24 @@ export type OnibusTerminalDriverConfirmResponse = {
   motivo: string | null;
 };
 
+export type OnibusTerminalRegisterPassengerRequest = {
+  token_motorista: string;
+  nome_completo: string;
+  vetores: number[][];
+  qualidade: number[];
+  versao_modelo: string;
+  termo_lgpd_versao?: string;
+};
+
+export type OnibusTerminalRegisterPassengerResponse = {
+  id_pessoa: number;
+  codigo_pessoa: string;
+  nome_completo: string;
+  matricula: string;
+  quantidade_templates: number;
+  termo_lgpd_versao: string;
+};
+
 export type OnibusTerminalOpenTripRequest = {
   token_motorista: string;
   id_rota: number;

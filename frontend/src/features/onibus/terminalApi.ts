@@ -14,6 +14,8 @@ import type {
   OnibusTerminalDriverConfirmResponse,
   OnibusTerminalOpenTripRequest,
   OnibusTerminalPairResponse,
+  OnibusTerminalRegisterPassengerRequest,
+  OnibusTerminalRegisterPassengerResponse,
   OnibusTerminalSyncItem,
   OnibusTerminalSyncResponse,
   OnibusTerminalViagemAberta,
@@ -82,8 +84,14 @@ async function terminalFetch<T>(
       payload = null;
     }
     if (response.status === 401 && requireAuth) {
-      clearTerminalToken();
-      throw new TerminalAuthRevokedError();
+      const errCode =
+        payload && typeof payload === "object" && "error" in payload
+          ? (payload as { error?: { code?: string } }).error?.code
+          : undefined;
+      if (errCode === "terminal_nao_autorizado") {
+        clearTerminalToken();
+        throw new TerminalAuthRevokedError();
+      }
     }
     throw errorFromResponse(response.status, payload);
   }
@@ -182,6 +190,25 @@ export const terminalApi = {
     return terminalFetch<OnibusTerminalDriverConfirmResponse>("/onibus/terminal/motorista-pin", {
       method: "POST",
       body: { matricula, pin },
+    });
+  },
+
+  async registerPassenger(
+    payload: OnibusTerminalRegisterPassengerRequest,
+  ): Promise<OnibusTerminalRegisterPassengerResponse> {
+    if (isDemoMode) {
+      return {
+        id_pessoa: Math.floor(200 + Math.random() * 800),
+        codigo_pessoa: crypto.randomUUID(),
+        nome_completo: payload.nome_completo.trim(),
+        matricula: "ONB-0099",
+        quantidade_templates: payload.vetores.length,
+        termo_lgpd_versao: payload.termo_lgpd_versao ?? "v1.0",
+      };
+    }
+    return terminalFetch<OnibusTerminalRegisterPassengerResponse>("/onibus/terminal/passageiros", {
+      method: "POST",
+      body: payload,
     });
   },
 

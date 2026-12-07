@@ -5,12 +5,14 @@ import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import {
+  analyzeVideoFrame,
   captureTwoConsecutiveReadings,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
   startFrontCamera,
   stopCameraStream,
 } from "../faceEngine";
+import type { FaceFrameAnalysis } from "../faceEngine";
 import {
   terminalApi,
   TerminalAuthRevokedError,
@@ -39,6 +41,7 @@ import type {
   OnibusTerminalABordoItem,
   OnibusTerminalCloseTripResponse,
   OnibusTerminalContext,
+  OnibusTerminalRegisterPassengerResponse,
   OnibusTerminalSyncItem,
 } from "../types";
 
@@ -57,9 +60,25 @@ type TerminalScreen =
   | "LENDO"
   | "RESULTADO"
   | "MENU_MOTORISTA"
-  | "RESUMO_ENCERRAMENTO";
+  | "RESUMO_ENCERRAMENTO"
+  | "CADASTRAR_PASSAGEIRO_FORM"
+  | "CADASTRAR_PASSAGEIRO_CAPTURA"
+  | "CADASTRAR_PASSAGEIRO_SUCESSO";
 
-type DriverPurpose = "OPEN" | "CLOSE";
+type DriverPurpose = "OPEN" | "CLOSE" | "REGISTER";
+
+type RegisterSample = {
+  descriptor: number[];
+  score: number;
+};
+
+const REGISTER_CAPTURE_PROMPTS = [
+  "Olhe de frente para a câmera",
+  "Vire levemente para a esquerda",
+  "Vire levemente para a direita",
+  "Erga levemente o queixo",
+  "Olhe de frente (expressão natural)",
+];
 
 type DriverAuthState =
   | { mode: "ONLINE"; token: string; nome: string; metodo: "FACIAL" | "PIN" }
@@ -121,6 +140,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [loadingABordo, setLoadingABordo] = useState(false);
   const [closeSummary, setCloseSummary] = useState<OnibusTerminalCloseTripResponse | null>(null);
   const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
+
+  const [registerReturnScreen, setRegisterReturnScreen] = useState<"SEM_VIAGEM" | "MENU_MOTORISTA">("SEM_VIAGEM");
+  const [registerName, setRegisterName] = useState("");
+  const [registerLgpdAccepted, setRegisterLgpdAccepted] = useState(false);
+  const [registerSamples, setRegisterSamples] = useState<RegisterSample[]>([]);
+  const [registerLiveQuality, setRegisterLiveQuality] = useState<FaceFrameAnalysis | null>(null);
+  const [registerCapturing, setRegisterCapturing] = useState(false);
+  const [registeredPassenger, setRegisteredPassenger] = useState<OnibusTerminalRegisterPassengerResponse | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -283,6 +310,34 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   }, [screen, ensureCameraWarm]);
 
+  // Loop leve de enquadramento durante cadastro de novo passageiro pelo motorista
+  useEffect(() => {
+    if (screen !== "CADASTRAR_PASSAGEIRO_CAPTURA" || registerCapturing || busy || modelsLoadingMsg) {
+      return;
+    }
+    let active = true;
+    let timerId: number | null = null;
+
+    const tick = async () => {
+      if (!active || !videoRef.current) return;
+      try {
+        const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: false });
+        if (active) setRegisterLiveQuality(analysis);
+      } catch {
+        // Ignora erro transitório de frame
+      }
+      if (active) {
+        timerId = window.setTimeout(() => void tick(), 220);
+      }
+    };
+    void tick();
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [screen, registerCapturing, busy, modelsLoadingMsg]);
+
   // Monitora os 75 min / fechamento automático (90 min)
   useEffect(() => {
     const trip = context?.viagem_aberta;
@@ -332,6 +387,22 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setSelectedRouteId(suggestedRoute?.id_rota ?? null);
       setSelectedSentido(suggestedRoute?.sentido_padrao ?? "ENTRADA");
       setScreen("ESCOLHER_ROTA");
+      return;
+    }
+
+    if (purpose === "REGISTER") {
+      if (auth.mode !== "ONLINE") {
+        setFlowError("Cadastro de passageiro exige conexão com a internet.");
+        setScreen(registerReturnScreen);
+        return;
+      }
+      setRegisterName("");
+      setRegisterLgpdAccepted(false);
+      setRegisterSamples([]);
+      setRegisterLiveQuality(null);
+      setRegisteredPassenger(null);
+      setFlowError("");
+      setScreen("CADASTRAR_PASSAGEIRO_FORM");
       return;
     }
 
@@ -404,7 +475,12 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   };
 
-  const startDriverFaceScan = async (purpose: DriverPurpose) => {
+  const startDriverFaceScan = async (
+    purpose: DriverPurpose,
+    fallbackReturn?: "SEM_VIAGEM" | "MENU_MOTORISTA",
+  ) => {
+    const returnOnAbort =
+      fallbackReturn ?? (purpose === "OPEN" ? "SEM_VIAGEM" : purpose === "CLOSE" ? "MENU_MOTORISTA" : registerReturnScreen);
     unlockTerminalAudio();
     setDriverPurpose(purpose);
     setFlowError("");
@@ -429,6 +505,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
       if (!navigator.onLine) {
         setIsOnline(false);
+        if (purpose === "REGISTER") {
+          setFlowError("Cadastro de passageiro exige conexão com a internet.");
+          setScreen(returnOnAbort);
+          return;
+        }
         await proceedAfterDriverAuth(
           { mode: "OFFLINE", nome: "Motorista (pendente de confirmação)", leituras: captured.leituras },
           purpose,
@@ -457,11 +538,16 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           setScreen("MOTORISTA_PIN");
         } else {
           setFlowError(`Motorista não reconhecido (tentativa ${nextFails}/3). Tente novamente ou use o PIN.`);
-          setScreen(purpose === "OPEN" ? "SEM_VIAGEM" : "MENU_MOTORISTA");
+          setScreen(returnOnAbort);
         }
       } catch (err: unknown) {
         if (err instanceof TerminalNetworkError) {
           setIsOnline(false);
+          if (purpose === "REGISTER") {
+            setFlowError("Cadastro de passageiro exige conexão com a internet.");
+            setScreen(returnOnAbort);
+            return;
+          }
           await proceedAfterDriverAuth(
             { mode: "OFFLINE", nome: "Motorista (pendente de confirmação)", leituras: captured.leituras },
             purpose,
@@ -484,10 +570,135 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setScreen("ERRO_CAMERA");
       } else {
         setFlowError(msg);
-        setScreen(purpose === "OPEN" ? "SEM_VIAGEM" : "MENU_MOTORISTA");
+        setScreen(returnOnAbort);
       }
     } finally {
       scanAbortRef.current = null;
+    }
+  };
+
+  const startDriverRegisterFlow = (fromScreen: "SEM_VIAGEM" | "MENU_MOTORISTA") => {
+    unlockTerminalAudio();
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setFlowError("Cadastro de passageiro exige conexão com a internet.");
+      return;
+    }
+    setRegisterReturnScreen(fromScreen);
+    setFlowError("");
+    void startDriverFaceScan("REGISTER", fromScreen);
+  };
+
+  const handleAdvanceRegisterToCapture = async (event: FormEvent) => {
+    event.preventDefault();
+    unlockTerminalAudio();
+    setFlowError("");
+    const cleanedName = registerName.trim();
+    if (cleanedName.length < 2) {
+      setFlowError("Informe o nome completo do passageiro.");
+      return;
+    }
+    if (!registerLgpdAccepted) {
+      setFlowError("Confirme a ciência do termo LGPD antes de capturar o rosto.");
+      return;
+    }
+    try {
+      await ensureCameraWarm();
+      setRegisterSamples([]);
+      setRegisterLiveQuality(null);
+      setScreen("CADASTRAR_PASSAGEIRO_CAPTURA");
+    } catch (err: unknown) {
+      setCameraError(err instanceof Error ? err.message : "Erro ao abrir a câmera frontal.");
+      setScreen("ERRO_CAMERA");
+    }
+  };
+
+  const handleCaptureRegisterSample = async () => {
+    if (!videoRef.current || registerCapturing || busy || modelsLoadingMsg || registerSamples.length >= 5) {
+      return;
+    }
+    setRegisterCapturing(true);
+    setFlowError("");
+    try {
+      const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: true });
+      setRegisterLiveQuality(analysis);
+      if (analysis.status !== "OK" || !analysis.descriptor || analysis.score === null) {
+        setFlowError(analysis.message);
+        return;
+      }
+      playTerminalBeep("success");
+      setRegisterSamples((prev) => [
+        ...prev,
+        {
+          descriptor: analysis.descriptor!,
+          score: Number(analysis.score!.toFixed(3)),
+        },
+      ]);
+    } catch (err: unknown) {
+      setFlowError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
+    } finally {
+      setRegisterCapturing(false);
+    }
+  };
+
+  const handleSaveRegisteredPassenger = async () => {
+    if (registerSamples.length < 3) {
+      setFlowError("Capture pelo menos 3 amostras (recomendado 5) antes de salvar.");
+      return;
+    }
+    if (!driverAuth || driverAuth.mode !== "ONLINE") {
+      setFlowError("Identifique o motorista novamente para salvar o passageiro.");
+      setScreen(registerReturnScreen);
+      return;
+    }
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setFlowError("Sem internet. Conecte-se para salvar o cadastro do passageiro.");
+      return;
+    }
+    setBusy(true);
+    setFlowError("");
+    try {
+      const created = await terminalApi.registerPassenger({
+        token_motorista: driverAuth.token,
+        nome_completo: registerName.trim(),
+        vetores: registerSamples.map((s) => s.descriptor),
+        qualidade: registerSamples.map((s) => s.score),
+        versao_modelo: FACE_MODEL_VERSION,
+        termo_lgpd_versao: "v1.0",
+      });
+      playTerminalBeep("success");
+      setRegisteredPassenger(created);
+      if (!context?.viagem_aberta) {
+        stopCameraStream(streamRef.current, videoRef.current);
+        streamRef.current = null;
+      }
+      setScreen("CADASTRAR_PASSAGEIRO_SUCESSO");
+    } catch (err: unknown) {
+      if (err instanceof TerminalAuthRevokedError) {
+        clearTerminalToken();
+        onNavigate("/onibus/terminal/parear");
+        return;
+      }
+      if (err instanceof TerminalNetworkError) {
+        setIsOnline(false);
+        setFlowError("Sem conexão com o servidor. Tente novamente quando voltar o sinal.");
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        playTerminalBeep("error");
+        setFlowError("A confirmação do motorista expirou. Identifique-se novamente para cadastrar.");
+        if (!context?.viagem_aberta) {
+          stopCameraStream(streamRef.current, videoRef.current);
+          streamRef.current = null;
+        }
+        setScreen(registerReturnScreen);
+        return;
+      }
+      playTerminalBeep("error");
+      setFlowError(messageFromApiError(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -504,6 +715,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
     if (!navigator.onLine) {
       setIsOnline(false);
+      if (driverPurpose === "REGISTER") {
+        setFlowError("Cadastro de passageiro exige conexão com a internet.");
+        return;
+      }
       await proceedAfterDriverAuth(
         { mode: "OFFLINE", nome: `Motorista ${mat} (offline)`, matricula: mat, pin },
         driverPurpose,
@@ -524,6 +739,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     } catch (err: unknown) {
       if (err instanceof TerminalNetworkError) {
         setIsOnline(false);
+        if (driverPurpose === "REGISTER") {
+          setFlowError("Cadastro de passageiro exige conexão com a internet.");
+          return;
+        }
         await proceedAfterDriverAuth(
           { mode: "OFFLINE", nome: `Motorista ${mat} (offline)`, matricula: mat, pin },
           driverPurpose,
@@ -863,15 +1082,49 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setScreen("AGUARDANDO_PASSAGEIRO");
     } else if (driverPurpose === "CLOSE") {
       setScreen("MENU_MOTORISTA");
+    } else if (driverPurpose === "REGISTER") {
+      setScreen(registerReturnScreen);
     } else {
       setScreen("SEM_VIAGEM");
     }
   };
 
-  const showCameraOverlay = screen === "LENDO" || screen === "IDENTIFICANDO_MOTORISTA";
+  const showCameraOverlay =
+    screen === "LENDO"
+    || screen === "IDENTIFICANDO_MOTORISTA"
+    || screen === "CADASTRAR_PASSAGEIRO_CAPTURA";
   const openTrip = context?.viagem_aberta ?? null;
   const showAutoCloseWarning =
     Boolean(openTrip) && minutesLeft !== null && minutesLeft <= 15 && minutesLeft > 0;
+
+  const isRegisterCapture = screen === "CADASTRAR_PASSAGEIRO_CAPTURA";
+  const registerDone = registerSamples.length >= 5;
+  const registerFaceOk = !registerDone && !modelsLoadingMsg && registerLiveQuality?.status === "OK";
+  const registerFaceWarn =
+    !registerDone
+    && !modelsLoadingMsg
+    && Boolean(
+      registerLiveQuality
+        && registerLiveQuality.status !== "OK"
+        && registerLiveQuality.status !== "SEM_ROSTO",
+    );
+  const registerPosePrompt =
+    REGISTER_CAPTURE_PROMPTS[registerSamples.length] ?? "5/5 concluído · Toque em Salvar";
+  const registerStatusMessage = flowError
+    ? flowError
+    : modelsLoadingMsg
+      ? modelsLoadingMsg
+      : registerCapturing
+        ? "Extraindo vetor facial..."
+        : busy
+          ? "Salvando passageiro..."
+          : registerDone
+            ? "5 amostras prontas! Toque em Salvar passageiro."
+            : !registerLiveQuality
+              ? "Encaixe o rosto do passageiro no oval"
+              : registerLiveQuality.status === "OK"
+                ? `Rosto pronto! Toque em Capturar${registerLiveQuality.score !== null ? ` (${Math.round(registerLiveQuality.score * 100)}%)` : ""}`
+                : registerLiveQuality.message;
 
   return (
     <div className={cx(styles, commonStyles, "kiosk-root")}>
@@ -939,46 +1192,136 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             <div className={cx(styles, commonStyles, "camera-hud")}>
               <div className={cx(styles, commonStyles, "camera-hud-top")}>
                 <span className={cx(styles, commonStyles, "camera-badge")}>
-                  {screen === "IDENTIFICANDO_MOTORISTA"
-                    ? driverPurpose === "CLOSE"
-                      ? "Encerrar viagem · Motorista"
-                      : "Iniciar viagem · Motorista"
-                    : "Reconhecimento facial"}
+                  {isRegisterCapture
+                    ? registerDone
+                      ? "5/5 concluído · Toque em Salvar"
+                      : `Passo ${registerSamples.length + 1}/5 · ${registerPosePrompt}`
+                    : screen === "IDENTIFICANDO_MOTORISTA"
+                      ? driverPurpose === "CLOSE"
+                        ? "Encerrar viagem · Motorista"
+                        : driverPurpose === "REGISTER"
+                          ? "Cadastrar passageiro · Motorista"
+                          : "Iniciar viagem · Motorista"
+                      : "Reconhecimento facial"}
                 </span>
                 <span className={cx(styles, commonStyles, "camera-countdown")}>
-                  {scanSecondsLeft}s
+                  {isRegisterCapture ? `${registerSamples.length}/5` : `${scanSecondsLeft}s`}
                 </span>
               </div>
 
-              <div className={cx(styles, commonStyles, "camera-oval")} aria-hidden="true" />
+              <div
+                className={cx(
+                  styles,
+                  commonStyles,
+                  `camera-oval${
+                    isRegisterCapture
+                      ? registerFaceOk || registerDone
+                        ? " camera-oval-active"
+                        : registerFaceWarn
+                          ? " camera-oval-warn"
+                          : ""
+                      : ""
+                  }`,
+                )}
+                aria-hidden="true"
+              />
 
               <div className={cx(styles, commonStyles, "camera-hud-bottom")}>
-                <div className={cx(styles, commonStyles, "camera-instruction")}>
-                  {modelsLoadingMsg || scanMessage}
+                <div
+                  className={cx(
+                    styles,
+                    commonStyles,
+                    `camera-instruction${
+                      isRegisterCapture
+                        ? flowError
+                          ? " camera-instruction-error"
+                          : registerFaceOk || registerDone
+                            ? " camera-instruction-ok"
+                            : registerFaceWarn
+                              ? " camera-instruction-warn"
+                              : ""
+                        : ""
+                    }`,
+                  )}
+                >
+                  {isRegisterCapture ? registerStatusMessage : modelsLoadingMsg || scanMessage}
                 </div>
                 <div className={cx(styles, commonStyles, "camera-cancel-row")}>
-                  {screen === "IDENTIFICANDO_MOTORISTA" && (
-                    <button
-                      type="button"
-                      className={cx(styles, commonStyles, "camera-secondary-btn")}
-                      onClick={() => {
-                        scanAbortRef.current?.abort();
-                        setFlowError("");
-                        setDriverMatricula("");
-                        setDriverPin("");
-                        setScreen("MOTORISTA_PIN");
-                      }}
-                    >
-                      Usar PIN do motorista
-                    </button>
+                  {isRegisterCapture ? (
+                    <>
+                      {!registerDone && (
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, "camera-primary-btn")}
+                          disabled={!registerFaceOk || registerCapturing || busy}
+                          onClick={() => void handleCaptureRegisterSample()}
+                        >
+                          {registerCapturing
+                            ? "Capturando..."
+                            : `Capturar amostra (${registerSamples.length}/5)`}
+                        </button>
+                      )}
+                      {registerSamples.length >= 3 && (
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, "camera-success-btn")}
+                          disabled={registerCapturing || busy}
+                          onClick={() => void handleSaveRegisteredPassenger()}
+                        >
+                          {busy ? "Salvando..." : `Salvar passageiro (${registerSamples.length})`}
+                        </button>
+                      )}
+                      {registerSamples.length > 0 && (
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, "camera-secondary-btn")}
+                          disabled={registerCapturing || busy}
+                          onClick={() => {
+                            setRegisterSamples([]);
+                            setFlowError("");
+                          }}
+                        >
+                          Limpar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={cx(styles, commonStyles, "camera-secondary-btn")}
+                        disabled={busy}
+                        onClick={() => {
+                          setFlowError("");
+                          setScreen("CADASTRAR_PASSAGEIRO_FORM");
+                        }}
+                      >
+                        Voltar
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {screen === "IDENTIFICANDO_MOTORISTA" && (
+                        <button
+                          type="button"
+                          className={cx(styles, commonStyles, "camera-secondary-btn")}
+                          onClick={() => {
+                            scanAbortRef.current?.abort();
+                            setFlowError("");
+                            setDriverMatricula("");
+                            setDriverPin("");
+                            setScreen("MOTORISTA_PIN");
+                          }}
+                        >
+                          Usar PIN do motorista
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={cx(styles, commonStyles, "camera-secondary-btn")}
+                        onClick={cancelActiveScan}
+                      >
+                        Cancelar
+                      </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    className={cx(styles, commonStyles, "camera-secondary-btn")}
-                    onClick={cancelActiveScan}
-                  >
-                    Cancelar
-                  </button>
                 </div>
               </div>
             </div>
@@ -1058,21 +1401,31 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   <span>Reconhecimento facial do motorista</span>
                 </button>
 
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                  style={{ flex: "0 0 auto" }}
-                  onClick={() => {
-                    unlockTerminalAudio();
-                    setDriverPurpose("OPEN");
-                    setFlowError("");
-                    setDriverMatricula("");
-                    setDriverPin("");
-                    setScreen("MOTORISTA_PIN");
-                  }}
-                >
-                  Entrar com matrícula e PIN do motorista
-                </button>
+                <div className={cx(styles, commonStyles, "kiosk-btn-stack")}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                    style={{ flex: "0 0 auto" }}
+                    onClick={() => {
+                      unlockTerminalAudio();
+                      setDriverPurpose("OPEN");
+                      setFlowError("");
+                      setDriverMatricula("");
+                      setDriverPin("");
+                      setScreen("MOTORISTA_PIN");
+                    }}
+                  >
+                    Entrar com matrícula e PIN do motorista
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                    style={{ flex: "0 0 auto" }}
+                    onClick={() => startDriverRegisterFlow("SEM_VIAGEM")}
+                  >
+                    Cadastrar novo passageiro (motorista)
+                  </button>
+                </div>
               </>
             )}
           </div>
@@ -1082,7 +1435,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           <div className={cx(styles, commonStyles, "flow-panel")}>
             <form className={cx(styles, commonStyles, "flow-card")} onSubmit={(event) => void submitDriverPin(event)}>
               <h2>
-                {driverPurpose === "CLOSE" ? "Confirmar encerramento (PIN)" : "Identificação do motorista (PIN)"}
+                {driverPurpose === "CLOSE"
+                  ? "Confirmar encerramento (PIN)"
+                  : driverPurpose === "REGISTER"
+                    ? "Autorizar cadastro de passageiro (PIN)"
+                    : "Identificação do motorista (PIN)"}
               </h2>
               <p>Informe sua matrícula e o PIN de 6 a 8 dígitos cadastrado pelo RH.</p>
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
@@ -1119,7 +1476,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                  onClick={() => setScreen(driverPurpose === "CLOSE" ? "MENU_MOTORISTA" : "SEM_VIAGEM")}
+                  onClick={() =>
+                    setScreen(
+                      driverPurpose === "CLOSE"
+                        ? "MENU_MOTORISTA"
+                        : driverPurpose === "REGISTER"
+                          ? registerReturnScreen
+                          : "SEM_VIAGEM",
+                    )
+                  }
                 >
                   Voltar
                 </button>
@@ -1337,21 +1702,31 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 </button>
               </div>
 
-              <button
-                type="button"
-                className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                style={{ flex: "0 0 auto" }}
-                onClick={() => {
-                  unlockTerminalAudio();
-                  setDriverPurpose("CLOSE");
-                  setFlowError("");
-                  setDriverMatricula("");
-                  setDriverPin("");
-                  setScreen("MOTORISTA_PIN");
-                }}
-              >
-                Encerrar com matrícula e PIN do motorista
-              </button>
+              <div className={cx(styles, commonStyles, "kiosk-btn-stack")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                  style={{ flex: "0 0 auto" }}
+                  onClick={() => startDriverRegisterFlow("MENU_MOTORISTA")}
+                >
+                  Cadastrar novo passageiro
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                  style={{ flex: "0 0 auto" }}
+                  onClick={() => {
+                    unlockTerminalAudio();
+                    setDriverPurpose("CLOSE");
+                    setFlowError("");
+                    setDriverMatricula("");
+                    setDriverPin("");
+                    setScreen("MOTORISTA_PIN");
+                  }}
+                >
+                  Encerrar com matrícula e PIN do motorista
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1394,6 +1769,124 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               >
                 Concluir
               </button>
+            </div>
+          </div>
+        )}
+
+        {screen === "CADASTRAR_PASSAGEIRO_FORM" && (
+          <div className={cx(styles, commonStyles, "flow-panel")}>
+            <form
+              className={cx(styles, commonStyles, "flow-card")}
+              onSubmit={(event) => void handleAdvanceRegisterToCapture(event)}
+            >
+              <div>
+                <h2>Cadastrar novo passageiro</h2>
+                <p>
+                  Motorista: <strong>{driverAuth?.nome ?? "Autorizado"}</strong> · Informe apenas o nome completo e capture a biometria (matrícula automática).
+                </p>
+              </div>
+
+              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+
+              <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                Nome completo do passageiro *
+                <input
+                  className={cx(styles, commonStyles, "kiosk-input")}
+                  type="text"
+                  autoCapitalize="words"
+                  required
+                  minLength={2}
+                  maxLength={160}
+                  value={registerName}
+                  onChange={(event) => setRegisterName(event.target.value)}
+                  placeholder="Ex.: Maria Souza"
+                />
+              </label>
+
+              <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
+                <input
+                  type="checkbox"
+                  checked={registerLgpdAccepted}
+                  onChange={(event) => setRegisterLgpdAccepted(event.target.checked)}
+                />
+                <span>
+                  O passageiro está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados.
+                </span>
+              </label>
+
+              <div className={cx(styles, commonStyles, "kiosk-actions-row")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                  onClick={() => {
+                    setFlowError("");
+                    if (!openTrip) {
+                      stopCameraStream(streamRef.current, videoRef.current);
+                      streamRef.current = null;
+                    }
+                    setScreen(openTrip ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM");
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "kiosk-btn-primary")}
+                >
+                  Avançar para biometria
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {screen === "CADASTRAR_PASSAGEIRO_SUCESSO" && registeredPassenger && (
+          <div className={cx(styles, commonStyles, "flow-panel")}>
+            <div className={cx(styles, commonStyles, "flow-card register-success-card")}>
+              <div className={cx(styles, commonStyles, "register-success-badge")} aria-hidden="true">
+                ✓
+              </div>
+              <div>
+                <h2>Passageiro cadastrado!</h2>
+                <p>
+                  <strong>{registeredPassenger.nome_completo}</strong> já está pronto para embarcar por reconhecimento facial.
+                </p>
+                <div className={cx(styles, commonStyles, "register-success-meta")}>
+                  <span>Matrícula {registeredPassenger.matricula}</span>
+                  <span>·</span>
+                  <span>{registeredPassenger.quantidade_templates} amostras</span>
+                </div>
+              </div>
+
+              <div className={cx(styles, commonStyles, "kiosk-btn-stack")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-primary")}
+                  onClick={() => {
+                    setRegisterName("");
+                    setRegisterLgpdAccepted(false);
+                    setRegisterSamples([]);
+                    setRegisterLiveQuality(null);
+                    setRegisteredPassenger(null);
+                    setFlowError("");
+                    setScreen("CADASTRAR_PASSAGEIRO_FORM");
+                  }}
+                >
+                  Cadastrar outro passageiro
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                  style={{ flex: "0 0 auto" }}
+                  onClick={() => {
+                    setRegisteredPassenger(null);
+                    setFlowError("");
+                    setScreen(openTrip ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM");
+                  }}
+                >
+                  {openTrip ? "Voltar aos embarques" : "Voltar ao início"}
+                </button>
+              </div>
             </div>
           </div>
         )}
