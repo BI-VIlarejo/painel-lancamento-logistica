@@ -297,6 +297,24 @@ def get_pessoa_by_matricula(
     return db.scalar(statement)
 
 
+def generate_next_auto_matricula(db: Session, *, prefix: str = "ONB-") -> str:
+    """Gera próxima matrícula sequencial única (ex.: ONB-0001) quando omitida no cadastro."""
+    existing = db.scalars(
+        select(OnibusPessoa.matricula).where(OnibusPessoa.matricula.like(f"{prefix}%"))
+    ).all()
+    max_num = 0
+    for code in existing:
+        suffix = code[len(prefix) :]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+    candidate_num = max_num + 1
+    while True:
+        candidate = f"{prefix}{candidate_num:04d}"
+        if get_pessoa_by_matricula(db, candidate) is None:
+            return candidate
+        candidate_num += 1
+
+
 def list_pessoas_by_matriculas(
     db: Session,
     matriculas: Sequence[str],

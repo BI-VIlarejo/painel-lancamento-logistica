@@ -130,7 +130,7 @@ export type OnibusPessoaListFilters = {
 
 export type OnibusPessoaCreate = {
   nome_completo: string;
-  matricula: string;
+  matricula?: string | null;
   setor_trabalho?: string | null;
   eh_passageiro: boolean;
   eh_motorista: boolean;

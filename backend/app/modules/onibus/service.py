@@ -751,14 +751,18 @@ def create_pessoa(
 ) -> OnibusPessoaResponse:
     try:
         _require_onibus_scope(db, access)
-        existing = repository.get_pessoa_by_matricula(db, payload.matricula)
-        if existing is not None:
-            if not existing.ativo:
-                raise ConflictError(
-                    "Já existe um cadastro inativo com essa matrícula. "
-                    "Reative o registro existente em vez de criar duplicado."
-                )
-            raise ConflictError("Já existe um colaborador ativo cadastrado com essa matrícula.")
+        if payload.matricula:
+            matricula = payload.matricula
+            existing = repository.get_pessoa_by_matricula(db, matricula)
+            if existing is not None:
+                if not existing.ativo:
+                    raise ConflictError(
+                        "Já existe um cadastro inativo com essa matrícula. "
+                        "Reative o registro existente em vez de criar duplicado."
+                    )
+                raise ConflictError("Já existe um colaborador ativo cadastrado com essa matrícula.")
+        else:
+            matricula = repository.generate_next_auto_matricula(db)
 
         rota_nome: str | None = None
         if payload.id_rota_habitual is not None:
@@ -773,7 +777,7 @@ def create_pessoa(
             OnibusPessoa(
                 codigo_pessoa=str(uuid4()),
                 nome_completo=payload.nome_completo,
-                matricula=payload.matricula,
+                matricula=matricula,
                 setor_trabalho=payload.setor_trabalho,
                 eh_passageiro=payload.eh_passageiro,
                 eh_motorista=payload.eh_motorista,

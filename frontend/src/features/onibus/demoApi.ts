@@ -489,7 +489,18 @@ export const onibusDemoApi = {
   async createPessoa(payload: OnibusPessoaCreate): Promise<OnibusPessoa> {
     await pause();
     const state = readState();
-    const matricula = payload.matricula.trim().replace(/\s+/g, " ").toUpperCase();
+    const provided = payload.matricula?.trim().replace(/\s+/g, " ").toUpperCase() ?? "";
+    let matricula = provided;
+    if (!matricula) {
+      let maxNum = 0;
+      for (const p of state.pessoas) {
+        if (p.matricula.startsWith("ONB-")) {
+          const suffix = Number(p.matricula.slice(4));
+          if (Number.isInteger(suffix) && suffix > maxNum) maxNum = suffix;
+        }
+      }
+      matricula = `ONB-${String(maxNum + 1).padStart(4, "0")}`;
+    }
     if (!payload.eh_passageiro && !payload.eh_motorista) {
       throw new Error("A pessoa deve ser passageiro, motorista ou ambos.");
     }

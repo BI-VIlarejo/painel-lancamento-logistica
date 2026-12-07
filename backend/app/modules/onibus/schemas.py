@@ -288,7 +288,7 @@ class OnibusPessoaCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     nome_completo: str = Field(min_length=2, max_length=160)
-    matricula: str = Field(min_length=1, max_length=30)
+    matricula: str | None = Field(default=None, max_length=30)
     setor_trabalho: str | None = Field(default=None, max_length=100)
     eh_passageiro: bool = True
     eh_motorista: bool = False
@@ -301,7 +301,9 @@ class OnibusPessoaCreate(BaseModel):
 
     @field_validator("matricula")
     @classmethod
-    def validate_matricula(cls, value: str) -> str:
+    def validate_matricula(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
         return _normalize_matricula(value)
 
     @field_validator("setor_trabalho")

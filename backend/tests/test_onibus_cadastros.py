@@ -515,3 +515,25 @@ class OnibusCadastrosRouterTests(TestCase):
             self.client.post("/onibus/veiculos", json={"nome": "Bloqueado"}, headers=self.headers).status_code,
             403,
         )
+
+    def test_auto_matricula_generation_when_omitted(self):
+        r1 = self.client.post(
+            "/onibus/pessoas",
+            json={"nome_completo": "Sem Matricula Um", "eh_passageiro": True, "eh_motorista": False},
+            headers=self.headers,
+        )
+        self.assertEqual(r1.status_code, 201, r1.text)
+        self.assertEqual(r1.json()["matricula"], "ONB-0001")
+
+        r2 = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Sem Matricula Dois",
+                "matricula": "   ",
+                "eh_passageiro": True,
+                "eh_motorista": True,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(r2.status_code, 201, r2.text)
+        self.assertEqual(r2.json()["matricula"], "ONB-0002")
