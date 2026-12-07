@@ -13,7 +13,7 @@ from app.core.security import hash_password, verify_password
 from app.model_registry import CORE_OPERATIONAL_TABLES  # noqa: F401
 from app.modules.access_control.models import AutorizacaoEvento
 from app.modules.auth.models import Usuario, UsuarioSessao
-from app.modules.auth.service import change_password
+from app.modules.auth.service import change_password, login
 
 
 class AuthServiceTests(unittest.TestCase):
@@ -110,6 +110,40 @@ class AuthServiceTests(unittest.TestCase):
                 )
             )
         )
+
+    def test_login_allows_repeated_retries_without_time_lockout(self) -> None:
+        from unittest.mock import patch
+
+        from app.modules.auth import repository as auth_repository
+
+        for _ in range(7):
+            with self.assertRaises(AuthenticationError):
+                login(
+                    self.db,
+                    username="dev",
+                    password="SenhaErrada#999",
+                    client_ip="127.0.0.1",
+                )
+
+        fake_session = UsuarioSessao(
+            id_sessao=99,
+            id_usuario=1,
+            hash_token="c" * 64,
+            criado_em=self.now,
+            expira_em=self.now + timedelta(hours=12),
+        )
+        with patch.object(
+            auth_repository,
+            "create_session_for_user",
+            return_value=(fake_session, self.user),
+        ):
+            result = login(
+                self.db,
+                username="dev",
+                password=self.old_password,
+                client_ip="127.0.0.1",
+            )
+        self.assertEqual(result.user.username, "dev")
 
 
 if __name__ == "__main__":

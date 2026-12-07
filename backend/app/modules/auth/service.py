@@ -136,21 +136,9 @@ def login(
     client_ip: str,
 ) -> LoginResult:
     """Valida credenciais e cria uma sessão opaca persistente."""
+    _ = client_ip
     settings = get_settings()
     canonical_username = normalize_username(username)
-    limiter_key = _limiter_key(client_ip, canonical_username)
-
-    retry_after = _login_limiter.retry_after(
-        limiter_key,
-        max_attempts=settings.login_rate_limit_attempts,
-        window_seconds=settings.login_rate_limit_window_seconds,
-    )
-    if retry_after is not None:
-        raise HTTPException(
-            status_code=429,
-            detail="Muitas tentativas de login. Tente novamente mais tarde.",
-            headers={"Retry-After": str(retry_after)},
-        )
 
     user_id: int | None = None
     stored_hash: str | None = None
@@ -173,10 +161,6 @@ def login(
         or not stored_hash
         or not password_valid
     ):
-        _login_limiter.record_failure(
-            limiter_key,
-            window_seconds=settings.login_rate_limit_window_seconds,
-        )
         raise AuthenticationError("Credenciais inválidas.")
 
     now = _utc_now()
@@ -194,10 +178,6 @@ def login(
         )
         if created is None:
             db.rollback()
-            _login_limiter.record_failure(
-                limiter_key,
-                window_seconds=settings.login_rate_limit_window_seconds,
-            )
             raise AuthenticationError("Credenciais inválidas.")
 
         _, user = created
@@ -207,7 +187,6 @@ def login(
     except SQLAlchemyError as exc:
         _raise_database_unavailable(db, exc)
 
-    _login_limiter.clear(limiter_key)
     public_user = AuthenticatedUser(
         id_usuario=user.id_usuario,
         username=user.username,
