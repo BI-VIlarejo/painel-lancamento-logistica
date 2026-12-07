@@ -33,15 +33,16 @@ async function loadFaceApi(): Promise<FaceApiModule> {
 export async function ensureFaceModelsLoaded(
   onProgress?: (stage: string) => void,
 ): Promise<FaceApiModule> {
+  onProgress?.("Preparando motor de reconhecimento facial...");
   const faceapi = await loadFaceApi();
   if (!modelsLoadedPromise) {
     modelsLoadedPromise = (async () => {
-      onProgress?.("Carregando detector facial (SSD MobileNet)...");
-      await faceapi.nets.ssdMobilenetv1.loadFromUri(FACE_MODEL_BASE_URL);
-      onProgress?.("Carregando alinhamento facial (68 pontos)...");
-      await faceapi.nets.faceLandmark68Net.loadFromUri(FACE_MODEL_BASE_URL);
-      onProgress?.("Carregando reconhecedor facial (128D)...");
-      await faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_BASE_URL);
+      onProgress?.("Carregando modelos faciais em paralelo...");
+      await Promise.all([
+        faceapi.nets.ssdMobilenetv1.loadFromUri(FACE_MODEL_BASE_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(FACE_MODEL_BASE_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_BASE_URL),
+      ]);
     })().catch((error: unknown) => {
       modelsLoadedPromise = null;
       throw error;
@@ -86,13 +87,22 @@ export async function startFrontCamera(video: HTMLVideoElement): Promise<MediaSt
       resolve();
       return;
     }
-    const timer = window.setTimeout(() => reject(new Error("A câmera demorou para iniciar o vídeo.")), 5000);
-    const onLoaded = () => {
+    const timer = window.setTimeout(() => reject(new Error("A câmera demorou para iniciar o vídeo.")), 8000);
+    const cleanup = () => {
       window.clearTimeout(timer);
-      video.removeEventListener("loadeddata", onLoaded);
-      resolve();
+      video.removeEventListener("loadeddata", onReady);
+      video.removeEventListener("loadedmetadata", onReady);
+      video.removeEventListener("playing", onReady);
     };
-    video.addEventListener("loadeddata", onLoaded);
+    const onReady = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        cleanup();
+        resolve();
+      }
+    };
+    video.addEventListener("loadeddata", onReady);
+    video.addEventListener("loadedmetadata", onReady);
+    video.addEventListener("playing", onReady);
   });
 
   return stream;
@@ -109,7 +119,12 @@ export function stopCameraStream(stream: MediaStream | null | undefined, video?:
 
 export async function analyzeVideoFrame(
   video: HTMLVideoElement,
-  options?: { minConfidence?: number; minScoreForOk?: number; minWidthRatio?: number },
+  options?: {
+    minConfidence?: number;
+    minScoreForOk?: number;
+    minWidthRatio?: number;
+    computeDescriptor?: boolean;
+  },
 ): Promise<FaceFrameAnalysis> {
   if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
     return {
@@ -124,13 +139,17 @@ export async function analyzeVideoFrame(
   const minConfidence = options?.minConfidence ?? 0.5;
   const minScoreForOk = options?.minScoreForOk ?? 0.72;
   const minWidthRatio = options?.minWidthRatio ?? 0.2;
+  const computeDescriptor = options?.computeDescriptor ?? true;
 
-  const detections = await faceapi
-    .detectAllFaces(video, new faceapi.SsdMobilenetv1Options({ minConfidence }))
-    .withFaceLandmarks()
-    .withFaceDescriptors();
+  const detectorOptions = new faceapi.SsdMobilenetv1Options({ minConfidence });
+  const rawDetections = computeDescriptor
+    ? await faceapi
+        .detectAllFaces(video, detectorOptions)
+        .withFaceLandmarks()
+        .withFaceDescriptors()
+    : await faceapi.detectAllFaces(video, detectorOptions);
 
-  if (detections.length === 0) {
+  if (rawDetections.length === 0) {
     return {
       status: "SEM_ROSTO",
       message: "Posicione o rosto dentro da moldura oval.",
@@ -139,7 +158,7 @@ export async function analyzeVideoFrame(
     };
   }
 
-  if (detections.length > 1) {
+  if (rawDetections.length > 1) {
     return {
       status: "MULTIPLOS_ROSTOS",
       message: "Apenas uma pessoa por vez na frente da câmera.",
@@ -148,8 +167,10 @@ export async function analyzeVideoFrame(
     };
   }
 
-  const best = detections[0];
-  const { box, score } = best.detection;
+  const first = rawDetections[0];
+  const detection = "detection" in first ? first.detection : first;
+  const descriptor = "descriptor" in first ? Array.from(first.descriptor) : null;
+  const { box, score } = detection;
   const widthRatio = box.width / video.videoWidth;
   const centerX = (box.x + box.width / 2) / video.videoWidth;
   const centerY = (box.y + box.height / 2) / video.videoHeight;
@@ -185,7 +206,7 @@ export async function analyzeVideoFrame(
     status: "OK",
     message: "Rosto bem enquadrado.",
     score,
-    descriptor: Array.from(best.descriptor),
+    descriptor,
   };
 }
 
@@ -215,21 +236,52 @@ export type TwoReadingsCaptureResult = {
   duracaoMs: number;
 };
 
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Leitura cancelada.", "AbortError"));
+      return;
+    }
+    const onAbort = () => {
+      window.clearTimeout(timerId);
+      reject(new DOMException("Leitura cancelada.", "AbortError"));
+    };
+    const timerId = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function captureTwoConsecutiveReadings(
   video: HTMLVideoElement,
   options?: {
     timeoutMs?: number;
+    initialDelayMs?: number;
     minScoreForOk?: number;
     onProgress?: (info: { message: string; capturedCount: number; secondsLeft: number }) => void;
     signal?: AbortSignal;
   },
 ): Promise<TwoReadingsCaptureResult> {
   const timeoutMs = options?.timeoutMs ?? 8000;
-  const startedAt = performance.now();
+  const initialDelayMs = options?.initialDelayMs ?? 0;
   const readings: number[][] = [];
   let evidenceJpeg: string | null = null;
 
   await ensureFaceModelsLoaded();
+
+  if (initialDelayMs > 0) {
+    options?.onProgress?.({
+      message: "Posicione o rosto no oval ou escolha PIN...",
+      capturedCount: 0,
+      secondsLeft: Math.ceil(timeoutMs / 1000),
+    });
+    await waitAbortable(initialDelayMs, options?.signal);
+  }
+
+  const startedAt = performance.now();
 
   while (performance.now() - startedAt < timeoutMs) {
     if (options?.signal?.aborted) {

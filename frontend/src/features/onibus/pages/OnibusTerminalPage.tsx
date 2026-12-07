@@ -419,6 +419,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       const video = await ensureCameraWarm();
       const captured = await captureTwoConsecutiveReadings(video, {
         timeoutMs: 8000,
+        initialDelayMs: 1100,
         signal: controller.signal,
         onProgress: ({ message, secondsLeft }) => {
           setScanMessage(message);
@@ -1054,7 +1055,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                     </svg>
                   </span>
                   <strong>Motorista: toque para iniciar a viagem</strong>
-                  <span>Reconhecimento facial ou PIN do motorista</span>
+                  <span>Reconhecimento facial do motorista</span>
                 </button>
 
                 <button
@@ -1332,9 +1333,25 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   className={cx(styles, commonStyles, "kiosk-btn-danger")}
                   onClick={() => void startDriverFaceScan("CLOSE")}
                 >
-                  Encerrar viagem
+                  Encerrar viagem (facial)
                 </button>
               </div>
+
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                style={{ flex: "0 0 auto" }}
+                onClick={() => {
+                  unlockTerminalAudio();
+                  setDriverPurpose("CLOSE");
+                  setFlowError("");
+                  setDriverMatricula("");
+                  setDriverPin("");
+                  setScreen("MOTORISTA_PIN");
+                }}
+              >
+                Encerrar com matrícula e PIN do motorista
+              </button>
             </div>
           </div>
         )}

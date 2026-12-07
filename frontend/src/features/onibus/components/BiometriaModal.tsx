@@ -46,6 +46,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
 
   const [cameraReady, setCameraReady] = useState(false);
   const [loadingModelsMsg, setLoadingModelsMsg] = useState("");
+  const [capturingSample, setCapturingSample] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -70,10 +71,12 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   }, []);
 
   useEffect(() => {
+    // Pré-carrega os modelos faciais em segundo plano já na tela do termo LGPD.
+    void ensureFaceModelsLoaded().catch(() => undefined);
     return () => shutdownCamera();
   }, [shutdownCamera]);
 
-  // Liga câmera e carrega modelos locais quando entra em CAPTURE ou TEST
+  // Liga câmera imediatamente em paralelo com os modelos locais ao entrar em CAPTURE ou TEST
   useEffect(() => {
     if (step !== "CAPTURE" && step !== "TEST") {
       shutdownCamera();
@@ -81,55 +84,71 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     }
 
     let cancelled = false;
-    const init = async () => {
-      setError("");
-      try {
-        setLoadingModelsMsg("Carregando modelos faciais locais...");
-        await ensureFaceModelsLoaded((stage) => {
-          if (!cancelled) setLoadingModelsMsg(stage);
-        });
-        if (cancelled) return;
-        setLoadingModelsMsg("");
+    setError("");
 
-        if (!streamRef.current && videoRef.current) {
-          const stream = await startFrontCamera(videoRef.current);
-          if (cancelled) {
-            stopCameraStream(stream, videoRef.current);
-            return;
+    const startCameraTask = async () => {
+      const video = videoRef.current;
+      if (!video) return;
+      if (streamRef.current) {
+        const hasLive = streamRef.current.getVideoTracks().some((t) => t.readyState === "live");
+        if (hasLive) {
+          if (video.srcObject !== streamRef.current) {
+            video.srcObject = streamRef.current;
+            video.muted = true;
+            video.playsInline = true;
+            await video.play().catch(() => undefined);
           }
-          streamRef.current = stream;
-          setCameraReady(true);
+          if (!cancelled) setCameraReady(true);
+          return;
         }
-      } catch (err: unknown) {
-        if (!cancelled) {
-          setLoadingModelsMsg("");
-          setError(err instanceof Error ? err.message : "Erro ao iniciar câmera ou modelos faciais.");
-        }
+        stopCameraStream(streamRef.current, video);
+        streamRef.current = null;
       }
+      const stream = await startFrontCamera(video);
+      if (cancelled) {
+        stopCameraStream(stream, video);
+        return;
+      }
+      streamRef.current = stream;
+      setCameraReady(true);
     };
-    void init();
+
+    const loadModelsTask = async () => {
+      setLoadingModelsMsg("Preparando reconhecimento facial...");
+      await ensureFaceModelsLoaded((stage) => {
+        if (!cancelled) setLoadingModelsMsg(stage);
+      });
+      if (!cancelled) setLoadingModelsMsg("");
+    };
+
+    void Promise.all([startCameraTask(), loadModelsTask()]).catch((err: unknown) => {
+      if (!cancelled) {
+        setLoadingModelsMsg("");
+        setError(err instanceof Error ? err.message : "Erro ao iniciar câmera ou modelos faciais.");
+      }
+    });
 
     return () => {
       cancelled = true;
     };
   }, [step, shutdownCamera]);
 
-  // Loop de checagem de qualidade em tempo real durante a captura
+  // Loop leve de enquadramento (só detector SSD, sem rodar ResNet-34 a cada frame)
   useEffect(() => {
-    if (step !== "CAPTURE" || !cameraReady || loadingModelsMsg) return;
+    if (step !== "CAPTURE" || !cameraReady || loadingModelsMsg || capturingSample) return;
     let active = true;
     let timerId: number | null = null;
 
     const tick = async () => {
       if (!active || !videoRef.current) return;
       try {
-        const analysis = await analyzeVideoFrame(videoRef.current);
+        const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: false });
         if (active) setLiveQuality(analysis);
       } catch {
         // Ignora erro transitório de frame
       }
       if (active) {
-        timerId = window.setTimeout(() => void tick(), 260);
+        timerId = window.setTimeout(() => void tick(), 220);
       }
     };
     void tick();
@@ -138,7 +157,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       active = false;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [step, cameraReady, loadingModelsMsg]);
+  }, [step, cameraReady, loadingModelsMsg, capturingSample]);
 
   const handleStartCapture = () => {
     setError("");
@@ -155,20 +174,33 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     setStep("CAPTURE");
   };
 
-  const handleCaptureSample = () => {
-    if (!liveQuality || liveQuality.status !== "OK" || !liveQuality.descriptor || liveQuality.score === null) {
+  const handleCaptureSample = async () => {
+    if (!videoRef.current || !cameraReady || loadingModelsMsg || capturingSample || samples.length >= 5) {
       return;
     }
-    if (samples.length >= 5) return;
-    const prompt = CAPTURE_PROMPTS[samples.length] ?? `Amostra ${samples.length + 1}`;
-    setSamples((prev) => [
-      ...prev,
-      {
-        label: prompt,
-        descriptor: liveQuality.descriptor!,
-        score: Number(liveQuality.score!.toFixed(3)),
-      },
-    ]);
+    setCapturingSample(true);
+    setError("");
+    try {
+      const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: true });
+      setLiveQuality(analysis);
+      if (analysis.status !== "OK" || !analysis.descriptor || analysis.score === null) {
+        setError(analysis.message);
+        return;
+      }
+      const prompt = CAPTURE_PROMPTS[samples.length] ?? `Amostra ${samples.length + 1}`;
+      setSamples((prev) => [
+        ...prev,
+        {
+          label: prompt,
+          descriptor: analysis.descriptor!,
+          score: Number(analysis.score!.toFixed(3)),
+        },
+      ]);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
+    } finally {
+      setCapturingSample(false);
+    }
   };
 
   const handleSaveBiometry = async () => {
@@ -268,7 +300,25 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     }
   };
 
-  const nextPrompt = CAPTURE_PROMPTS[samples.length] ?? "5 amostras completas — pronto para salvar";
+  const currentPoseShort = CAPTURE_PROMPTS[samples.length]?.replace(/^\d+\.\s*/, "") ?? "5 amostras concluídas";
+  const isCaptureDone = samples.length >= 5;
+  const isFaceOk = !isCaptureDone && !loadingModelsMsg && liveQuality?.status === "OK";
+  const isFaceWarn =
+    !isCaptureDone && !loadingModelsMsg && Boolean(liveQuality && liveQuality.status !== "OK" && liveQuality.status !== "SEM_ROSTO");
+
+  const captureStatusMessage = loadingModelsMsg
+    ? "Preparando modelos locais..."
+    : capturingSample
+      ? "Extraindo vetor facial..."
+      : isCaptureDone
+        ? "Todas as 5 amostras foram capturadas! Clique em Salvar."
+        : !cameraReady
+          ? "Iniciando câmera..."
+          : !liveQuality
+            ? "Encaixe o rosto dentro do oval"
+            : liveQuality.status === "OK"
+              ? `Rosto pronto! Clique em Capturar${liveQuality.score !== null ? ` (${Math.round(liveQuality.score * 100)}%)` : ""}`
+              : liveQuality.message;
 
   return (
     <div
@@ -399,56 +449,105 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                       styles,
                       commonStyles,
                       `bio-oval${
-                        liveQuality?.status === "OK"
+                        isFaceOk || isCaptureDone
                           ? " bio-oval-ok"
-                          : liveQuality && liveQuality.status !== "SEM_ROSTO"
+                          : isFaceWarn
                             ? " bio-oval-warn"
                             : ""
                       }`,
                     )}
                     aria-hidden="true"
                   />
-                  {loadingModelsMsg && (
+                  {cameraReady && (
+                    <>
+                      <div className={cx(styles, commonStyles, "bio-hud-top")}>
+                        <span className={cx(styles, commonStyles, "bio-hud-pill")}>
+                          {isCaptureDone
+                            ? "5/5 concluído · Clique em Salvar"
+                            : `Passo ${samples.length + 1}/5 · ${currentPoseShort}`}
+                        </span>
+                      </div>
+                      <div className={cx(styles, commonStyles, "bio-hud-bottom")}>
+                        <span
+                          className={cx(
+                            styles,
+                            commonStyles,
+                            `bio-hud-pill bio-hud-status${
+                              isFaceOk || isCaptureDone
+                                ? " bio-hud-status-ok"
+                                : isFaceWarn
+                                  ? " bio-hud-status-warn"
+                                  : ""
+                            }`,
+                          )}
+                        >
+                          {captureStatusMessage}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {!cameraReady && (
                     <div className={cx(styles, commonStyles, "bio-camera-overlay")}>
                       <span className={cx(styles, commonStyles, "spinner")} />
-                      <span>{loadingModelsMsg}</span>
+                      <span>Iniciando câmera...</span>
                     </div>
                   )}
                 </div>
 
                 <div className={cx(styles, commonStyles, "bio-side-panel")}>
-                  <div>
-                    <span className={cx(styles, commonStyles, "summary-label")}>Orientação atual</span>
-                    <p className={cx(styles, commonStyles, "bio-prompt-title")}>{nextPrompt}</p>
+                  <div
+                    className={cx(
+                      styles,
+                      commonStyles,
+                      `bio-guide-card${
+                        isFaceOk || isCaptureDone
+                          ? " bio-guide-card-ok"
+                          : isFaceWarn
+                            ? " bio-guide-card-warn"
+                            : ""
+                      }`,
+                    )}
+                  >
+                    <span className={cx(styles, commonStyles, "bio-step-badge")}>
+                      {isCaptureDone ? "Pronto para salvar" : `Passo ${samples.length + 1} de 5`}
+                    </span>
+                    <p className={cx(styles, commonStyles, "bio-prompt-title")}>
+                      {isCaptureDone ? "5 amostras completas!" : currentPoseShort}
+                    </p>
                     <p
                       className={cx(
                         styles,
                         commonStyles,
-                        `bio-quality-msg${liveQuality?.status === "OK" ? " bio-quality-ok" : ""}`,
+                        `bio-quality-msg${
+                          isFaceOk || isCaptureDone
+                            ? " bio-quality-ok"
+                            : isFaceWarn
+                              ? ""
+                              : " bio-quality-neutral"
+                        }`,
                       )}
                     >
-                      {loadingModelsMsg
-                        ? "Preparando modelos locais..."
-                        : liveQuality
-                          ? `${liveQuality.message}${liveQuality.score !== null ? ` (confiança ${Math.round(liveQuality.score * 100)}%)` : ""}`
-                          : "Iniciando câmera..."}
+                      {captureStatusMessage}
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    className={cx(styles, commonStyles, "button button-primary button-full")}
+                    className={cx(styles, commonStyles, "button button-primary button-full bio-capture-btn")}
                     disabled={
                       !cameraReady
                       || Boolean(loadingModelsMsg)
+                      || capturingSample
                       || liveQuality?.status !== "OK"
                       || samples.length >= 5
                     }
-                    onClick={handleCaptureSample}
+                    onClick={() => void handleCaptureSample()}
                   >
-                    {samples.length >= 5
-                      ? "5 de 5 amostras capturadas"
-                      : `Capturar amostra (${samples.length}/5)`}
+                    {capturingSample
+                      ? "Extraindo vetor facial..."
+                      : samples.length >= 5
+                        ? "5 de 5 amostras capturadas"
+                        : `Capturar amostra (${samples.length}/5)`}
                   </button>
 
                   <div className={cx(styles, commonStyles, "bio-samples-box")}>
@@ -513,26 +612,82 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                     className={cx(
                       styles,
                       commonStyles,
-                      `bio-oval${testResult?.corresponde_a_pessoa ? " bio-oval-ok" : ""}`,
+                      `bio-oval${
+                        testResult?.corresponde_a_pessoa
+                          ? " bio-oval-ok"
+                          : testResult
+                            ? " bio-oval-warn"
+                            : ""
+                      }`,
                     )}
                     aria-hidden="true"
                   />
+                  {cameraReady && (
+                    <>
+                      <div className={cx(styles, commonStyles, "bio-hud-top")}>
+                        <span className={cx(styles, commonStyles, "bio-hud-pill")}>
+                          Teste imediato · Olhe de frente
+                        </span>
+                      </div>
+                      <div className={cx(styles, commonStyles, "bio-hud-bottom")}>
+                        <span
+                          className={cx(
+                            styles,
+                            commonStyles,
+                            `bio-hud-pill bio-hud-status${
+                              testResult?.corresponde_a_pessoa
+                                ? " bio-hud-status-ok"
+                                : testResult
+                                  ? " bio-hud-status-warn"
+                                  : ""
+                            }`,
+                          )}
+                        >
+                          {testing
+                            ? testProgress || "Lendo rosto..."
+                            : testResult
+                              ? testResult.corresponde_a_pessoa
+                                ? "Reconhecido com sucesso!"
+                                : "Não reconhecido — ajuste a luz e tente de novo"
+                              : "Encaixe o rosto no oval e clique em Testar"}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {!cameraReady && (
+                    <div className={cx(styles, commonStyles, "bio-camera-overlay")}>
+                      <span className={cx(styles, commonStyles, "spinner")} />
+                      <span>Iniciando câmera...</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className={cx(styles, commonStyles, "bio-side-panel")}>
-                  <div>
-                    <span className={cx(styles, commonStyles, "summary-label")}>Teste imediato (1:N real)</span>
+                  <div
+                    className={cx(
+                      styles,
+                      commonStyles,
+                      `bio-guide-card${
+                        testResult?.corresponde_a_pessoa
+                          ? " bio-guide-card-ok"
+                          : testResult
+                            ? " bio-guide-card-warn"
+                            : ""
+                      }`,
+                    )}
+                  >
+                    <span className={cx(styles, commonStyles, "bio-step-badge")}>Teste real (1:N)</span>
                     <p className={cx(styles, commonStyles, "bio-prompt-title")}>
                       Peça para {pessoa.nome_completo.split(" ")[0]} olhar para a câmera
                     </p>
                     <p className={cx(styles, commonStyles, "subtext")}>
-                      O sistema fará 2 leituras consecutivas e comparará no servidor contra todos os cadastros ativos (sem registrar embarque).
+                      O sistema fará 2 leituras seguidas e comparará no servidor contra todos os cadastros ativos (sem registrar embarque).
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    className={cx(styles, commonStyles, "button button-primary button-full")}
+                    className={cx(styles, commonStyles, "button button-primary button-full bio-capture-btn")}
                     disabled={!cameraReady || testing}
                     onClick={() => void handleRunTest()}
                   >
