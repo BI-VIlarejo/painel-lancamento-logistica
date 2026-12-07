@@ -62,6 +62,20 @@ function PortalApp() {
   const defaultPath = canCreate ? "/entregas" : canView ? "/historico" : canCreateFreights ? "/fretes" : canViewFreights ? "/fretes/historico" : canViewAggregatePayments ? "/fretes/pagamentos" : canViewBus ? "/rh/onibus" : canManualBus ? "/rh/onibus/pendencias" : canAdminBus ? "/rh/onibus/pessoas" : canAccessFeedback ? "/feedback" : canViewDashboard ? "/painel" : canManageAccess || canManageCatalogs ? "/cadastros" : canViewAudit ? "/auditoria" : "/entregas";
 
   useEffect(() => {
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+    if (isTerminalRoute) {
+      document.title = "Ônibus Vilarejo";
+      if (manifestLink) manifestLink.href = "/onibus-terminal.webmanifest";
+      if (appleTitleMeta) appleTitleMeta.content = "Ônibus Vilarejo";
+    } else {
+      document.title = "Portal de Logística | Vilarejo";
+      if (manifestLink) manifestLink.href = "/manifest.webmanifest";
+      if (appleTitleMeta) appleTitleMeta.content = "Vilarejo Logística";
+    }
+  }, [isTerminalRoute]);
+
+  useEffect(() => {
     if (isTerminalRoute) return;
     if (!loading && user && path === "/redefinir-senha") {
       navigate(defaultPath);
