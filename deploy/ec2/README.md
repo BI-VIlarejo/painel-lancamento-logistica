@@ -11,7 +11,7 @@ Esta configuração segue o padrão do VilarejoBI para publicar a API no GHCR e 
 
 Configure `APP_ENV=staging`, o catálogo `vilarejo_bi_logistica_staging`, a URL privada da RDS e uma credencial operacional aprovada com privilégio mínimo. Codifique caracteres especiais do usuário/senha em URL encoding. Não coloque `OP_LOGISTICA_MIGRATION_DATABASE_URL` no ambiente do serviço; a credencial de migration é separada e usada somente numa operação controlada.
 
-Gere `SESSION_SECRET` com `openssl rand -hex 32`. Configure `CORS_ALLOWED_ORIGINS` com a origem exata do frontend, sem `/*` nem barra final. Para a sessão funcionar sem depender de cookies de terceiros, prefira um domínio próprio da Vercel e um domínio de API no mesmo domínio registrável, por exemplo `portal-staging.empresa.com` e `api-staging.empresa.com`. O backend usa `SESSION_COOKIE_SECURE=true` e `SESSION_COOKIE_SAMESITE=lax`.
+Gere `SESSION_SECRET` e `ONIBUS_BIOMETRIA_KEY` separadamente com `openssl rand -hex 32` (ambas são obrigatórias em `staging` e `produção`; nunca descarte `ONIBUS_BIOMETRIA_KEY`, pois ela criptografa os vetores faciais e fotos de evidência do Controle do Ônibus). Configure `CORS_ALLOWED_ORIGINS` com a origem exata do frontend, sem `/*` nem barra final. Para a sessão funcionar sem depender de cookies de terceiros, prefira um domínio próprio da Vercel e um domínio de API no mesmo domínio registrável, por exemplo `portal-staging.empresa.com` e `api-staging.empresa.com`. O backend usa `SESSION_COOKIE_SECURE=true` e `SESSION_COOKIE_SAMESITE=lax`.
 
 Criação do arquivo privado no diretório configurado em `EC2_DEPLOY_DIR`, onde o workflow colocou o `compose.yaml`:
 
@@ -65,6 +65,14 @@ Confira a conectividade de runtime com a RDS sem gravar dados:
 
 ```bash
 docker compose --project-name logistica-staging -f compose.yaml exec -T backend python -m scripts.check_staging_db
+```
+
+### Manutenção agendada do Controle do Ônibus (cron 5 em 5 min)
+
+Agende no `crontab` do usuário de deploy (`ubuntu`) na EC2 o comando idempotente abaixo para fechar viagens abertas há mais de 90 min, expirar pendências após 24h do encerramento e apagar fotos de evidência com mais de 15 dias:
+
+```cron
+*/5 * * * * cd /home/ubuntu/dev/Vilarejo-Logistica-Lancamento && docker compose --project-name logistica-staging -f compose.yaml exec -T backend python -m scripts.onibus_manutencao >> /var/log/onibus-manutencao.log 2>&1
 ```
 
 Depois faça o deploy Preview do frontend com `VITE_API_BASE_URL=https://api-staging.seudominio/api/v1` e `VITE_DEMO_MODE=false`. Inclua a origem exata do frontend em `CORS_ALLOWED_ORIGINS` e valide login, sessão e um fluxo operacional controlado.

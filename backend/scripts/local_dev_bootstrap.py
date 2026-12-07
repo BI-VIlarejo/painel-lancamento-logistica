@@ -625,8 +625,13 @@ def _ensure_performance_indexes(engine) -> None:
             existing_names = {
                 idx.get("name") for idx in inspector.get_indexes(table_name) if idx.get("name")
             }
+            existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
             for index in table.indexes:
-                if index.name and index.name not in existing_names:
+                if (
+                    index.name
+                    and index.name not in existing_names
+                    and all(col.name in existing_columns for col in index.columns)
+                ):
                     index.create(bind=connection, checkfirst=True)
 
 

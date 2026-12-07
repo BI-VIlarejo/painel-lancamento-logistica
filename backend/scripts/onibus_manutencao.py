@@ -14,13 +14,19 @@ from __future__ import annotations
 import json
 import sys
 
-from app.core.database import SessionLocal
+from app.core.database import dispose_engine, get_session_factory
 from app.modules.onibus.terminal_service import run_maintenance
 
 
 def main() -> int:
-    with SessionLocal() as db:
-        summary = run_maintenance(db)
+    factory = get_session_factory()
+    if factory is None:
+        raise RuntimeError("OP_LOGISTICA_DATABASE_URL não está configurada.")
+    try:
+        with factory() as db:
+            summary = run_maintenance(db)
+    finally:
+        dispose_engine()
     print(json.dumps(summary, ensure_ascii=False))
     return 0
 
