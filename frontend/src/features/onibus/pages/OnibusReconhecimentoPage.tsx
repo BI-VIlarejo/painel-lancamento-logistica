@@ -49,7 +49,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
   const [de, setDe] = useState(() => shiftIsoDate(today, -6));
   const [ate, setAte] = useState(today);
   const [idVeiculo, setIdVeiculo] = useState("");
-  const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>("veiculo");
+  const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>("horario");
 
   const [veiculos, setVeiculos] = useState<OnibusVeiculo[]>([]);
   const [metrics, setMetrics] = useState<OnibusMetricasReconhecimentoResponse | null>(null);
@@ -128,6 +128,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
   };
 
   const resumo = metrics?.resumo;
+  const hasMultipleBuses = veiculos.length > 1;
+  const showBusBreakdown = hasMultipleBuses || (metrics?.por_veiculo.length ?? 0) > 1;
 
   return (
     <div className={cx(styles, commonStyles, "onibus-page")}>
@@ -234,23 +236,25 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                 }}
               />
             </label>
-            <label className={cx(styles, commonStyles, "select-field")}>
-              <span>Ônibus</span>
-              <select
-                value={idVeiculo}
-                onChange={(e) => {
-                  setIdVeiculo(e.target.value);
-                  setAttemptsOffset(0);
-                }}
-              >
-                <option value="">Todos</option>
-                {veiculos.map((v) => (
-                  <option key={v.id_veiculo} value={v.id_veiculo}>
-                    {v.nome}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {hasMultipleBuses && (
+              <label className={cx(styles, commonStyles, "select-field")}>
+                <span>Ônibus</span>
+                <select
+                  value={idVeiculo}
+                  onChange={(e) => {
+                    setIdVeiculo(e.target.value);
+                    setAttemptsOffset(0);
+                  }}
+                >
+                  <option value="">Todos</option>
+                  {veiculos.map((v) => (
+                    <option key={v.id_veiculo} value={v.id_veiculo}>
+                      {v.nome}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
         </div>
       </section>
@@ -421,15 +425,17 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                 <p>Compare desempenho por ônibus, faixa de horário (incluindo duração total da fila de embarque) e dia.</p>
               </div>
               <div className={cx(styles, commonStyles, "status-switch")} role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={breakdownTab === "veiculo"}
-                  className={breakdownTab === "veiculo" ? cx(styles, commonStyles, "status-switch-active") : undefined}
-                  onClick={() => setBreakdownTab("veiculo")}
-                >
-                  Por ônibus
-                </button>
+                {showBusBreakdown && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={breakdownTab === "veiculo"}
+                    className={breakdownTab === "veiculo" ? cx(styles, commonStyles, "status-switch-active") : undefined}
+                    onClick={() => setBreakdownTab("veiculo")}
+                  >
+                    Por ônibus
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"

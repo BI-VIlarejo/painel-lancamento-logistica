@@ -17,7 +17,6 @@ import type {
 
 type Props = {
   canAdmin: boolean;
-  onNavigate: (path: string) => void;
 };
 
 type StatusFilter = "ACTIVE" | "INACTIVE" | "ALL";
@@ -49,7 +48,7 @@ const CSV_TEMPLATE = [
   "João Carlos;MOT-002;Transporte;N;S",
 ].join("\n");
 
-export function OnibusPessoasPage({ canAdmin, onNavigate }: Props) {
+export function OnibusPessoasPage({ canAdmin }: Props) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ACTIVE");
   const [roleFilter, setRoleFilter] = useState<OnibusPessoaPapelFiltro>("TODOS");
   const [biometryFilter, setBiometryFilter] = useState<BiometryFilter>("ALL");
@@ -170,20 +169,27 @@ export function OnibusPessoasPage({ canAdmin, onNavigate }: Props) {
 
     setSaving(true);
     try {
-      const payload = {
-        nome_completo: personForm.nome_completo.trim(),
-        matricula: personForm.matricula.trim().toUpperCase(),
-        setor_trabalho: personForm.setor_trabalho.trim() || null,
-        eh_passageiro: personForm.eh_passageiro,
-        eh_motorista: personForm.eh_motorista,
-        id_rota_habitual: personForm.id_rota_habitual ? Number(personForm.id_rota_habitual) : null,
-      };
+      const cleanMatricula = personForm.matricula.trim().toUpperCase();
       if (personModal.editing) {
-        await onibusApi.updatePessoa(personModal.editing.id_pessoa, payload);
-        setNotice(`Cadastro de "${payload.nome_completo}" atualizado.`);
+        await onibusApi.updatePessoa(personModal.editing.id_pessoa, {
+          nome_completo: personForm.nome_completo.trim(),
+          matricula: cleanMatricula,
+          setor_trabalho: personForm.setor_trabalho.trim() || null,
+          eh_passageiro: personForm.eh_passageiro,
+          eh_motorista: personForm.eh_motorista,
+          id_rota_habitual: personForm.id_rota_habitual ? Number(personForm.id_rota_habitual) : null,
+        });
+        setNotice(`Cadastro de "${personForm.nome_completo.trim()}" atualizado.`);
       } else {
-        await onibusApi.createPessoa(payload);
-        setNotice(`"${payload.nome_completo}" cadastrado(a) com sucesso.`);
+        const created = await onibusApi.createPessoa({
+          nome_completo: personForm.nome_completo.trim(),
+          matricula: cleanMatricula || null,
+          setor_trabalho: personForm.setor_trabalho.trim() || null,
+          eh_passageiro: personForm.eh_passageiro,
+          eh_motorista: personForm.eh_motorista,
+          id_rota_habitual: personForm.id_rota_habitual ? Number(personForm.id_rota_habitual) : null,
+        });
+        setNotice(`"${created.nome_completo}" cadastrado(a) com matrícula ${created.matricula}.`);
       }
       setPersonModal({ open: false, editing: null });
       await loadPeople();
@@ -333,33 +339,13 @@ export function OnibusPessoasPage({ canAdmin, onNavigate }: Props) {
 
   return (
     <div className={cx(styles, commonStyles, "portal-page page-stack onibus-page")}>
-      <div className={cx(styles, commonStyles, "breadcrumb")}>
-        <span>RH</span>
-        <span>/</span>
-        <span>Controle do Ônibus</span>
-        <span>/</span>
-        <strong>Colaboradores e motoristas</strong>
-      </div>
-
       <header className={cx(styles, commonStyles, "page-heading-row page-header")}>
         <div>
-          <p className={cx(styles, commonStyles, "eyebrow")}>CONTROLE DO ÔNIBUS · PESSOAS</p>
           <h1>Colaboradores e motoristas</h1>
           <p className={cx(styles, commonStyles, "page-lead")}>
-            Mantenha a lista de passageiros e motoristas autorizados, defina o PIN reserva dos motoristas e importe planilhas do RH.
+            Mantenha a lista de passageiros e motoristas autorizados, cadastre biometria facial (LGPD), defina o PIN reserva dos motoristas e importe planilhas do RH.
           </p>
         </div>
-        {canAdmin && (
-          <div className={cx(styles, commonStyles, "header-actions")}>
-            <button
-              type="button"
-              className={cx(styles, commonStyles, "button button-secondary")}
-              onClick={() => onNavigate("/rh/onibus/cadastros")}
-            >
-              Ônibus, rotas e terminais
-            </button>
-          </div>
-        )}
       </header>
 
       <section className={cx(styles, commonStyles, "summary-strip")} aria-label="Resumo da lista atual">
@@ -683,18 +669,21 @@ export function OnibusPessoasPage({ canAdmin, onNavigate }: Props) {
 
               <div className={cx(styles, commonStyles, "field-grid-two")}>
                 <label className={cx(styles, commonStyles, "form-field")}>
-                  Matrícula *
+                  {personModal.editing ? "Matrícula *" : "Matrícula (opcional)"}
                   <input
                     type="text"
-                    required
-                    minLength={1}
+                    required={Boolean(personModal.editing)}
+                    minLength={personModal.editing ? 1 : undefined}
                     maxLength={30}
                     value={personForm.matricula}
                     onChange={(event) =>
                       setPersonForm((prev) => ({ ...prev, matricula: event.target.value.toUpperCase() }))
                     }
-                    placeholder="Ex.: COL-101"
+                    placeholder={personModal.editing ? "Ex.: ONB-0001" : "Deixe vazio para gerar (ex.: ONB-0001)"}
                   />
+                  {!personModal.editing && (
+                    <small>Se deixar em branco, o sistema gera automaticamente.</small>
+                  )}
                 </label>
 
                 <label className={cx(styles, commonStyles, "form-field")}>
@@ -738,18 +727,22 @@ export function OnibusPessoasPage({ canAdmin, onNavigate }: Props) {
               </div>
 
               <label className={cx(styles, commonStyles, "form-field")}>
-                Rota habitual (opcional)
+                Horário principal de embarque (opcional)
                 <select
                   value={personForm.id_rota_habitual}
                   onChange={(event) => setPersonForm((prev) => ({ ...prev, id_rota_habitual: event.target.value }))}
                 >
-                  <option value="">Sem rota habitual definida</option>
+                  <option value="">Sem horário principal definido</option>
                   {rotas.map((rota) => (
                     <option key={rota.id_rota} value={String(rota.id_rota)}>
+                      {rota.horario_previsto ? `${rota.horario_previsto} · ` : ""}
                       {rota.nome}{rota.ativo ? "" : " (inativa)"}
                     </option>
                   ))}
                 </select>
+                <small>
+                  Serve apenas como dica nas sugestões de Pendências. O colaborador embarca normalmente em qualquer horário (ida e volta).
+                </small>
               </label>
 
               <div className={cx(styles, commonStyles, "modal-actions")}>

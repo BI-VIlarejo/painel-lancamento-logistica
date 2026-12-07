@@ -984,6 +984,10 @@ function TripListView({
     void loadViagens();
   }, [loadViagens]);
 
+  const hasMultipleBuses = veiculos.length > 1;
+  const activeBuses = veiculos.filter((v) => v.ativo);
+  const singleActiveBus = activeBuses.length === 1 ? activeBuses[0] : null;
+
   const applyRange = (nextDe: string, nextAte: string) => {
     setDe(nextDe);
     setAte(nextAte);
@@ -1162,23 +1166,25 @@ function TripListView({
                 }}
               />
             </label>
-            <label className={cx(styles, commonStyles, "select-field")}>
-              <span>Ônibus</span>
-              <select
-                value={idVeiculo}
-                onChange={(e) => {
-                  setIdVeiculo(e.target.value);
-                  setOffset(0);
-                }}
-              >
-                <option value="">Todos</option>
-                {veiculos.map((v) => (
-                  <option key={v.id_veiculo} value={v.id_veiculo}>
-                    {v.nome}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {hasMultipleBuses && (
+              <label className={cx(styles, commonStyles, "select-field")}>
+                <span>Ônibus</span>
+                <select
+                  value={idVeiculo}
+                  onChange={(e) => {
+                    setIdVeiculo(e.target.value);
+                    setOffset(0);
+                  }}
+                >
+                  <option value="">Todos</option>
+                  {veiculos.map((v) => (
+                    <option key={v.id_veiculo} value={v.id_veiculo}>
+                      {v.nome}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className={cx(styles, commonStyles, "select-field")}>
               <span>Rota</span>
               <select
@@ -1363,24 +1369,31 @@ function TripListView({
               <div className={cx(styles, commonStyles, "info-box")}>
                 Use quando o terminal estiver sem bateria, em manutenção ou ausente. Após abrir, a supervisão poderá lançar os embarques manualmente nesta viagem.
               </div>
-              <div className={cx(styles, commonStyles, "field-grid-two")}>
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  <span>Ônibus</span>
-                  <select
-                    required
-                    value={openVeiculoId}
-                    onChange={(e) => setOpenVeiculoId(e.target.value)}
-                  >
-                    <option value="">Selecione...</option>
-                    {veiculos
-                      .filter((v) => v.ativo)
-                      .map((v) => (
+              <div className={cx(styles, commonStyles, singleActiveBus ? "" : "field-grid-two")}>
+                {singleActiveBus ? (
+                  <div className={cx(styles, commonStyles, "selected-person-pill")}>
+                    <span>
+                      <strong>Ônibus:</strong> {singleActiveBus.nome}
+                      {singleActiveBus.placa ? ` (${singleActiveBus.placa})` : ""}
+                    </span>
+                  </div>
+                ) : (
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    <span>Ônibus</span>
+                    <select
+                      required
+                      value={openVeiculoId}
+                      onChange={(e) => setOpenVeiculoId(e.target.value)}
+                    >
+                      <option value="">Selecione...</option>
+                      {activeBuses.map((v) => (
                         <option key={v.id_veiculo} value={v.id_veiculo}>
                           {v.nome}
                         </option>
                       ))}
-                  </select>
-                </label>
+                    </select>
+                  </label>
+                )}
 
                 <label className={cx(styles, commonStyles, "form-field")}>
                   <span>Motorista</span>

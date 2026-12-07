@@ -6,6 +6,7 @@ import { AppShell } from "./layout/AppShell";
 import { navigate, usePathname } from "./router";
 import { AuthProvider, useAuth } from "./providers";
 import { LoadingState } from "../shared/components/LoadingState";
+import { OnibusWorkspaceShell } from "../features/onibus/components/OnibusWorkspaceShell";
 
 const LoginPage = lazy(() => import("../features/auth/pages/LoginPage").then((module) => ({ default: module.LoginPage })));
 const DeliveryHistoryPage = lazy(() => import("../features/deliveries/pages/DeliveryHistoryPage").then((module) => ({ default: module.DeliveryHistoryPage })));
@@ -136,19 +137,19 @@ function PortalApp() {
           : path === "/fretes/pagamentos" && canViewAggregatePayments
           ? <AggregatePaymentsPage canExport={canExportAggregatePayments} canEditFreights={canCreateFreights && canViewFreights} onNavigate={navigate} />
           : path === "/rh/onibus" && canViewBus
-          ? <OnibusAgoraPage canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusAgoraPage canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/pendencias" && canManualBus
-          ? <OnibusPendenciasPage onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusPendenciasPage onNavigate={navigate} /></OnibusWorkspaceShell>
           : (path === "/rh/onibus/viagens" || Boolean(busTripMatch)) && canViewBus
-          ? <OnibusViagensPage codigoViagem={busTripMatch?.[1]} canAdmin={canAdminBus} canManual={canManualBus} canExport={canExportBus} onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusViagensPage codigoViagem={busTripMatch?.[1]} canAdmin={canAdminBus} canManual={canManualBus} canExport={canExportBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/indicadores" && canViewBus
-          ? <OnibusIndicadoresPage canExport={canExportBus} onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusIndicadoresPage canExport={canExportBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/reconhecimento" && canViewBus
-          ? <OnibusReconhecimentoPage onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusReconhecimentoPage onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/cadastros" && canAdminBus
-          ? <OnibusCadastrosPage onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusCadastrosPage /></OnibusWorkspaceShell>
           : path === "/rh/onibus/pessoas" && (canViewBus || canAdminBus)
-          ? <OnibusPessoasPage canAdmin={canAdminBus} onNavigate={navigate} />
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusPessoasPage canAdmin={canAdminBus} /></OnibusWorkspaceShell>
           : path === "/cadastros" && (canManageCatalogs || canManageAccess)
           ? <RegistriesPage permissions={permissions} currentUserId={user.id_usuario} />
           : path === "/historico" && canView
@@ -185,24 +186,13 @@ function PortalApp() {
                     Pagamentos de transporte
                   </button>
                 )}
-                {canViewBus && currentPath !== "/rh/onibus" && (
-                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus")}>
-                    Controle do ônibus (Agora)
-                  </button>
-                )}
-                {canManualBus && currentPath !== "/rh/onibus/pendencias" && (
-                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus/pendencias")}>
-                    Pendências de reconhecimento
-                  </button>
-                )}
-                {(canViewBus || canAdminBus) && currentPath !== "/rh/onibus/pessoas" && (
-                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus/pessoas")}>
-                    Colaboradores do ônibus
-                  </button>
-                )}
-                {canAdminBus && currentPath !== "/rh/onibus/cadastros" && (
-                  <button className={cx(styles, commonStyles, "button button-secondary")} type="button" onClick={() => navigate("/rh/onibus/cadastros")}>
-                    Cadastros do ônibus
+                {(canViewBus || canManualBus || canAdminBus) && !currentPath.startsWith("/rh/onibus") && (
+                  <button
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    type="button"
+                    onClick={() => navigate(canViewBus ? "/rh/onibus" : canManualBus ? "/rh/onibus/pendencias" : "/rh/onibus/pessoas")}
+                  >
+                    Controle do Ônibus
                   </button>
                 )}
                 {canAccessFeedback && currentPath !== "/feedback" && (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
@@ -12,10 +12,6 @@ import type {
   OnibusTerminal,
   OnibusVeiculo,
 } from "../types";
-
-type Props = {
-  onNavigate: (path: string) => void;
-};
 
 type ActiveTab = "veiculos" | "rotas" | "terminais";
 type StatusFilter = "ACTIVE" | "INACTIVE" | "ALL";
@@ -45,8 +41,9 @@ const emptyRouteForm = (): RouteForm => ({
 });
 const emptyTerminalForm = (): TerminalForm => ({ apelido: "", id_veiculo: "" });
 
-export function OnibusCadastrosPage({ onNavigate }: Props) {
-  const [tab, setTab] = useState<ActiveTab>("veiculos");
+export function OnibusCadastrosPage() {
+  const [tab, setTab] = useState<ActiveTab>("rotas");
+  const didAutoPickTabRef = useRef(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ACTIVE");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -93,6 +90,12 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
       setVeiculos(busList);
       setRotas(routeList);
       setTerminais(terminalList);
+      if (!didAutoPickTabRef.current) {
+        didAutoPickTabRef.current = true;
+        if (!busList.some((item) => item.ativo)) {
+          setTab("veiculos");
+        }
+      }
     } catch (error: unknown) {
       setLoadError(messageFromApiError(error));
     } finally {
@@ -220,6 +223,19 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
     setRouteModal({ open: true, editing: item });
   };
 
+  const openRouteDuplicate = (item: OnibusRota) => {
+    setFormError("");
+    const baseName = item.nome.replace(/\s*[·\-–]?\s*\b\d{2}:\d{2}\b\s*$/, "").trim();
+    setRouteForm({
+      nome: baseName ? `${baseName} · ` : item.nome,
+      sentido_padrao: item.sentido_padrao,
+      horario_previsto: "",
+      distancia_km: String(item.distancia_km).replace(".", ","),
+      pontos: item.pontos ?? "",
+    });
+    setRouteModal({ open: true, editing: null });
+  };
+
   const submitRoute = async (event: FormEvent) => {
     event.preventDefault();
     setFormError("");
@@ -257,7 +273,10 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
 
   const openTerminalCreate = () => {
     setFormError("");
-    setTerminalForm(emptyTerminalForm());
+    setTerminalForm({
+      apelido: "",
+      id_veiculo: activeBuses.length === 1 ? String(activeBuses[0].id_veiculo) : "",
+    });
     setTerminalModal({ open: true, editing: null });
   };
 
@@ -357,30 +376,12 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
 
   return (
     <div className={cx(styles, commonStyles, "portal-page page-stack onibus-page")}>
-      <div className={cx(styles, commonStyles, "breadcrumb")}>
-        <span>RH</span>
-        <span>/</span>
-        <span>Controle do Ônibus</span>
-        <span>/</span>
-        <strong>Cadastros</strong>
-      </div>
-
       <header className={cx(styles, commonStyles, "page-heading-row page-header")}>
         <div>
-          <p className={cx(styles, commonStyles, "eyebrow")}>CONTROLE DO ÔNIBUS · CADASTROS</p>
           <h1>Ônibus, rotas e terminais</h1>
           <p className={cx(styles, commonStyles, "page-lead")}>
-            Cadastre os veículos da frota, os horários e distâncias das rotas para o cálculo de KM e os celulares fixos que operam no embarque.
+            Gerencie as rotas (horários e distâncias em KM), os celulares fixos pareados e os dados do ônibus.
           </p>
-        </div>
-        <div className={cx(styles, commonStyles, "header-actions")}>
-          <button
-            type="button"
-            className={cx(styles, commonStyles, "button button-secondary")}
-            onClick={() => onNavigate("/rh/onibus/pessoas")}
-          >
-            Colaboradores e motoristas
-          </button>
         </div>
       </header>
 
@@ -430,20 +431,6 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
         <button
           type="button"
           role="tab"
-          aria-selected={tab === "veiculos"}
-          className={cx(styles, commonStyles, `tab-btn${tab === "veiculos" ? " tab-btn-active" : ""}`)}
-          onClick={() => { setTab("veiculos"); setSearch(""); }}
-        >
-          <span className={cx(styles, commonStyles, "tab-btn-copy")}>
-            <strong>Ônibus</strong>
-            <small>Frota, placas e capacidade</small>
-          </span>
-          <span className={cx(styles, commonStyles, "tab-count")}>{activeBuses.length}</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
           aria-selected={tab === "rotas"}
           className={cx(styles, commonStyles, `tab-btn${tab === "rotas" ? " tab-btn-active" : ""}`)}
           onClick={() => { setTab("rotas"); setSearch(""); }}
@@ -467,6 +454,20 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
             <small>Celulares fixos e códigos de pareamento</small>
           </span>
           <span className={cx(styles, commonStyles, "tab-count")}>{activeTerminals.length}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "veiculos"}
+          className={cx(styles, commonStyles, `tab-btn${tab === "veiculos" ? " tab-btn-active" : ""}`)}
+          onClick={() => { setTab("veiculos"); setSearch(""); }}
+        >
+          <span className={cx(styles, commonStyles, "tab-btn-copy")}>
+            <strong>Ônibus</strong>
+            <small>Placa e capacidade</small>
+          </span>
+          <span className={cx(styles, commonStyles, "tab-count")}>{activeBuses.length}</span>
         </button>
       </div>
 
@@ -654,6 +655,13 @@ export function OnibusCadastrosPage({ onNavigate }: Props) {
                       </td>
                       <td>
                         <div className={cx(styles, commonStyles, "row-actions")}>
+                          <button
+                            type="button"
+                            className={cx(styles, commonStyles, "table-action")}
+                            onClick={() => openRouteDuplicate(item)}
+                          >
+                            Duplicar
+                          </button>
                           <button
                             type="button"
                             className={cx(styles, commonStyles, "table-action")}

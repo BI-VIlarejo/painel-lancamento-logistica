@@ -79,8 +79,8 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
     };
   }, [fetchPainel]);
 
-  const toggleExpand = (idViagem: number) => {
-    setExpandedTrips((prev) => ({ ...prev, [idViagem]: !prev[idViagem] }));
+  const toggleExpand = (idViagem: number, currentExpanded: boolean) => {
+    setExpandedTrips((prev) => ({ ...prev, [idViagem]: !currentExpanded }));
   };
 
   if (loading && !painel) {
@@ -226,7 +226,7 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
         ) : (
           <div className={cx(styles, commonStyles, "trip-card-list")}>
             {openTrips.map((trip) => {
-              const expanded = Boolean(expandedTrips[trip.id_viagem]);
+              const expanded = expandedTrips[trip.id_viagem] ?? openTrips.length === 1;
               return (
                 <article className={cx(styles, commonStyles, "trip-card")} key={trip.codigo_viagem}>
                   <div className={cx(styles, commonStyles, "trip-card-header")}>
@@ -280,7 +280,7 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                         className={cx(styles, commonStyles, "button button-secondary")}
                         type="button"
                         aria-expanded={expanded}
-                        onClick={() => toggleExpand(trip.id_viagem)}
+                        onClick={() => toggleExpand(trip.id_viagem, expanded)}
                       >
                         {expanded ? "Ocultar lista" : "Ver a bordo"}
                       </button>

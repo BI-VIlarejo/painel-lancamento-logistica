@@ -24,6 +24,7 @@ type AppNavItem = {
   label: string;
   visible: boolean;
   path?: string;
+  matchPrefix?: string;
   icon?: ReactNode;
   children?: AppNavItem[];
   sectorCode?: string;
@@ -71,6 +72,9 @@ function filterNavigationBySector(items: AppNavItem[], selectedCodes: string[], 
 }
 
 function isNavigationItemActive(item: AppNavItem, path: string): boolean {
+  if (item.matchPrefix && (path === item.matchPrefix || path.startsWith(`${item.matchPrefix}/`))) {
+    return true;
+  }
   return item.path === path || Boolean(item.children?.some((child) => isNavigationItemActive(child, path)));
 }
 
@@ -272,59 +276,11 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
       children: [
         {
           id: "rh-bus",
+          path: canViewBus ? "/rh/onibus" : canManualBus ? "/rh/onibus/pendencias" : "/rh/onibus/pessoas",
+          matchPrefix: "/rh/onibus",
           label: "Controle do Ônibus",
           visible: canViewBus || canAdminBus || canManualBus,
-          children: [
-            {
-              id: "onibus-agora",
-              path: "/rh/onibus",
-              label: "Agora",
-              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 7.5v4.5l3 2" /></svg>,
-            },
-            {
-              id: "onibus-pendencias",
-              path: "/rh/onibus/pendencias",
-              label: "Pendências de reconhecimento",
-              visible: canManualBus,
-              icon: <svg viewBox="0 0 24 24"><path d="M12 4 3.5 19h17L12 4Z" /><path d="M12 10v4M12 16.8h.01" /></svg>,
-            },
-            {
-              id: "onibus-viagens",
-              path: "/rh/onibus/viagens",
-              label: "Viagens",
-              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><path d="M4.5 7.5A8 8 0 1 1 4 13M4 4v4h4M12 7v5l3 2" /></svg>,
-            },
-            {
-              id: "onibus-indicadores",
-              path: "/rh/onibus/indicadores",
-              label: "Indicadores",
-              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-7" /><path d="M16 6h3v3" /></svg>,
-            },
-            {
-              id: "onibus-reconhecimento",
-              path: "/rh/onibus/reconhecimento",
-              label: "Reconhecimento",
-              visible: canViewBus && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" /><circle cx="12" cy="10.5" r="2.5" /><path d="M8.5 16.5a3.8 3.8 0 0 1 7 0" /></svg>,
-            },
-            {
-              id: "onibus-pessoas",
-              path: "/rh/onibus/pessoas",
-              label: "Colaboradores e motoristas",
-              visible: (canViewBus || canAdminBus) && hasRhPermission(["ONIBUS:VER", "ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" /><path d="M3.5 19v-1.3A4.7 4.7 0 0 1 8.2 13h1.6a4.7 4.7 0 0 1 4.7 4.7V19M16 5.5a3 3 0 0 1 0 5.8M17 13h.5a3.7 3.7 0 0 1 3.7 3.7V19" /></svg>,
-            },
-            {
-              id: "onibus-cadastros",
-              path: "/rh/onibus/cadastros",
-              label: "Ônibus, rotas e terminais",
-              visible: canAdminBus && hasRhPermission(["ONIBUS:ADMINISTRAR"]),
-              icon: <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="2" /><path d="M4 11h16M7 17v2M17 17v2M8 14h.01M16 14h.01" /></svg>,
-            },
-          ],
+          icon: <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="2" /><path d="M4 11h16M7 17v2M17 17v2M8 14h.01M16 14h.01" /></svg>,
         },
       ],
     },
@@ -554,12 +510,12 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
             <a
               className={cx(styles, commonStyles, `disclosure-link${active ? " disclosure-link-active" : ""}`)}
               href={item.path}
-              aria-current={path === item.path ? "page" : undefined}
+              aria-current={active ? "page" : undefined}
               onClick={(event) => navigate(event, item.path!)}
             >
               {item.icon && <span className={cx(styles, commonStyles, "disclosure-link-icon")} aria-hidden="true">{item.icon}</span>}
               <span>{item.label}</span>
-              {path === item.path && <span className={cx(styles, commonStyles, "disclosure-current-indicator")} aria-hidden="true" />}
+              {active && <span className={cx(styles, commonStyles, "disclosure-current-indicator")} aria-hidden="true" />}
             </a>
           </li>
         );
