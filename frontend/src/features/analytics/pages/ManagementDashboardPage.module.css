@@ -56,7 +56,7 @@
 .goal-editor > p { margin: 0; }
 
 .manager-filter-card { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; gap: 12px; padding: 15px; border: 1px solid var(--ui-border); border-radius: var(--ui-card-radius); background: #fff; box-shadow: var(--ui-card-shadow); }
-.manager-dashboard-filter-card { grid-template-columns: minmax(125px, .8fr) minmax(125px, .8fr) minmax(170px, 1.15fr) minmax(160px, 1fr) auto; }
+.manager-dashboard-filter-card { grid-template-columns: minmax(118px, .8fr) minmax(118px, .8fr) minmax(150px, 1.1fr) minmax(145px, 1fr) minmax(145px, 1fr) auto; }
 .manager-filter-card :global(.filter-control) { min-width: 0; }
 .manager-filter-card :global(.filter-control) input,
 .manager-filter-card :global(.filter-control) select { box-sizing: border-box; width: 100%; min-width: 0; height: var(--ui-control-height); padding: 0 10px; border-color: var(--ui-border-strong); border-radius: var(--ui-control-radius); font-size: 13px; }
@@ -217,12 +217,17 @@
   .manager-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
+@container workspace (max-width: 1180px) {
+  .manager-dashboard-filter-card { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 @container workspace (max-width: 1100px) {
-  .manager-filter-card, .manager-dashboard-filter-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .manager-dashboard-filter-card .manager-reset-button { grid-column: 1 / -1; justify-self: start; }
+  .manager-filter-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @container workspace (max-width: 900px) {
+  .manager-dashboard-filter-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .manager-dashboard-filter-card .manager-reset-button { grid-column: 1 / -1; justify-self: start; }
   .manager-overview-grid, .manager-analysis-grid { grid-template-columns: minmax(0, 1fr); }
   .composition-body { padding-top: 20px; padding-bottom: 20px; }
 }
@@ -248,7 +253,7 @@
   .manager-filter-card { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px; padding: 12px; }
   .manager-filter-card :global(.filter-control) { min-width: 0; }
   .manager-filter-card :global(.filter-control:nth-child(3)) { grid-column: 1 / -1; }
-  .manager-reset-button { grid-column: 1 / -1; width: 100%; }
+  .manager-reset-button, .manager-dashboard-filter-card .manager-reset-button { grid-column: 1 / -1; width: 100%; justify-self: stretch; }
   .manager-filter-note { grid-column: 1 / -1; margin: 0; line-height: 1.45; }
   .methodology-details summary { min-height: 46px; padding: 0 12px; font-size: 12px; }
   .methodology-toggle-label, .methodology-toggle-label-open { font-size: 11px; }

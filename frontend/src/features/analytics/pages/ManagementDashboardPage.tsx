@@ -7,8 +7,18 @@ import { analyticsApi } from "../api";
 import type { DashboardGoal, DashboardLocality, DashboardResponse, DashboardTrendPoint } from "../types";
 import { catalogsApi } from "../../catalogs/api";
 import type { LocalityCatalogItem } from "../../deliveries/types";
-import { deliveryTransportLabel, nonDeliveryReasonGroupLabel } from "../../deliveries/classifications";
-import type { DeliveryTransportType, NonDeliveryReasonGroup } from "../../deliveries/classifications";
+import {
+  deliveryTransportLabel,
+  matchesOccurrenceSector,
+  nonDeliveryReasonGroupLabel,
+  occurrenceSectorFilters,
+  occurrenceSectorLabel,
+} from "../../deliveries/classifications";
+import type {
+  DeliveryTransportType,
+  NonDeliveryReasonGroup,
+  OccurrenceSectorFilter,
+} from "../../deliveries/classifications";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { DashboardDetailDialog } from "./DashboardDetailDialog";
 import type { DashboardDetailSelection } from "./DashboardDetailDialog";
@@ -314,6 +324,7 @@ export function ManagementDashboardPage() {
   const [toDate, setToDate] = useState(() => localDate(new Date()));
   const [localityId, setLocalityId] = useState("");
   const [transportType, setTransportType] = useState<"" | DeliveryTransportType>("");
+  const [occurrenceSector, setOccurrenceSector] = useState<"" | OccurrenceSectorFilter>("");
   const [localities, setLocalities] = useState<LocalityCatalogItem[]>([]);
   const [localitiesLoading, setLocalitiesLoading] = useState(true);
   const [data, setData] = useState<DashboardResponse | null>(null);
@@ -468,6 +479,18 @@ export function ManagementDashboardPage() {
     });
   }, [data, feedbackAvailable, localities, localityId]);
   const orderedLocalityPerformance = useMemo(() => sortLocalities(localityPerformance, localitySort), [localityPerformance, localitySort]);
+  const filteredReasonGroups = useMemo(
+    () => (data?.por_grupo_motivo ?? []).filter((group) => matchesOccurrenceSector(group.grupo_motivo, occurrenceSector)),
+    [data, occurrenceSector],
+  );
+  const filteredReasons = useMemo(
+    () => (data?.por_motivo ?? []).filter((reason) => matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector)),
+    [data, occurrenceSector],
+  );
+  const filteredOccurrenceTotal = useMemo(
+    () => filteredReasons.reduce((total, reason) => total + reason.quantidade, 0),
+    [filteredReasons],
+  );
   const currentGoalValue = goal?.valor_percentual ?? null;
   const currentRate = goalRate(goalDashboard, goalScope);
   const goalReached = currentGoalValue !== null && currentRate !== null && currentRate >= currentGoalValue;
@@ -476,6 +499,7 @@ export function ManagementDashboardPage() {
     setToDate(localDate(new Date()));
     setLocalityId("");
     setTransportType("");
+    setOccurrenceSector("");
   }
 
   async function saveGoal(event: FormEvent<HTMLFormElement>) {
@@ -535,8 +559,9 @@ export function ManagementDashboardPage() {
         <label className={cx(styles, commonStyles, "filter-control")}><span>Data final</span><input type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} /></label>
         <label className={cx(styles, commonStyles, "filter-control")}><span>Loja / localidade</span><select value={localityId} disabled={localitiesLoading || Boolean(catalogError)} onChange={(event) => setLocalityId(event.target.value)}><option value="">{localitiesLoading ? "Carregando localidades..." : "Todas as localidades ativas"}</option>{localities.map((locality) => <option key={locality.id_localidade} value={locality.id_localidade}>{locality.nome_localidade}</option>)}</select></label>
         <label className={cx(styles, commonStyles, "filter-control")}><span>Tipo de entrega</span><select value={transportType} onChange={(event) => setTransportType(event.target.value as "" | DeliveryTransportType)}><option value="">Próprias e terceirizadas</option><option value="PROPRIA">Entregas próprias</option><option value="TERCEIRIZADA">Entregas terceirizadas</option></select></label>
+        <label className={cx(styles, commonStyles, "filter-control")}><span>Setor da ocorrência</span><select value={occurrenceSector} onChange={(event) => setOccurrenceSector(event.target.value as "" | OccurrenceSectorFilter)}><option value="">Todos os setores</option>{occurrenceSectorFilters.map((sector) => <option key={sector.value} value={sector.value}>{sector.label}</option>)}</select></label>
         <button className={cx(styles, commonStyles, "manager-reset-button")} type="button" onClick={resetFilters}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6.5A6.5 6.5 0 1 1 3.6 11" /><path d="M4 3.8v3.5h3.5" /></svg><span>Limpar filtros</span></button>
-        <span className={cx(styles, commonStyles, "manager-filter-note")}>O tipo da equipe filtra todos os indicadores junto com o período e a localidade.</span>
+        <span className={cx(styles, commonStyles, "manager-filter-note")}>O tipo da equipe filtra todos os indicadores junto com o período e a localidade. O setor da ocorrência filtra os motivos e grupos exibidos (Transporte reúne frota própria, agregados e terceirizados).</span>
       </section>
 
       <details className={cx(styles, commonStyles, "methodology-details")}>
@@ -550,6 +575,7 @@ export function ManagementDashboardPage() {
           <p><strong>Volumes por pessoa:</strong> as quantidades são o resultado das equipes em que a pessoa participou. Elas aparecem para cada integrante e não devem ser somadas entre pessoas.</p>
           <p><strong>Motivos por pessoa:</strong> mostram as ocorrências das equipes em que a pessoa trabalhou; cada ocorrência aparece para todos os integrantes e não indica responsabilidade individual. Os motivos ainda não alteram o score de atendimento.</p>
           <p><strong>Motivos:</strong> cada item identifica se pertence a entregas ou coletas; os percentuais usam os volumes da própria operação e o detalhe mostra somente essa operação.</p>
+          <p><strong>Setor da ocorrência:</strong> filtra os gráficos e detalhamentos de motivos entre Logística, Transporte (frota própria, agregados e terceirizados) e Lojas, mantendo os totais gerais da operação.</p>
           <p><strong>Tipo de entrega:</strong> é calculado pela classificação das pessoas da equipe. Equipes antigas sem classificação aparecem separadas; equipes antigas mistas são identificadas como mistas.</p>
           <p><strong>Status:</strong> indica se o cadastro da pessoa está ativo ou inativo; não representa uma faixa de desempenho.</p>
           {!feedbackAvailable && <p><strong>Feedback:</strong> elogios e reclamações aparecem quando as tabelas opcionais de feedback estiverem disponíveis no banco.</p>}
@@ -614,16 +640,16 @@ export function ManagementDashboardPage() {
 
       <div className={cx(styles, commonStyles, "manager-analysis-grid")}>
         <section className={cx(styles, commonStyles, "manager-panel")}>
-          <div className={cx(styles, commonStyles, "manager-panel-heading")}><div><h2>Não realizadas por grupo de motivo</h2><p>Percentual das não realizadas e incidência no total</p></div><span>{loading ? "—" : `${data?.por_grupo_motivo.length ?? 0} grupos`}</span></div>
-          {!loading && !!data?.por_grupo_motivo.length && <ReasonPercentageGuide kind="grupo" />}
-          {loading ? <div className={cx(styles, commonStyles, "manager-empty")}>Carregando grupos...</div> : !data?.por_grupo_motivo.length ? <div className={cx(styles, commonStyles, "manager-empty")}>Nenhuma ocorrência de não realização.</div> : <HorizontalBarChart
-            items={[...data.por_grupo_motivo].sort((a, b) => b.quantidade - a.quantidade).map((group) => ({ key: `${group.tipo_operacao}:${group.grupo_motivo ?? "unclassified"}`, label: `${operationLabel(group.tipo_operacao)} · ${reasonGroupLabel(group.grupo_motivo)}`, value: group.quantidade, valueLabel: countFormat.format(group.quantidade), detail: `${rateLabel(group.percentual_das_nao_realizadas)} das ${operationLabel(group.tipo_operacao).toLowerCase()}s não realizadas · ${rateLabel(group.incidencia_sobre_total)} do total dessa operação` }))}
-            scaleMax={Math.max(1, ...data.por_grupo_motivo.map((group) => group.quantidade))}
+          <div className={cx(styles, commonStyles, "manager-panel-heading")}><div><h2>Não realizadas por grupo de motivo</h2><p>Percentual das não realizadas e incidência no total</p></div><span>{loading ? "—" : occurrenceSector ? `${countFormat.format(filteredOccurrenceTotal)} ocorrências · ${occurrenceSectorLabel(occurrenceSector)}` : `${filteredReasonGroups.length} grupos`}</span></div>
+          {!loading && !!filteredReasonGroups.length && <ReasonPercentageGuide kind="grupo" />}
+          {loading ? <div className={cx(styles, commonStyles, "manager-empty")}>Carregando grupos...</div> : !filteredReasonGroups.length ? <div className={cx(styles, commonStyles, "manager-empty")}>{occurrenceSector ? `Nenhuma ocorrência do setor ${occurrenceSectorLabel(occurrenceSector)} neste período.` : "Nenhuma ocorrência de não realização."}</div> : <HorizontalBarChart
+            items={[...filteredReasonGroups].sort((a, b) => b.quantidade - a.quantidade).map((group) => ({ key: `${group.tipo_operacao}:${group.grupo_motivo ?? "unclassified"}`, label: `${operationLabel(group.tipo_operacao)} · ${reasonGroupLabel(group.grupo_motivo)}`, value: group.quantidade, valueLabel: countFormat.format(group.quantidade), detail: `${rateLabel(group.percentual_das_nao_realizadas)} das ${operationLabel(group.tipo_operacao).toLowerCase()}s não realizadas · ${rateLabel(group.incidencia_sobre_total)} do total dessa operação` }))}
+            scaleMax={Math.max(1, ...filteredReasonGroups.map((group) => group.quantidade))}
             valueName="Quantidade de não realizadas por grupo de motivo e operação"
             onSelect={(bar) => {
               const [operation, ...groupParts] = bar.key.split(":");
               const groupName = groupParts.join(":");
-              const group = data.por_grupo_motivo.find((item) => item.tipo_operacao === operation && (item.grupo_motivo ?? "unclassified") === groupName);
+              const group = filteredReasonGroups.find((item) => item.tipo_operacao === operation && (item.grupo_motivo ?? "unclassified") === groupName);
               if (group) setDetailSelection({ kind: "reason-group", title: `${operationLabel(group.tipo_operacao)} · ${reasonGroupLabel(group.grupo_motivo)}`, group });
             }}
           />}
@@ -637,15 +663,15 @@ export function ManagementDashboardPage() {
       </div>
 
       <section className={cx(styles, commonStyles, "manager-panel")}>
-        <div className={cx(styles, commonStyles, "manager-panel-heading")}><div><h2>Não realizadas por motivo</h2><p>Quantidade, grupo associado e participação nas entregas e coletas do período</p></div><span>{loading ? "—" : `${data?.por_motivo.length ?? 0} motivos`}</span></div>
-        {!loading && !!data?.por_motivo.length && <ReasonPercentageGuide kind="motivo" />}
-        {loading ? <div className={cx(styles, commonStyles, "manager-empty")}>Carregando motivos...</div> : !data?.por_motivo.length ? <div className={cx(styles, commonStyles, "manager-empty")}>Nenhuma ocorrência de não realização.</div> : <HorizontalBarChart
-          items={[...data.por_motivo].sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR")).map((reason) => ({ key: `${reason.tipo_operacao}:${reason.id_motivo}`, label: `${operationLabel(reason.tipo_operacao)} · ${reason.motivo}`, value: reason.quantidade, valueLabel: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das ${operationLabel(reason.tipo_operacao).toLowerCase()}s não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total dessa operação` }))}
-          scaleMax={Math.max(1, ...data.por_motivo.map((reason) => reason.quantidade))}
+        <div className={cx(styles, commonStyles, "manager-panel-heading")}><div><h2>Não realizadas por motivo</h2><p>Quantidade, grupo associado e participação nas entregas e coletas do período</p></div><span>{loading ? "—" : occurrenceSector ? `${filteredReasons.length} motivos · ${countFormat.format(filteredOccurrenceTotal)} ocorrências (${occurrenceSectorLabel(occurrenceSector)})` : `${filteredReasons.length} motivos`}</span></div>
+        {!loading && !!filteredReasons.length && <ReasonPercentageGuide kind="motivo" />}
+        {loading ? <div className={cx(styles, commonStyles, "manager-empty")}>Carregando motivos...</div> : !filteredReasons.length ? <div className={cx(styles, commonStyles, "manager-empty")}>{occurrenceSector ? `Nenhuma ocorrência do setor ${occurrenceSectorLabel(occurrenceSector)} neste período.` : "Nenhuma ocorrência de não realização."}</div> : <HorizontalBarChart
+          items={[...filteredReasons].sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR")).map((reason) => ({ key: `${reason.tipo_operacao}:${reason.id_motivo}`, label: `${operationLabel(reason.tipo_operacao)} · ${reason.motivo}`, value: reason.quantidade, valueLabel: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das ${operationLabel(reason.tipo_operacao).toLowerCase()}s não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total dessa operação` }))}
+          scaleMax={Math.max(1, ...filteredReasons.map((reason) => reason.quantidade))}
           valueName="Quantidade de não realizadas por motivo e operação"
           onSelect={(bar) => {
             const [operation, id] = bar.key.split(":");
-            const reason = data.por_motivo.find((item) => item.tipo_operacao === operation && item.id_motivo === Number(id));
+            const reason = filteredReasons.find((item) => item.tipo_operacao === operation && item.id_motivo === Number(id));
             if (reason) setDetailSelection({ kind: "reason", title: `${operationLabel(reason.tipo_operacao)} · ${reason.motivo}`, reason });
           }}
         />}
@@ -745,6 +771,7 @@ export function ManagementDashboardPage() {
         localityDashboard={localityDetailDashboard}
         localityLoading={localityDetailLoading}
         localityError={localityDetailError}
+        occurrenceSector={occurrenceSector}
         onClose={() => setDetailSelection(null)}
       />
     </div>

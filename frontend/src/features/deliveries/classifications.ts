@@ -4,6 +4,7 @@ export type NonDeliveryReasonGroup =
   | "TRANSPORTE_TERCEIRIZADO"
   | "LOJA"
   | "LOGISTICA";
+export type OccurrenceSectorFilter = "LOGISTICA" | "TRANSPORTE" | "LOJAS";
 
 export const deliveryTransportTypes: Array<{ value: DeliveryTransportType; label: string }> = [
   { value: "PROPRIA", label: "Entregas próprias" },
@@ -17,10 +18,30 @@ export const nonDeliveryReasonGroups: Array<{ value: NonDeliveryReasonGroup; lab
   { value: "LOGISTICA", label: "Logística" },
 ];
 
+export const occurrenceSectorFilters: Array<{ value: OccurrenceSectorFilter; label: string }> = [
+  { value: "LOGISTICA", label: "Logística" },
+  { value: "TRANSPORTE", label: "Transporte" },
+  { value: "LOJAS", label: "Lojas" },
+];
+
 export function deliveryTransportLabel(value: DeliveryTransportType | null | undefined): string {
   return deliveryTransportTypes.find((item) => item.value === value)?.label ?? "Sem classificação";
 }
 
 export function nonDeliveryReasonGroupLabel(value: NonDeliveryReasonGroup | null | undefined): string {
   return nonDeliveryReasonGroups.find((item) => item.value === value)?.label ?? "Grupo pendente";
+}
+
+export function occurrenceSectorLabel(value: OccurrenceSectorFilter | "" | null | undefined): string {
+  return occurrenceSectorFilters.find((item) => item.value === value)?.label ?? "Todos os setores";
+}
+
+export function matchesOccurrenceSector(
+  group: string | null | undefined,
+  sector: OccurrenceSectorFilter | "" | null | undefined,
+): boolean {
+  if (!sector) return true;
+  if (sector === "LOGISTICA") return group === "LOGISTICA";
+  if (sector === "LOJAS") return group === "LOJA";
+  return group === "TRANSPORTE_PROPRIO" || group === "TRANSPORTE_TERCEIRIZADO";
 }

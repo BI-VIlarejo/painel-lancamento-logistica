@@ -2,6 +2,8 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import styles from "./DashboardDetailDialog.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
+import { matchesOccurrenceSector, occurrenceSectorLabel } from "../../deliveries/classifications";
+import type { OccurrenceSectorFilter } from "../../deliveries/classifications";
 import type {
   DashboardDeliveryType,
   DashboardLocality,
@@ -29,6 +31,7 @@ type Props = {
   localityDashboard: DashboardResponse | null;
   localityLoading: boolean;
   localityError: string;
+  occurrenceSector?: "" | OccurrenceSectorFilter;
   onClose: () => void;
 };
 
@@ -151,7 +154,15 @@ function DetailList({ title, note, items }: { title: string; note?: string; item
   </section>;
 }
 
-export function DashboardDetailDialog({ selection, dashboard, localityDashboard, localityLoading, localityError, onClose }: Props) {
+export function DashboardDetailDialog({
+  selection,
+  dashboard,
+  localityDashboard,
+  localityLoading,
+  localityError,
+  occurrenceSector = "",
+  onClose,
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const pageScrollPositionRef = useRef<{ left: number; top: number } | null>(null);
@@ -195,6 +206,8 @@ export function DashboardDetailDialog({ selection, dashboard, localityDashboard,
   const groupDriverSummaries = selection?.kind === "reason-group"
     ? driverReasonSummaries(relatedReasons)
     : [];
+  const localityReasons = (localityDashboard?.por_motivo ?? []).filter((reason) => matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector));
+  const sectorNoteSuffix = occurrenceSector ? ` Exibindo somente ocorrências do setor ${occurrenceSectorLabel(occurrenceSector)}.` : "";
 
   return <dialog
     ref={dialogRef}
@@ -250,18 +263,18 @@ export function DashboardDetailDialog({ selection, dashboard, localityDashboard,
           {localityLoading && <p className={cx(styles, commonStyles, "detail-loading")}>Carregando motivos e equipes da loja…</p>}
           {localityError && <p className={cx(styles, commonStyles, "detail-error")} role="alert">{localityError}</p>}
           {!localityLoading && localityDashboard && <>
-            <DetailList title="Motivos de entregas não realizadas" note="Percentual dentro das não realizadas de entrega e no total de entregas." items={[...localityDashboard.por_motivo].filter((reason) => reason.tipo_operacao === "ENTREGA")
+            <DetailList title="Motivos de entregas não realizadas" note={`Percentual dentro das não realizadas de entrega e no total de entregas.${sectorNoteSuffix}`} items={[...localityReasons].filter((reason) => reason.tipo_operacao === "ENTREGA")
               .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
               .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total` }))} />
-            <DetailList title="Motivos de coletas não realizadas" note="Percentual dentro das não realizadas de coleta e no total de coletas." items={[...localityDashboard.por_motivo].filter((reason) => reason.tipo_operacao === "COLETA")
+            <DetailList title="Motivos de coletas não realizadas" note={`Percentual dentro das não realizadas de coleta e no total de coletas.${sectorNoteSuffix}`} items={[...localityReasons].filter((reason) => reason.tipo_operacao === "COLETA")
               .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
               .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total` }))} />
-            <DetailList title="Motivos de entrega por motorista" note="Os registros são coletivos da equipe e não identificam quem causou a ocorrência." items={driverReasonSummaries(localityDashboard.por_motivo.filter((reason) => reason.tipo_operacao === "ENTREGA")).map((driver) => ({
+            <DetailList title="Motivos de entrega por motorista" note={`Os registros são coletivos da equipe e não identificam quem causou a ocorrência.${sectorNoteSuffix}`} items={driverReasonSummaries(localityReasons.filter((reason) => reason.tipo_operacao === "ENTREGA")).map((driver) => ({
               label: driver.nome,
               value: `${countFormat.format(driver.quantidade)} ocorrências`,
               detail: `Motivos: ${driver.motivos.map((reason) => `${reason.nome} (${countFormat.format(reason.quantidade)})`).join(" · ")} · Equipes: ${driver.equipes.join(", ")}`,
             }))} />
-            <DetailList title="Motivos de coleta por motorista" note="Os registros são coletivos da equipe e não identificam quem causou a ocorrência." items={driverReasonSummaries(localityDashboard.por_motivo.filter((reason) => reason.tipo_operacao === "COLETA")).map((driver) => ({
+            <DetailList title="Motivos de coleta por motorista" note={`Os registros são coletivos da equipe e não identificam quem causou a ocorrência.${sectorNoteSuffix}`} items={driverReasonSummaries(localityReasons.filter((reason) => reason.tipo_operacao === "COLETA")).map((driver) => ({
               label: driver.nome,
               value: `${countFormat.format(driver.quantidade)} ocorrências`,
               detail: `Motivos: ${driver.motivos.map((reason) => `${reason.nome} (${countFormat.format(reason.quantidade)})`).join(" · ")} · Equipes: ${driver.equipes.join(", ")}`,
@@ -322,12 +335,12 @@ export function DashboardDetailDialog({ selection, dashboard, localityDashboard,
             delivery={{ completed: selection.person.entregas_realizadas, notCompleted: selection.person.entregas_nao_realizadas }}
             collection={{ completed: selection.person.coletas_realizadas, notCompleted: selection.person.coletas_nao_realizadas }}
           />
-          <DetailList title="Motivos nas equipes · Entregas" note="Motivos associados às equipes em que a pessoa participou; não indicam culpa individual." items={[...selection.person.motivos_da_equipe]
-            .filter((reason) => reason.tipo_operacao === "ENTREGA")
+          <DetailList title="Motivos nas equipes · Entregas" note={`Motivos associados às equipes em que a pessoa participou; não indicam culpa individual.${sectorNoteSuffix}`} items={[...selection.person.motivos_da_equipe]
+            .filter((reason) => reason.tipo_operacao === "ENTREGA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector))
             .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
             .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: reasonGroupLabel(reason.grupo_motivo) }))} />
-          <DetailList title="Motivos nas equipes · Coletas" note="Motivos associados às equipes em que a pessoa participou; não indicam culpa individual." items={[...selection.person.motivos_da_equipe]
-            .filter((reason) => reason.tipo_operacao === "COLETA")
+          <DetailList title="Motivos nas equipes · Coletas" note={`Motivos associados às equipes em que a pessoa participou; não indicam culpa individual.${sectorNoteSuffix}`} items={[...selection.person.motivos_da_equipe]
+            .filter((reason) => reason.tipo_operacao === "COLETA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector))
             .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
             .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: reasonGroupLabel(reason.grupo_motivo) }))} />
         </>}
@@ -338,21 +351,21 @@ export function DashboardDetailDialog({ selection, dashboard, localityDashboard,
             delivery={{ completed: selection.deliveryType.entregas_realizadas, notCompleted: selection.deliveryType.entregas_nao_realizadas, records: selection.deliveryType.registros_entrega }}
             collection={{ completed: selection.deliveryType.coletas_realizadas, notCompleted: selection.deliveryType.coletas_nao_realizadas, records: selection.deliveryType.registros_coleta }}
           />
-          <DetailList title="Entregas por motorista" note="Volumes coletivos das equipes lideradas por cada motorista." items={[...(selection.deliveryType.motoristas ?? [])]
+          <DetailList title="Entregas por motorista" note={`Volumes coletivos das equipes lideradas por cada motorista.${sectorNoteSuffix}`} items={[...(selection.deliveryType.motoristas ?? [])]
             .sort((a, b) => b.entregas_planejadas - a.entregas_planejadas || a.nome.localeCompare(b.nome, "pt-BR"))
             .filter((driver) => driver.entregas_planejadas > 0)
             .map((driver) => ({
               label: driver.nome,
               value: `${countFormat.format(driver.entregas_realizadas)} realizadas · ${countFormat.format(driver.entregas_nao_realizadas)} não realizadas`,
-              detail: `${countFormat.format(driver.entregas_planejadas)} entregas · ${rateLabel(driver.entregas_planejadas ? (driver.entregas_realizadas / driver.entregas_planejadas) * 100 : null)} realizadas · Motivos: ${(driver.motivos ?? []).filter((reason) => reason.tipo_operacao === "ENTREGA").map((reason) => `${reason.motivo} (${countFormat.format(reason.quantidade)})`).join(" · ") || "nenhum registrado"}`,
+              detail: `${countFormat.format(driver.entregas_planejadas)} entregas · ${rateLabel(driver.entregas_planejadas ? (driver.entregas_realizadas / driver.entregas_planejadas) * 100 : null)} realizadas · Motivos: ${(driver.motivos ?? []).filter((reason) => reason.tipo_operacao === "ENTREGA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector)).map((reason) => `${reason.motivo} (${countFormat.format(reason.quantidade)})`).join(" · ") || "nenhum registrado"}`,
             }))} />
-          <DetailList title="Coletas por motorista" note="Volumes coletivos das equipes lideradas por cada motorista." items={[...(selection.deliveryType.motoristas ?? [])]
+          <DetailList title="Coletas por motorista" note={`Volumes coletivos das equipes lideradas por cada motorista.${sectorNoteSuffix}`} items={[...(selection.deliveryType.motoristas ?? [])]
             .sort((a, b) => b.coletas_planejadas - a.coletas_planejadas || a.nome.localeCompare(b.nome, "pt-BR"))
             .filter((driver) => driver.coletas_planejadas > 0)
             .map((driver) => ({
               label: driver.nome,
               value: `${countFormat.format(driver.coletas_realizadas)} realizadas · ${countFormat.format(driver.coletas_nao_realizadas)} não realizadas`,
-              detail: `${countFormat.format(driver.coletas_planejadas)} coletas · ${rateLabel(driver.coletas_planejadas ? (driver.coletas_realizadas / driver.coletas_planejadas) * 100 : null)} realizadas · Motivos: ${(driver.motivos ?? []).filter((reason) => reason.tipo_operacao === "COLETA").map((reason) => `${reason.motivo} (${countFormat.format(reason.quantidade)})`).join(" · ") || "nenhum registrado"}`,
+              detail: `${countFormat.format(driver.coletas_planejadas)} coletas · ${rateLabel(driver.coletas_planejadas ? (driver.coletas_realizadas / driver.coletas_planejadas) * 100 : null)} realizadas · Motivos: ${(driver.motivos ?? []).filter((reason) => reason.tipo_operacao === "COLETA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector)).map((reason) => `${reason.motivo} (${countFormat.format(reason.quantidade)})`).join(" · ") || "nenhum registrado"}`,
             }))} />
         </>}
 
@@ -368,10 +381,10 @@ export function DashboardDetailDialog({ selection, dashboard, localityDashboard,
             delivery={{ completed: selection.team.entregas_realizadas, notCompleted: selection.team.entregas_nao_realizadas }}
             collection={{ completed: selection.team.coletas_realizadas, notCompleted: selection.team.coletas_nao_realizadas }}
           />
-          <DetailList title="Motivos de entrega registrados para a equipe" note="As ocorrências são coletivas e não identificam quem causou o problema." items={[...(selection.team.motivos ?? [])].filter((reason) => reason.tipo_operacao === "ENTREGA")
+          <DetailList title="Motivos de entrega registrados para a equipe" note={`As ocorrências são coletivas e não identificam quem causou o problema.${sectorNoteSuffix}`} items={[...(selection.team.motivos ?? [])].filter((reason) => reason.tipo_operacao === "ENTREGA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector))
             .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
             .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total` }))} />
-          <DetailList title="Motivos de coleta registrados para a equipe" note="As ocorrências são coletivas e não identificam quem causou o problema." items={[...(selection.team.motivos ?? [])].filter((reason) => reason.tipo_operacao === "COLETA")
+          <DetailList title="Motivos de coleta registrados para a equipe" note={`As ocorrências são coletivas e não identificam quem causou o problema.${sectorNoteSuffix}`} items={[...(selection.team.motivos ?? [])].filter((reason) => reason.tipo_operacao === "COLETA" && matchesOccurrenceSector(reason.grupo_motivo, occurrenceSector))
             .sort((a, b) => b.quantidade - a.quantidade || a.motivo.localeCompare(b.motivo, "pt-BR"))
             .map((reason) => ({ label: reason.motivo, value: countFormat.format(reason.quantidade), detail: `${reasonGroupLabel(reason.grupo_motivo)} · ${rateLabel(reason.percentual_das_nao_realizadas)} das não realizadas · ${rateLabel(reason.incidencia_sobre_total)} do total` }))} />
         </>}
