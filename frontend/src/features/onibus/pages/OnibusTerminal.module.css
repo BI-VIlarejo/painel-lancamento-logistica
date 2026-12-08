@@ -4,6 +4,7 @@
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
   background: #f4f7fa;
   color: var(--brand-navy);
   user-select: none;
@@ -16,7 +17,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 18px;
+  padding: 20px 14px max(24px, env(safe-area-inset-bottom));
   background: #f4f7fa;
 }
 
@@ -251,7 +252,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 20px 18px 26px;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
   pointer-events: none;
 }
 
@@ -259,7 +260,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   pointer-events: auto;
 }
 
@@ -267,24 +268,28 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: rgba(17, 31, 52, 0.82);
+  min-width: 0;
+  max-width: calc(100% - 58px);
+  padding: 7px 13px;
+  border-radius: 16px;
+  background: rgba(17, 31, 52, 0.86);
   color: #fff;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 750;
+  line-height: 1.25;
 }
 
 .camera-countdown {
   display: inline-grid;
   width: 48px;
   height: 48px;
+  flex: 0 0 auto;
   place-items: center;
   border: 2px solid #fff;
   border-radius: 50%;
   background: rgba(17, 31, 52, 0.86);
   color: #fff;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -302,6 +307,11 @@
   border-radius: 50% / 46% 46% 54% 54%;
   box-shadow: 0 0 0 9999px rgba(13, 24, 41, 0.48);
   pointer-events: none;
+}
+
+.camera-oval-compact {
+  top: 41%;
+  height: min(41dvh, 300px);
 }
 
 .camera-oval-active {
@@ -348,6 +358,33 @@
 .camera-instruction-error {
   background: rgba(153, 27, 27, 0.96);
   border-color: rgba(252, 165, 165, 0.6);
+}
+
+.camera-progress-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(17, 31, 52, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.camera-progress-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.camera-progress-dot-active {
+  background: #fde047;
+  transform: scale(1.2);
+}
+
+.camera-progress-dot-done {
+  background: #4ade80;
 }
 
 .camera-primary-btn {
@@ -874,4 +911,102 @@
   color: var(--brand-navy);
   font-size: 13px;
   font-weight: 750;
+}
+
+@media (max-width: 640px) {
+  .kiosk-header {
+    padding: 11px 14px;
+    gap: 10px;
+  }
+
+  .kiosk-bus-info strong {
+    font-size: 15px;
+  }
+
+  .tap-screen {
+    padding: 14px 14px max(18px, env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+
+  .trip-status-card {
+    padding: 13px 14px;
+    gap: 10px;
+  }
+
+  .trip-status-copy strong {
+    font-size: 15.5px;
+  }
+
+  .giant-tap-button {
+    min-height: 170px;
+    padding: 20px 16px;
+    gap: 10px;
+  }
+
+  .giant-tap-icon {
+    width: 64px;
+    height: 64px;
+  }
+
+  .giant-tap-icon svg {
+    width: 32px;
+    height: 32px;
+  }
+
+  .flow-panel {
+    padding: 12px 12px max(18px, env(safe-area-inset-bottom));
+  }
+
+  .flow-card {
+    padding: 16px 14px;
+    gap: 13px;
+  }
+
+  .flow-card h2 {
+    font-size: 19px;
+  }
+
+  .kiosk-btn-primary,
+  .kiosk-btn-danger,
+  .kiosk-btn-secondary {
+    min-height: 46px;
+    font-size: 14px;
+    padding: 0 14px;
+  }
+
+  .camera-instruction {
+    font-size: 14.5px;
+    padding: 10px 14px;
+    max-width: 100%;
+  }
+
+  .camera-cancel-row {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .camera-primary-btn,
+  .camera-success-btn,
+  .camera-secondary-btn {
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 13.5px;
+  }
+}
+
+@media (max-height: 740px) {
+  .giant-tap-button {
+    min-height: 148px;
+    padding: 16px 14px;
+  }
+
+  .camera-oval {
+    top: 44%;
+    height: min(46dvh, 320px);
+  }
+
+  .camera-oval-compact {
+    top: 39%;
+    height: min(37dvh, 260px);
+  }
 }

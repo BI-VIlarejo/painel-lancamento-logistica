@@ -174,22 +174,23 @@ export const terminalApi = {
     });
   },
 
-  async identifyDriverPin(matricula: string, pin: string): Promise<OnibusTerminalDriverConfirmResponse> {
+  async identifyDriverPin(pin: string, matricula?: string): Promise<OnibusTerminalDriverConfirmResponse> {
     if (isDemoMode) {
       if (pin.length < 6) throw new ApiError("PIN inválido.", 401);
       return {
         reconhecido: true,
         id_pessoa: 1,
-        nome_completo: `Motorista ${matricula.toUpperCase()} (Demo)`,
+        nome_completo: matricula ? `Motorista ${matricula.toUpperCase()} (Demo)` : "Motorista Demo",
         metodo: "PIN",
         token_motorista: "demo-driver-token-60s",
         expira_em_segundos: 60,
         motivo: null,
       };
     }
+    const body = matricula?.trim() ? { matricula: matricula.trim(), pin } : { pin };
     return terminalFetch<OnibusTerminalDriverConfirmResponse>("/onibus/terminal/motorista-pin", {
       method: "POST",
-      body: { matricula, pin },
+      body,
     });
   },
 

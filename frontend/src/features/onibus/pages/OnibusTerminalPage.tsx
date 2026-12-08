@@ -5,10 +5,10 @@ import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import {
-  analyzeVideoFrame,
   captureTwoConsecutiveReadings,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
+  runAutoEnrollmentLoop,
   startFrontCamera,
   stopCameraStream,
 } from "../faceEngine";
@@ -125,7 +125,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [driverPurpose, setDriverPurpose] = useState<DriverPurpose>("OPEN");
   const [driverAuth, setDriverAuth] = useState<DriverAuthState | null>(null);
   const [driverFailCount, setDriverFailCount] = useState(0);
-  const [driverMatricula, setDriverMatricula] = useState("");
   const [driverPin, setDriverPin] = useState("");
   const [flowError, setFlowError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -147,6 +146,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [registerSamples, setRegisterSamples] = useState<RegisterSample[]>([]);
   const [registerLiveQuality, setRegisterLiveQuality] = useState<FaceFrameAnalysis | null>(null);
   const [registerCapturing, setRegisterCapturing] = useState(false);
+  const [registerCaptureKey, setRegisterCaptureKey] = useState(0);
   const [registeredPassenger, setRegisteredPassenger] = useState<OnibusTerminalRegisterPassengerResponse | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -156,6 +156,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const wakeLockRef = useRef<TerminalWakeLockController | null>(null);
   const resultTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
+  const registerSamplesRef = useRef<RegisterSample[]>([]);
+  const registerAutoSaveRef = useRef(false);
+  const autoExpiredTripRef = useRef<string | null>(null);
+  const screenRef = useRef<TerminalScreen>("CARREGANDO");
+
+  registerSamplesRef.current = registerSamples;
+  screenRef.current = screen;
 
   const ensureCameraWarm = useCallback(async (): Promise<HTMLVideoElement> => {
     const video = videoRef.current;
@@ -184,8 +191,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         if (prev === "CARREGANDO") {
           return ctx.viagem_aberta ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM";
         }
+        if (!ctx.viagem_aberta && (prev === "AGUARDANDO_PASSAGEIRO" || prev === "MENU_MOTORISTA")) {
+          return "SEM_VIAGEM";
+        }
         return prev;
       });
+      if (!ctx.viagem_aberta && (screenRef.current === "AGUARDANDO_PASSAGEIRO" || screenRef.current === "MENU_MOTORISTA")) {
+        stopCameraStream(streamRef.current, videoRef.current);
+        streamRef.current = null;
+      }
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
@@ -310,48 +324,91 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   }, [screen, ensureCameraWarm]);
 
-  // Loop leve de enquadramento durante cadastro de novo passageiro pelo motorista
+  // Captura automática das 5 amostras faciais durante o cadastro de novo passageiro pelo motorista
   useEffect(() => {
-    if (screen !== "CADASTRAR_PASSAGEIRO_CAPTURA" || registerCapturing || busy || modelsLoadingMsg) {
+    if (screen !== "CADASTRAR_PASSAGEIRO_CAPTURA" || busy || modelsLoadingMsg) {
       return;
     }
-    let active = true;
-    let timerId: number | null = null;
+    if (registerSamplesRef.current.length >= 5) {
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
 
-    const tick = async () => {
-      if (!active || !videoRef.current) return;
-      try {
-        const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: false });
-        if (active) setRegisterLiveQuality(analysis);
-      } catch {
-        // Ignora erro transitório de frame
+    const controller = new AbortController();
+    void runAutoEnrollmentLoop(video, {
+      targetCount: 5,
+      initialCount: registerSamplesRef.current.length,
+      captureIntervalMs: 850,
+      signal: controller.signal,
+      onQuality: (analysis) => {
+        if (!controller.signal.aborted) {
+          setRegisterLiveQuality(analysis);
+        }
+      },
+      onExtracting: (extracting) => {
+        if (!controller.signal.aborted) {
+          setRegisterCapturing(extracting);
+        }
+      },
+      onSampleCaptured: (sample) => {
+        if (controller.signal.aborted) return;
+        playTerminalBeep("success");
+        setFlowError("");
+        setRegisterSamples((prev) => (prev.length >= 5 ? prev : [...prev, sample]));
+      },
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) {
+        setFlowError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
       }
-      if (active) {
-        timerId = window.setTimeout(() => void tick(), 220);
-      }
-    };
-    void tick();
+    });
 
     return () => {
-      active = false;
-      if (timerId !== null) window.clearTimeout(timerId);
+      controller.abort();
+      setRegisterCapturing(false);
     };
-  }, [screen, registerCapturing, busy, modelsLoadingMsg]);
+  }, [screen, busy, modelsLoadingMsg, registerCaptureKey]);
 
-  // Monitora os 75 min / fechamento automático (90 min)
+  // Monitora os 75 min e encerra a viagem na interface ao bater o limite de 90 min
   useEffect(() => {
     const trip = context?.viagem_aberta;
     if (!trip) {
       setMinutesLeft(null);
+      autoExpiredTripRef.current = null;
       return;
     }
     const updateClock = () => {
-      setMinutesLeft(minutesRemainingUntil(trip.fecha_automatico_em));
+      const remaining = minutesRemainingUntil(trip.fecha_automatico_em);
+      setMinutesLeft(remaining);
+      if (remaining > 0 || autoExpiredTripRef.current === trip.codigo_viagem) {
+        return;
+      }
+      autoExpiredTripRef.current = trip.codigo_viagem;
+
+      if (navigator.onLine && trip.id_viagem > 0) {
+        void refreshContext();
+      } else {
+        setContext((prev) => {
+          if (!prev?.viagem_aberta || prev.viagem_aberta.codigo_viagem !== trip.codigo_viagem) {
+            return prev;
+          }
+          const next = { ...prev, viagem_aberta: null };
+          saveCachedTerminalContext(next);
+          return next;
+        });
+      }
+
+      if (screenRef.current === "AGUARDANDO_PASSAGEIRO" || screenRef.current === "MENU_MOTORISTA") {
+        stopCameraStream(streamRef.current, videoRef.current);
+        streamRef.current = null;
+        setFlowError("Viagem encerrada automaticamente após o limite de 90 minutos.");
+        setScreen("SEM_VIAGEM");
+      }
     };
     updateClock();
     const timer = window.setInterval(updateClock, 20_000);
     return () => window.clearInterval(timer);
-  }, [context?.viagem_aberta]);
+  }, [context?.viagem_aberta, refreshContext]);
 
   const showResultAndReturn = (
     banner: ResultBanner,
@@ -532,8 +589,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         const nextFails = driverFailCount + 1;
         setDriverFailCount(nextFails);
         if (nextFails >= 3) {
-          setFlowError("Rosto não reconhecido em 3 tentativas. Informe sua matrícula e PIN de motorista.");
-          setDriverMatricula("");
+          setFlowError("Rosto não reconhecido em 3 tentativas. Informe seu PIN de motorista.");
           setDriverPin("");
           setScreen("MOTORISTA_PIN");
         } else {
@@ -604,8 +660,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
     try {
       await ensureCameraWarm();
+      registerAutoSaveRef.current = false;
       setRegisterSamples([]);
       setRegisterLiveQuality(null);
+      setRegisterCaptureKey((prev) => prev + 1);
       setScreen("CADASTRAR_PASSAGEIRO_CAPTURA");
     } catch (err: unknown) {
       setCameraError(err instanceof Error ? err.message : "Erro ao abrir a câmera frontal.");
@@ -613,37 +671,18 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   };
 
-  const handleCaptureRegisterSample = async () => {
-    if (!videoRef.current || registerCapturing || busy || modelsLoadingMsg || registerSamples.length >= 5) {
-      return;
-    }
-    setRegisterCapturing(true);
+  const handleRestartRegisterCapture = () => {
+    registerAutoSaveRef.current = false;
+    setRegisterSamples([]);
+    setRegisterLiveQuality(null);
     setFlowError("");
-    try {
-      const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: true });
-      setRegisterLiveQuality(analysis);
-      if (analysis.status !== "OK" || !analysis.descriptor || analysis.score === null) {
-        setFlowError(analysis.message);
-        return;
-      }
-      playTerminalBeep("success");
-      setRegisterSamples((prev) => [
-        ...prev,
-        {
-          descriptor: analysis.descriptor!,
-          score: Number(analysis.score!.toFixed(3)),
-        },
-      ]);
-    } catch (err: unknown) {
-      setFlowError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
-    } finally {
-      setRegisterCapturing(false);
-    }
+    setRegisterCaptureKey((prev) => prev + 1);
   };
 
-  const handleSaveRegisteredPassenger = async () => {
-    if (registerSamples.length < 3) {
-      setFlowError("Capture pelo menos 3 amostras (recomendado 5) antes de salvar.");
+  const handleSaveRegisteredPassenger = async (samplesOverride?: RegisterSample[]) => {
+    const samplesToSave = samplesOverride ?? registerSamples;
+    if (samplesToSave.length < 3) {
+      setFlowError("Aguarde pelo menos 3 amostras automáticas (recomendado 5) antes de salvar.");
       return;
     }
     if (!driverAuth || driverAuth.mode !== "ONLINE") {
@@ -662,8 +701,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       const created = await terminalApi.registerPassenger({
         token_motorista: driverAuth.token,
         nome_completo: registerName.trim(),
-        vetores: registerSamples.map((s) => s.descriptor),
-        qualidade: registerSamples.map((s) => s.score),
+        vetores: samplesToSave.map((s) => s.descriptor),
+        qualidade: samplesToSave.map((s) => s.score),
         versao_modelo: FACE_MODEL_VERSION,
         termo_lgpd_versao: "v1.0",
       });
@@ -706,10 +745,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     event.preventDefault();
     unlockTerminalAudio();
     setFlowError("");
-    const mat = driverMatricula.trim().toUpperCase();
     const pin = driverPin.trim();
-    if (!mat || !/^[0-9]{6,8}$/.test(pin)) {
-      setFlowError("Informe a matrícula e o PIN numérico de 6 a 8 dígitos.");
+    if (!/^[0-9]{6,8}$/.test(pin)) {
+      setFlowError("Informe o PIN numérico de 6 a 8 dígitos.");
       return;
     }
 
@@ -720,7 +758,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         return;
       }
       await proceedAfterDriverAuth(
-        { mode: "OFFLINE", nome: `Motorista ${mat} (offline)`, matricula: mat, pin },
+        { mode: "OFFLINE", nome: "Motorista (offline)", pin },
         driverPurpose,
       );
       return;
@@ -728,7 +766,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
     setBusy(true);
     try {
-      const res = await terminalApi.identifyDriverPin(mat, pin);
+      const res = await terminalApi.identifyDriverPin(pin);
       if (res.reconhecido && res.token_motorista && res.nome_completo) {
         playTerminalBeep("success");
         await proceedAfterDriverAuth(
@@ -744,7 +782,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           return;
         }
         await proceedAfterDriverAuth(
-          { mode: "OFFLINE", nome: `Motorista ${mat} (offline)`, matricula: mat, pin },
+          { mode: "OFFLINE", nome: "Motorista (offline)", pin },
           driverPurpose,
         );
         return;
@@ -1099,6 +1137,16 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
   const isRegisterCapture = screen === "CADASTRAR_PASSAGEIRO_CAPTURA";
   const registerDone = registerSamples.length >= 5;
+
+  // Salva automaticamente assim que as 5 fotos forem capturadas sem exigir novo clique
+  useEffect(() => {
+    if (!isRegisterCapture || !registerDone || busy || registerAutoSaveRef.current) {
+      return;
+    }
+    registerAutoSaveRef.current = true;
+    void handleSaveRegisteredPassenger(registerSamples);
+  });
+
   const registerFaceOk = !registerDone && !modelsLoadingMsg && registerLiveQuality?.status === "OK";
   const registerFaceWarn =
     !registerDone
@@ -1109,21 +1157,21 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         && registerLiveQuality.status !== "SEM_ROSTO",
     );
   const registerPosePrompt =
-    REGISTER_CAPTURE_PROMPTS[registerSamples.length] ?? "5/5 concluído · Toque em Salvar";
+    REGISTER_CAPTURE_PROMPTS[registerSamples.length] ?? "5/5 concluído · Salvando";
   const registerStatusMessage = flowError
     ? flowError
     : modelsLoadingMsg
       ? modelsLoadingMsg
-      : registerCapturing
-        ? "Extraindo vetor facial..."
-        : busy
-          ? "Salvando passageiro..."
+      : busy
+        ? "Salvando passageiro..."
+        : registerCapturing
+          ? `Capturando foto ${Math.min(registerSamples.length + 1, 5)}/5...`
           : registerDone
-            ? "5 amostras prontas! Toque em Salvar passageiro."
+            ? "5/5 fotos capturadas! Finalizando cadastro..."
             : !registerLiveQuality
               ? "Encaixe o rosto do passageiro no oval"
               : registerLiveQuality.status === "OK"
-                ? `Rosto pronto! Toque em Capturar${registerLiveQuality.score !== null ? ` (${Math.round(registerLiveQuality.score * 100)}%)` : ""}`
+                ? `Captura automática em andamento (${registerSamples.length}/5)...`
                 : registerLiveQuality.message;
 
   return (
@@ -1194,8 +1242,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 <span className={cx(styles, commonStyles, "camera-badge")}>
                   {isRegisterCapture
                     ? registerDone
-                      ? "5/5 concluído · Toque em Salvar"
-                      : `Passo ${registerSamples.length + 1}/5 · ${registerPosePrompt}`
+                      ? busy
+                        ? "5/5 · Salvando cadastro..."
+                        : "5/5 capturadas"
+                      : `Auto ${registerSamples.length}/5 · ${registerPosePrompt}`
                     : screen === "IDENTIFICANDO_MOTORISTA"
                       ? driverPurpose === "CLOSE"
                         ? "Encerrar viagem · Motorista"
@@ -1215,11 +1265,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   commonStyles,
                   `camera-oval${
                     isRegisterCapture
-                      ? registerFaceOk || registerDone
-                        ? " camera-oval-active"
-                        : registerFaceWarn
-                          ? " camera-oval-warn"
-                          : ""
+                      ? ` camera-oval-compact${
+                          registerFaceOk || registerDone
+                            ? " camera-oval-active"
+                            : registerFaceWarn
+                              ? " camera-oval-warn"
+                              : ""
+                        }`
                       : ""
                   }`,
                 )}
@@ -1246,42 +1298,54 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 >
                   {isRegisterCapture ? registerStatusMessage : modelsLoadingMsg || scanMessage}
                 </div>
+                {isRegisterCapture && (
+                  <div className={cx(styles, commonStyles, "camera-progress-dots")} aria-label={`${registerSamples.length} de 5 fotos capturadas`}>
+                    {[0, 1, 2, 3, 4].map((idx) => (
+                      <span
+                        key={idx}
+                        className={cx(
+                          styles,
+                          commonStyles,
+                          `camera-progress-dot${
+                            idx < registerSamples.length
+                              ? " camera-progress-dot-done"
+                              : idx === registerSamples.length && registerFaceOk
+                                ? " camera-progress-dot-active"
+                                : ""
+                          }`,
+                        )}
+                      />
+                    ))}
+                  </div>
+                )}
                 <div className={cx(styles, commonStyles, "camera-cancel-row")}>
                   {isRegisterCapture ? (
                     <>
-                      {!registerDone && (
-                        <button
-                          type="button"
-                          className={cx(styles, commonStyles, "camera-primary-btn")}
-                          disabled={!registerFaceOk || registerCapturing || busy}
-                          onClick={() => void handleCaptureRegisterSample()}
-                        >
-                          {registerCapturing
-                            ? "Capturando..."
-                            : `Capturar amostra (${registerSamples.length}/5)`}
-                        </button>
-                      )}
-                      {registerSamples.length >= 3 && (
+                      {registerSamples.length >= 3 && (!registerDone || (!busy && Boolean(flowError))) && (
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "camera-success-btn")}
-                          disabled={registerCapturing || busy}
-                          onClick={() => void handleSaveRegisteredPassenger()}
+                          disabled={busy}
+                          onClick={() => {
+                            registerAutoSaveRef.current = true;
+                            void handleSaveRegisteredPassenger();
+                          }}
                         >
-                          {busy ? "Salvando..." : `Salvar passageiro (${registerSamples.length})`}
+                          {busy
+                            ? "Salvando..."
+                            : registerDone
+                              ? "Tentar salvar (5)"
+                              : `Salvar agora (${registerSamples.length})`}
                         </button>
                       )}
                       {registerSamples.length > 0 && (
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "camera-secondary-btn")}
-                          disabled={registerCapturing || busy}
-                          onClick={() => {
-                            setRegisterSamples([]);
-                            setFlowError("");
-                          }}
+                          disabled={busy}
+                          onClick={handleRestartRegisterCapture}
                         >
-                          Limpar
+                          Refazer
                         </button>
                       )}
                       <button
@@ -1305,7 +1369,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                           onClick={() => {
                             scanAbortRef.current?.abort();
                             setFlowError("");
-                            setDriverMatricula("");
                             setDriverPin("");
                             setScreen("MOTORISTA_PIN");
                           }}
@@ -1410,12 +1473,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       unlockTerminalAudio();
                       setDriverPurpose("OPEN");
                       setFlowError("");
-                      setDriverMatricula("");
                       setDriverPin("");
                       setScreen("MOTORISTA_PIN");
                     }}
                   >
-                    Entrar com matrícula e PIN do motorista
+                    Entrar com PIN do motorista
                   </button>
                   <button
                     type="button"
@@ -1441,21 +1503,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                     ? "Autorizar cadastro de passageiro (PIN)"
                     : "Identificação do motorista (PIN)"}
               </h2>
-              <p>Informe sua matrícula e o PIN de 6 a 8 dígitos cadastrado pelo RH.</p>
+              <p>Informe o PIN numérico de 6 a 8 dígitos cadastrado pelo RH.</p>
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
-
-              <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
-                Matrícula
-                <input
-                  className={cx(styles, commonStyles, "kiosk-input")}
-                  type="text"
-                  autoCapitalize="characters"
-                  required
-                  value={driverMatricula}
-                  onChange={(event) => setDriverMatricula(event.target.value.toUpperCase())}
-                  placeholder="Ex.: MOT-001"
-                />
-              </label>
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 PIN numérico
@@ -1463,6 +1512,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   className={cx(styles, commonStyles, "kiosk-input")}
                   type="password"
                   inputMode="numeric"
+                  autoFocus
                   required
                   minLength={6}
                   maxLength={8}
@@ -1719,12 +1769,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                     unlockTerminalAudio();
                     setDriverPurpose("CLOSE");
                     setFlowError("");
-                    setDriverMatricula("");
                     setDriverPin("");
                     setScreen("MOTORISTA_PIN");
                   }}
                 >
-                  Encerrar com matrícula e PIN do motorista
+                  Encerrar com PIN do motorista
                 </button>
               </div>
             </div>

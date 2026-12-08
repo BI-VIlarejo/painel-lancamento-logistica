@@ -137,7 +137,7 @@ export async function analyzeVideoFrame(
 
   const faceapi = await ensureFaceModelsLoaded();
   const minConfidence = options?.minConfidence ?? 0.5;
-  const minScoreForOk = options?.minScoreForOk ?? 0.72;
+  const minScoreForOk = options?.minScoreForOk ?? 0.6;
   const minWidthRatio = options?.minWidthRatio ?? 0.2;
   const computeDescriptor = options?.computeDescriptor ?? true;
 
@@ -291,7 +291,7 @@ export async function captureTwoConsecutiveReadings(
     const remainingMs = Math.max(0, timeoutMs - (performance.now() - startedAt));
     const secondsLeft = Math.ceil(remainingMs / 1000);
     const analysis = await analyzeVideoFrame(video, {
-      minScoreForOk: options?.minScoreForOk ?? 0.68,
+      minScoreForOk: options?.minScoreForOk ?? 0.56,
       minWidthRatio: 0.18,
     });
 
@@ -324,4 +324,91 @@ export async function captureTwoConsecutiveReadings(
   }
 
   throw new Error("Tempo esgotado (8 s) sem conseguir 2 leituras nítidas do rosto. Tente novamente.");
+}
+
+export type AutoCaptureSample = {
+  descriptor: number[];
+  score: number;
+};
+
+/**
+ * Executa captura automática cadenciada de até `targetCount` amostras faciais.
+ * Usa detector leve entre frames e só extrai descritor completo quando o rosto está OK
+ * e após o intervalo mínimo para variação natural de ângulo.
+ */
+export async function runAutoEnrollmentLoop(
+  video: HTMLVideoElement,
+  options: {
+    targetCount?: number;
+    initialCount?: number;
+    captureIntervalMs?: number;
+    signal: AbortSignal;
+    onQuality?: (analysis: FaceFrameAnalysis) => void;
+    onExtracting?: (extracting: boolean) => void;
+    onSampleCaptured: (sample: AutoCaptureSample, totalCount: number) => void;
+  },
+): Promise<number> {
+  const targetCount = options.targetCount ?? 5;
+  const captureIntervalMs = options.captureIntervalMs ?? 850;
+  let captured = options.initialCount ?? 0;
+  let lastCaptureAt = captured > 0 ? performance.now() : 0;
+  let readySince = 0;
+
+  try {
+    await ensureFaceModelsLoaded();
+    while (!options.signal.aborted && captured < targetCount) {
+      const preview = await analyzeVideoFrame(video, { computeDescriptor: false });
+      if (options.signal.aborted) break;
+      options.onQuality?.(preview);
+
+      if (preview.status !== "OK") {
+        readySince = 0;
+        await waitAbortable(160, options.signal);
+        continue;
+      }
+
+      const now = performance.now();
+      if (readySince === 0) {
+        readySince = now;
+      }
+
+      const readyToExtract =
+        lastCaptureAt === 0 ? now - readySince >= 250 : now - lastCaptureAt >= captureIntervalMs;
+      if (!readyToExtract) {
+        await waitAbortable(120, options.signal);
+        continue;
+      }
+
+      options.onExtracting?.(true);
+      let full: FaceFrameAnalysis;
+      try {
+        full = await analyzeVideoFrame(video, { computeDescriptor: true });
+      } finally {
+        options.onExtracting?.(false);
+      }
+      if (options.signal.aborted) break;
+      options.onQuality?.(full);
+
+      if (full.status === "OK" && full.descriptor && full.score !== null) {
+        captured += 1;
+        lastCaptureAt = performance.now();
+        options.onSampleCaptured(
+          {
+            descriptor: full.descriptor,
+            score: Number(full.score.toFixed(3)),
+          },
+          captured,
+        );
+        if (captured >= targetCount) break;
+        await waitAbortable(220, options.signal);
+      } else {
+        await waitAbortable(140, options.signal);
+      }
+    }
+  } catch (err: unknown) {
+    if (!(err instanceof DOMException && err.name === "AbortError")) {
+      throw err;
+    }
+  }
+  return captured;
 }

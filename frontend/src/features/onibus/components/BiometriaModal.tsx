@@ -5,10 +5,10 @@ import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { onibusApi } from "../api";
 import {
-  analyzeVideoFrame,
   captureTwoConsecutiveReadings,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
+  runAutoEnrollmentLoop,
   startFrontCamera,
   stopCameraStream,
 } from "../faceEngine";
@@ -52,6 +52,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
 
   const [liveQuality, setLiveQuality] = useState<FaceFrameAnalysis | null>(null);
   const [samples, setSamples] = useState<CapturedSample[]>([]);
+  const [captureSessionKey, setCaptureSessionKey] = useState(0);
 
   const [testing, setTesting] = useState(false);
   const [testProgress, setTestProgress] = useState("");
@@ -61,6 +62,10 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
+  const samplesRef = useRef<CapturedSample[]>([]);
+  const autoSaveTriggeredRef = useRef(false);
+
+  samplesRef.current = samples;
 
   const shutdownCamera = useCallback(() => {
     testAbortRef.current?.abort();
@@ -133,31 +138,56 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     };
   }, [step, shutdownCamera]);
 
-  // Loop leve de enquadramento (só detector SSD, sem rodar ResNet-34 a cada frame)
+  // Captura automática cadenciada das 5 amostras (detector leve -> ResNet só quando está OK)
   useEffect(() => {
-    if (step !== "CAPTURE" || !cameraReady || loadingModelsMsg || capturingSample) return;
-    let active = true;
-    let timerId: number | null = null;
+    if (step !== "CAPTURE" || !cameraReady || loadingModelsMsg || saving) return;
+    if (samplesRef.current.length >= 5) return;
+    const video = videoRef.current;
+    if (!video) return;
 
-    const tick = async () => {
-      if (!active || !videoRef.current) return;
-      try {
-        const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: false });
-        if (active) setLiveQuality(analysis);
-      } catch {
-        // Ignora erro transitório de frame
+    const controller = new AbortController();
+    void runAutoEnrollmentLoop(video, {
+      targetCount: 5,
+      initialCount: samplesRef.current.length,
+      captureIntervalMs: 850,
+      signal: controller.signal,
+      onQuality: (analysis) => {
+        if (!controller.signal.aborted) {
+          setLiveQuality(analysis);
+        }
+      },
+      onExtracting: (extracting) => {
+        if (!controller.signal.aborted) {
+          setCapturingSample(extracting);
+        }
+      },
+      onSampleCaptured: (sample) => {
+        if (controller.signal.aborted) return;
+        setError("");
+        setSamples((prev) => {
+          if (prev.length >= 5) return prev;
+          const prompt = CAPTURE_PROMPTS[prev.length] ?? `Amostra ${prev.length + 1}`;
+          return [
+            ...prev,
+            {
+              label: prompt,
+              descriptor: sample.descriptor,
+              score: sample.score,
+            },
+          ];
+        });
+      },
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
       }
-      if (active) {
-        timerId = window.setTimeout(() => void tick(), 220);
-      }
-    };
-    void tick();
+    });
 
     return () => {
-      active = false;
-      if (timerId !== null) window.clearTimeout(timerId);
+      controller.abort();
+      setCapturingSample(false);
     };
-  }, [step, cameraReady, loadingModelsMsg, capturingSample]);
+  }, [step, cameraReady, loadingModelsMsg, saving, captureSessionKey]);
 
   const handleStartCapture = () => {
     setError("");
@@ -169,63 +199,58 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       setError("Confirme a ciência/assinatura do termo LGPD antes de capturar o rosto.");
       return;
     }
+    autoSaveTriggeredRef.current = false;
     setSamples([]);
     setTestResult(null);
+    setLiveQuality(null);
+    setCaptureSessionKey((prev) => prev + 1);
     setStep("CAPTURE");
   };
 
-  const handleCaptureSample = async () => {
-    if (!videoRef.current || !cameraReady || loadingModelsMsg || capturingSample || samples.length >= 5) {
-      return;
-    }
-    setCapturingSample(true);
+  const handleRestartCapture = () => {
+    autoSaveTriggeredRef.current = false;
+    setSamples([]);
+    setLiveQuality(null);
     setError("");
-    try {
-      const analysis = await analyzeVideoFrame(videoRef.current, { computeDescriptor: true });
-      setLiveQuality(analysis);
-      if (analysis.status !== "OK" || !analysis.descriptor || analysis.score === null) {
-        setError(analysis.message);
-        return;
-      }
-      const prompt = CAPTURE_PROMPTS[samples.length] ?? `Amostra ${samples.length + 1}`;
-      setSamples((prev) => [
-        ...prev,
-        {
-          label: prompt,
-          descriptor: analysis.descriptor!,
-          score: Number(analysis.score!.toFixed(3)),
-        },
-      ]);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Não foi possível capturar o vetor facial.");
-    } finally {
-      setCapturingSample(false);
-    }
+    setCaptureSessionKey((prev) => prev + 1);
   };
 
-  const handleSaveBiometry = async () => {
-    if (samples.length < 3) {
-      setError("Capture pelo menos 3 amostras (recomendado 5) antes de salvar.");
+  const handleSaveBiometry = useCallback(
+    async (samplesOverride?: CapturedSample[]) => {
+      const list = samplesOverride ?? samplesRef.current;
+      if (list.length < 3) {
+        setError("Aguarde pelo menos 3 amostras automáticas (recomendado 5) antes de salvar.");
+        return;
+      }
+      setSaving(true);
+      setError("");
+      try {
+        const updated = await onibusApi.upsertBiometria(pessoa.id_pessoa, {
+          vetores: list.map((s) => s.descriptor),
+          qualidade: list.map((s) => s.score),
+          versao_modelo: FACE_MODEL_VERSION,
+          termo_lgpd_versao: lgpdVersion.trim(),
+        });
+        onUpdated(updated, `Biometria de "${updated.nome_completo}" salva (${list.length} vetores).`);
+        setTestResult(null);
+        setStep("TEST");
+      } catch (err: unknown) {
+        setError(messageFromApiError(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [lgpdVersion, onUpdated, pessoa.id_pessoa],
+  );
+
+  // Salva automaticamente ao completar 5/5 fotos sem exigir clique adicional
+  useEffect(() => {
+    if (step !== "CAPTURE" || samples.length < 5 || saving || autoSaveTriggeredRef.current) {
       return;
     }
-    setSaving(true);
-    setError("");
-    try {
-      const updated = await onibusApi.upsertBiometria(pessoa.id_pessoa, {
-        vetores: samples.map((s) => s.descriptor),
-        qualidade: samples.map((s) => s.score),
-        versao_modelo: FACE_MODEL_VERSION,
-        termo_lgpd_versao: lgpdVersion.trim(),
-      });
-      onUpdated(updated, `Biometria de "${updated.nome_completo}" salva (${samples.length} vetores).`);
-      setTestResult(null);
-      setStep("TEST");
-    } catch (err: unknown) {
-      setError(messageFromApiError(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+    autoSaveTriggeredRef.current = true;
+    void handleSaveBiometry(samples);
+  }, [step, samples, saving, handleSaveBiometry]);
 
   const handleRunTest = async () => {
     if (!videoRef.current || !cameraReady) return;
@@ -300,7 +325,9 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     }
   };
 
-  const currentPoseShort = CAPTURE_PROMPTS[samples.length]?.replace(/^\d+\.\s*/, "") ?? "5 amostras concluídas";
+  const currentPoseShort =
+    CAPTURE_PROMPTS[samples.length]?.replace(/^\d+\.\s*/, "")
+    ?? (saving ? "Salvando biometria..." : "5 amostras concluídas");
   const isCaptureDone = samples.length >= 5;
   const isFaceOk = !isCaptureDone && !loadingModelsMsg && liveQuality?.status === "OK";
   const isFaceWarn =
@@ -308,17 +335,19 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
 
   const captureStatusMessage = loadingModelsMsg
     ? "Preparando modelos locais..."
-    : capturingSample
-      ? "Extraindo vetor facial..."
-      : isCaptureDone
-        ? "Todas as 5 amostras foram capturadas! Clique em Salvar."
-        : !cameraReady
-          ? "Iniciando câmera..."
-          : !liveQuality
-            ? "Encaixe o rosto dentro do oval"
-            : liveQuality.status === "OK"
-              ? `Rosto pronto! Clique em Capturar${liveQuality.score !== null ? ` (${Math.round(liveQuality.score * 100)}%)` : ""}`
-              : liveQuality.message;
+    : saving
+      ? "Salvando 5 vetores biométricos..."
+      : capturingSample
+        ? `Capturando amostra ${Math.min(samples.length + 1, 5)}/5...`
+        : isCaptureDone
+          ? "5 amostras capturadas! Salvando automaticamente..."
+          : !cameraReady
+            ? "Iniciando câmera..."
+            : !liveQuality
+              ? "Encaixe o rosto dentro do oval"
+              : liveQuality.status === "OK"
+                ? `Captura automática ativa (${samples.length}/5)...`
+                : liveQuality.message;
 
   return (
     <div
@@ -463,8 +492,10 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                       <div className={cx(styles, commonStyles, "bio-hud-top")}>
                         <span className={cx(styles, commonStyles, "bio-hud-pill")}>
                           {isCaptureDone
-                            ? "5/5 concluído · Clique em Salvar"
-                            : `Passo ${samples.length + 1}/5 · ${currentPoseShort}`}
+                            ? saving
+                              ? "5/5 · Salvando..."
+                              : "5/5 concluído"
+                            : `Auto ${samples.length}/5 · ${currentPoseShort}`}
                         </span>
                       </div>
                       <div className={cx(styles, commonStyles, "bio-hud-bottom")}>
@@ -529,43 +560,43 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                     >
                       {captureStatusMessage}
                     </p>
+                    <div className={cx(styles, commonStyles, "bio-progress-dots")} aria-label={`${samples.length} de 5 amostras`}>
+                      {[0, 1, 2, 3, 4].map((idx) => (
+                        <span
+                          key={idx}
+                          className={cx(
+                            styles,
+                            commonStyles,
+                            `bio-progress-dot${
+                              idx < samples.length
+                                ? " bio-progress-dot-done"
+                                : idx === samples.length && isFaceOk
+                                  ? " bio-progress-dot-active"
+                                  : ""
+                            }`,
+                          )}
+                        />
+                      ))}
+                    </div>
                   </div>
-
-                  <button
-                    type="button"
-                    className={cx(styles, commonStyles, "button button-primary button-full bio-capture-btn")}
-                    disabled={
-                      !cameraReady
-                      || Boolean(loadingModelsMsg)
-                      || capturingSample
-                      || liveQuality?.status !== "OK"
-                      || samples.length >= 5
-                    }
-                    onClick={() => void handleCaptureSample()}
-                  >
-                    {capturingSample
-                      ? "Extraindo vetor facial..."
-                      : samples.length >= 5
-                        ? "5 de 5 amostras capturadas"
-                        : `Capturar amostra (${samples.length}/5)`}
-                  </button>
 
                   <div className={cx(styles, commonStyles, "bio-samples-box")}>
                     <div className={cx(styles, commonStyles, "bio-samples-header")}>
-                      <strong>Amostras capturadas ({samples.length}/5)</strong>
+                      <strong>Amostras automáticas ({samples.length}/5)</strong>
                       {samples.length > 0 && (
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "table-action")}
-                          onClick={() => setSamples([])}
+                          disabled={saving}
+                          onClick={handleRestartCapture}
                         >
-                          Limpar
+                          Refazer
                         </button>
                       )}
                     </div>
                     {samples.length === 0 ? (
                       <p className={cx(styles, commonStyles, "subtext")}>
-                        Capture entre 3 e 5 amostras (recomendado 5 para maior precisão no ônibus).
+                        As 5 fotos são capturadas sozinhas em sequência assim que o rosto fica bem enquadrado.
                       </p>
                     ) : (
                       <ul className={cx(styles, commonStyles, "bio-samples-list")}>
@@ -573,7 +604,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                           <li key={idx}>
                             <span>{sample.label}</span>
                             <span className={cx(styles, commonStyles, "tag tag-active")}>
-                              {Math.round(sample.score * 100)}%
+                              Capturada
                             </span>
                           </li>
                         ))}
@@ -595,7 +626,10 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                   type="button"
                   className={cx(styles, commonStyles, "button button-primary")}
                   disabled={saving || samples.length < 3}
-                  onClick={() => void handleSaveBiometry()}
+                  onClick={() => {
+                    autoSaveTriggeredRef.current = true;
+                    void handleSaveBiometry();
+                  }}
                 >
                   {saving ? "Salvando vetores..." : `Salvar ${samples.length} vetores e testar`}
                 </button>
@@ -725,8 +759,11 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                   className={cx(styles, commonStyles, "button button-secondary")}
                   disabled={testing}
                   onClick={() => {
+                    autoSaveTriggeredRef.current = false;
                     setSamples([]);
                     setTestResult(null);
+                    setLiveQuality(null);
+                    setCaptureSessionKey((prev) => prev + 1);
                     setStep("CAPTURE");
                   }}
                 >

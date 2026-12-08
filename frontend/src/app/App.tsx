@@ -34,7 +34,8 @@ const OnibusTerminalPage = lazy(() => import("../features/onibus/pages/OnibusTer
 
 function PortalApp() {
   const { user, permissions, scopes, loading, bootstrapMessage, login, changePassword, resetPassword, logout } = useAuth();
-  const path = usePathname();
+  const rawPath = usePathname();
+  const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") || "/" : rawPath;
   const isTerminalRoute = path === "/onibus/terminal/parear" || path === "/onibus/terminal";
   const canView = permissions.includes("ENTREGAS_DIARIAS:VER");
   const canCreate = permissions.includes("ENTREGAS_DIARIAS:CRIAR") && canView;
