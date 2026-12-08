@@ -267,52 +267,54 @@ export function PaymentReceiptModal({
               </div>
             </div>
 
-            <table className={cx(styles, commonStyles, "data-table", "detail-freights-table")}>
-              <thead>
-                <tr>
-                  <th>Data</th>
-                  <th>Rota / lançamento</th>
-                  <th>Bruto / Acrésc.</th>
-                  <th>Avaria / Desc.</th>
-                  <th>Líquido</th>
-                </tr>
-              </thead>
-              <tbody>
-                {readyFreights.map((f) => (
-                  <tr key={f.codigo_frete}>
-                    <td>{formatShortDate(f.data_servico)}</td>
-                    <td>
-                      <strong>{f.rota_cidade || "—"}</strong>
-                      {f.nome_motorista_transportadora && (
-                        <small>{f.nome_motorista_transportadora}</small>
-                      )}
-                    </td>
-                    <td>{formatMoney(f.valor_frete_bruto)}</td>
-                    <td>{formatMoney(f.valor_avaria)}</td>
-                    <td>
-                      <strong>{formatMoney(f.valor_frete_pago)}</strong>
-                    </td>
+            <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-compact", "data-table-scroll-cards")} role="region" aria-label="Itens do recibo" tabIndex={0}>
+              <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "detail-freights-table")}>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Rota / lançamento</th>
+                    <th>Bruto / Acrésc.</th>
+                    <th>Avaria / Desc.</th>
+                    <th>Líquido</th>
                   </tr>
-                ))}
-                {responsible.ajustes.map((a) => (
-                  <tr key={a.codigo_ajuste}>
-                    <td>{formatShortDate(a.data_referencia)}</td>
-                    <td>
-                      <strong>{a.descricao}</strong>
-                      {a.observacao && <small>{a.observacao}</small>}
-                    </td>
-                    <td>{a.natureza === "ACRESCIMO" ? formatMoney(a.valor) : "—"}</td>
-                    <td>{a.natureza === "DESCONTO" ? formatMoney(a.valor) : "—"}</td>
-                    <td>
-                      <strong>
-                        {a.natureza === "DESCONTO" ? "-" : "+"}
-                        {formatMoney(a.valor)}
-                      </strong>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {readyFreights.map((f) => (
+                    <tr key={f.codigo_frete}>
+                      <td data-label="Data"><strong>{formatShortDate(f.data_servico)}</strong></td>
+                      <td data-label="Rota / lançamento" data-card-stack="true">
+                        <strong>{f.rota_cidade || "—"}</strong>
+                        {f.nome_motorista_transportadora && (
+                          <small>{f.nome_motorista_transportadora}</small>
+                        )}
+                      </td>
+                      <td data-label="Bruto / Acrésc."><span>{formatMoney(f.valor_frete_bruto)}</span></td>
+                      <td data-label="Avaria / Desc."><span>{formatMoney(f.valor_avaria)}</span></td>
+                      <td data-label="Líquido">
+                        <strong>{formatMoney(f.valor_frete_pago)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                  {responsible.ajustes.map((a) => (
+                    <tr key={a.codigo_ajuste}>
+                      <td data-label="Data"><strong>{formatShortDate(a.data_referencia)}</strong></td>
+                      <td data-label="Rota / lançamento" data-card-stack="true">
+                        <strong>{a.descricao}</strong>
+                        {a.observacao && <small>{a.observacao}</small>}
+                      </td>
+                      <td data-label="Bruto / Acrésc."><span>{a.natureza === "ACRESCIMO" ? formatMoney(a.valor) : "—"}</span></td>
+                      <td data-label="Avaria / Desc."><span>{a.natureza === "DESCONTO" ? formatMoney(a.valor) : "—"}</span></td>
+                      <td data-label="Líquido">
+                        <strong>
+                          {a.natureza === "DESCONTO" ? "-" : "+"}
+                          {formatMoney(a.valor)}
+                        </strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 

@@ -556,8 +556,8 @@ export function OnibusCadastrosPage() {
               <p>Cadastre o ônibus da frota ou ajuste os filtros para visualizar veículos inativos.</p>
             </div>
           ) : (
-            <div className={cx(styles, commonStyles, "data-table-scroll")}>
-              <table className={cx(styles, commonStyles, "data-table")}>
+            <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")}>
+              <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                 <thead>
                   <tr>
                     <th>Ônibus</th>
@@ -570,22 +570,22 @@ export function OnibusCadastrosPage() {
                 <tbody>
                   {visibleVeiculos.map((item) => (
                     <tr key={item.id_veiculo}>
-                      <td>
+                      <td data-label="Ônibus">
                         <strong>{item.nome}</strong>
                         <span className={cx(styles, commonStyles, "subtext")}>
                           Atualizado em {formatApiDateTime(item.atualizado_em)}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Placa">
                         <span className={cx(styles, commonStyles, "mono")}>{item.placa ?? "—"}</span>
                       </td>
-                      <td>{item.capacidade !== null ? `${item.capacidade} lugares` : "—"}</td>
-                      <td>
+                      <td data-label="Capacidade"><span>{item.capacidade !== null ? `${item.capacidade} lugares` : "—"}</span></td>
+                      <td data-label="Situação">
                         <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
                           {item.ativo ? "Ativo" : "Inativo"}
                         </span>
                       </td>
-                      <td>
+                      <td data-card-actions="true">
                         <div className={cx(styles, commonStyles, "row-actions")}>
                           <button
                             type="button"
@@ -616,8 +616,8 @@ export function OnibusCadastrosPage() {
               <p>Cadastre as rotas com horário previsto e distância em quilômetros para liberar as viagens.</p>
             </div>
           ) : (
-            <div className={cx(styles, commonStyles, "data-table-scroll")}>
-              <table className={cx(styles, commonStyles, "data-table")}>
+            <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")}>
+              <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                 <thead>
                   <tr>
                     <th>Rota</th>
@@ -631,29 +631,29 @@ export function OnibusCadastrosPage() {
                 <tbody>
                   {visibleRotas.map((item) => (
                     <tr key={item.id_rota}>
-                      <td>
+                      <td data-label="Rota" data-card-stack="true">
                         <strong>{item.nome}</strong>
                         {item.pontos && (
                           <span className={cx(styles, commonStyles, "subtext")}>{item.pontos}</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Sentido">
                         <span className={cx(styles, commonStyles, `tag ${item.sentido_padrao === "ENTRADA" ? "tag-navy" : "tag-blue"}`)}>
                           {item.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Horário">
                         <span className={cx(styles, commonStyles, "mono")}>{item.horario_previsto ?? "—"}</span>
                       </td>
-                      <td>
+                      <td data-label="Distância">
                         <strong>{formatKm(item.distancia_km)}</strong>
                       </td>
-                      <td>
+                      <td data-label="Situação">
                         <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
                           {item.ativo ? "Ativa" : "Inativa"}
                         </span>
                       </td>
-                      <td>
+                      <td data-card-actions="true">
                         <div className={cx(styles, commonStyles, "row-actions")}>
                           <button
                             type="button"
@@ -690,8 +690,8 @@ export function OnibusCadastrosPage() {
             <p>Cadastre o celular fixo do ônibus e o aparelho reserva para gerar códigos de pareamento.</p>
           </div>
         ) : (
-          <div className={cx(styles, commonStyles, "data-table-scroll")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Terminal</th>
@@ -704,7 +704,7 @@ export function OnibusCadastrosPage() {
               <tbody>
                 {visibleTerminais.map((item) => (
                   <tr key={item.id_terminal}>
-                    <td>
+                    <td data-label="Terminal">
                       <strong>{item.apelido}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {item.ultimo_contato_em
@@ -712,8 +712,8 @@ export function OnibusCadastrosPage() {
                           : "Sem contato registrado"}
                       </span>
                     </td>
-                    <td>{item.nome_veiculo ?? <span className={cx(styles, commonStyles, "subtext")}>Sem vínculo (reserva)</span>}</td>
-                    <td>
+                    <td data-label="Ônibus vinculado">{item.nome_veiculo ? <span>{item.nome_veiculo}</span> : <span className={cx(styles, commonStyles, "subtext")}>Sem vínculo (reserva)</span>}</td>
+                    <td data-label="Pareamento">
                       {item.pareado ? (
                         <>
                           <span className={cx(styles, commonStyles, "tag tag-active")}>Pareado</span>
@@ -732,12 +732,12 @@ export function OnibusCadastrosPage() {
                         </>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Situação">
                       <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
                         {item.ativo ? "Ativo" : "Desativado"}
                       </span>
                     </td>
-                    <td>
+                    <td data-card-actions="true">
                       <div className={cx(styles, commonStyles, "row-actions")}>
                         {item.ativo && (
                           <button

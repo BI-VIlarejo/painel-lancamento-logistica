@@ -249,8 +249,8 @@ export function TransportDashboardDetailDialog({ selection, fromDate, toDate, co
               <span>{numberFormat.format(totalFreights)} registro(s)</span>
             </div>
             {!totalFreights ? <p className={cx(styles, commonStyles, "transport-detail-empty")}>Nenhum frete corresponde a este recorte.</p> : <>
-              <div className={cx(styles, commonStyles, "transport-detail-table-scroll")} role="region" aria-label="Fretes incluídos no indicador" tabIndex={0}>
-                <table className={cx(styles, commonStyles, "transport-detail-table")}>
+              <div className={cx(styles, commonStyles, "data-table-scroll-cards transport-detail-table-scroll")} role="region" aria-label="Fretes incluídos no indicador" tabIndex={0}>
+                <table className={cx(styles, commonStyles, "responsive-cards-table transport-detail-table")}>
                   <thead><tr><th>Data / código</th><th>Transportador</th><th>Cidade / rota</th><th>Entregas / KM</th><th>Pagamento líquido</th><th>Detalhes</th></tr></thead>
                   <tbody>{pageFreights.map((item) => {
                     const rowKey = `freight:${item.codigo_frete}`;
@@ -258,14 +258,14 @@ export function TransportDashboardDetailDialog({ selection, fromDate, toDate, co
                     const carrier = freightCarrier(item);
                     return <Fragment key={rowKey}>
                       <tr>
-                        <td><strong>{formatDate(item.data_servico)}</strong><small>{item.codigo_frete}</small></td>
-                        <td><strong>{carrier.label}</strong><small>{carrier.driver ? `Motorista: ${carrier.driver}` : ""}</small></td>
-                        <td>{cityRegionLabel(item)}</td>
-                        <td>{item.quantidade_entregas === null ? "—" : numberFormat.format(item.quantidade_entregas)}<small>{transportKilometers(item) === null ? "KM não informado" : `${formatNumber(transportKilometers(item))} km`}</small></td>
-                        <td><strong>{transportPaymentAmount(item) === null ? "—" : formatMoney(transportPaymentAmount(item))}</strong><small>Bruto {formatMoney(item.valor_frete_bruto)}</small></td>
-                        <td><button className={cx(styles, commonStyles, "transport-detail-toggle")} type="button" aria-expanded={expanded} onClick={() => setExpandedKey(expanded ? null : rowKey)}>{expanded ? "Ocultar" : "Ver detalhes"}</button></td>
+                        <td data-label="Data / código"><strong>{formatDate(item.data_servico)}</strong><small>{item.codigo_frete}</small></td>
+                        <td data-label="Transportador"><strong>{carrier.label}</strong><small>{carrier.driver ? `Motorista: ${carrier.driver}` : ""}</small></td>
+                        <td data-label="Cidade / rota"><span>{cityRegionLabel(item)}</span></td>
+                        <td data-label="Entregas / KM"><span>{item.quantidade_entregas === null ? "—" : numberFormat.format(item.quantidade_entregas)}</span><small>{transportKilometers(item) === null ? "KM não informado" : `${formatNumber(transportKilometers(item))} km`}</small></td>
+                        <td data-label="Pagamento líquido"><strong>{transportPaymentAmount(item) === null ? "—" : formatMoney(transportPaymentAmount(item))}</strong><small>Bruto {formatMoney(item.valor_frete_bruto)}</small></td>
+                        <td data-card-actions="true"><button className={cx(styles, commonStyles, "transport-detail-toggle")} type="button" aria-expanded={expanded} onClick={() => setExpandedKey(expanded ? null : rowKey)}>{expanded ? "Ocultar" : "Ver detalhes"}</button></td>
                       </tr>
-                      {expanded && <tr className={cx(styles, commonStyles, "transport-detail-expanded-row")}><td colSpan={6}><FreightExtra item={item} /></td></tr>}
+                      {expanded && <tr className={cx(styles, commonStyles, "transport-detail-expanded-row")}><td colSpan={6} data-card-stack="true"><FreightExtra item={item} /></td></tr>}
                     </Fragment>;
                   })}</tbody>
                 </table>
@@ -280,22 +280,22 @@ export function TransportDashboardDetailDialog({ selection, fromDate, toDate, co
               <span>{numberFormat.format(totalDeliveries)} registro(s)</span>
             </div>
             {!totalDeliveries ? <p className={cx(styles, commonStyles, "transport-detail-empty")}>{selection.slice.kind === "carrier" ? "Nenhum lançamento de entrega corresponde a este transportador no período." : "Nenhum lançamento enviado corresponde a esta cidade / região no período."}</p> : <>
-              <div className={cx(styles, commonStyles, "transport-detail-table-scroll")} role="region" aria-label="Lançamentos de entrega incluídos no indicador" tabIndex={0}>
-                <table className={cx(styles, commonStyles, "transport-detail-table")}>
+              <div className={cx(styles, commonStyles, "data-table-scroll-cards transport-detail-table-scroll")} role="region" aria-label="Lançamentos de entrega incluídos no indicador" tabIndex={0}>
+                <table className={cx(styles, commonStyles, "responsive-cards-table transport-detail-table")}>
                   <thead><tr><th>Data / lançamento</th><th>Transportador / motorista</th><th>Loja / cidade</th><th>Realizadas</th><th>Ocorrências</th><th>Detalhes</th></tr></thead>
                   <tbody>{pageDeliveries.map((item) => {
                     const rowKey = `delivery:${item.codigo_lancamento}:${item.codigo_item_lancamento}`;
                     const expanded = expandedKey === rowKey;
                     return <Fragment key={rowKey}>
                       <tr>
-                        <td><strong>{formatDate(item.data_entrega)}</strong><small>{item.codigo_lancamento.slice(0, 12)}</small></td>
-                        <td><strong>{item.carrier_label}</strong><small>{item.driver || "Motorista não informado"}</small></td>
-                        <td><strong>{deliveryItemCityRegion(item)}</strong><small>{item.nome_localidade}</small></td>
-                        <td><strong>{numberFormat.format(item.quantidade_realizada)}</strong><small>{numberFormat.format(item.quantidade_nao_realizada)} não realizada(s)</small></td>
-                        <td><strong>{numberFormat.format(item.ocorrencias)}</strong><small>Reclamações {numberFormat.format(item.quantidade_reclamacoes ?? 0)} · elogios {numberFormat.format(item.quantidade_elogios ?? 0)}</small></td>
-                        <td><button className={cx(styles, commonStyles, "transport-detail-toggle")} type="button" aria-expanded={expanded} onClick={() => setExpandedKey(expanded ? null : rowKey)}>{expanded ? "Ocultar" : "Ver detalhes"}</button></td>
+                        <td data-label="Data / lançamento"><strong>{formatDate(item.data_entrega)}</strong><small>{item.codigo_lancamento.slice(0, 12)}</small></td>
+                        <td data-label="Transportador"><strong>{item.carrier_label}</strong><small>{item.driver || "Motorista não informado"}</small></td>
+                        <td data-label="Loja / cidade"><strong>{deliveryItemCityRegion(item)}</strong><small>{item.nome_localidade}</small></td>
+                        <td data-label="Realizadas"><strong>{numberFormat.format(item.quantidade_realizada)}</strong><small>{numberFormat.format(item.quantidade_nao_realizada)} não realizada(s)</small></td>
+                        <td data-label="Ocorrências"><strong>{numberFormat.format(item.ocorrencias)}</strong><small>Reclamações {numberFormat.format(item.quantidade_reclamacoes ?? 0)} · elogios {numberFormat.format(item.quantidade_elogios ?? 0)}</small></td>
+                        <td data-card-actions="true"><button className={cx(styles, commonStyles, "transport-detail-toggle")} type="button" aria-expanded={expanded} onClick={() => setExpandedKey(expanded ? null : rowKey)}>{expanded ? "Ocultar" : "Ver detalhes"}</button></td>
                       </tr>
-                      {expanded && <tr className={cx(styles, commonStyles, "transport-detail-expanded-row")}><td colSpan={6}><DeliveryExtra item={item} /></td></tr>}
+                      {expanded && <tr className={cx(styles, commonStyles, "transport-detail-expanded-row")}><td colSpan={6} data-card-stack="true"><DeliveryExtra item={item} /></td></tr>}
                     </Fragment>;
                   })}</tbody>
                 </table>

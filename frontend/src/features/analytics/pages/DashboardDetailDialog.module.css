@@ -39,17 +39,17 @@
 .detail-error { margin: 14px 0 0; padding: 11px 12px; border: 1px solid #f0d1cd; border-radius: 8px; color: #923c32; background: #fff6f4; font-size: 12px; }
 
 @media (max-width: 640px) {
-  .dashboard-detail-dialog { max-height: 92vh; border-radius: 12px; }
+  .dashboard-detail-dialog { max-height: 92dvh; border-radius: 12px; }
   .detail-header { padding: 14px; }
   .detail-header h2 { font-size: 16px; }
   .detail-content { padding: 15px 14px 18px; }
   .detail-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .detail-metrics > div { min-height: 78px; padding: 10px; }
   .detail-metrics dd { font-size: 17px; }
-  .detail-operation-results { grid-template-columns: 1fr; gap: 9px; }
+  .detail-operation-results { grid-template-columns: minmax(0, 1fr); gap: 9px; }
   .detail-operation-result { padding: 10px; }
   .detail-operation-result .detail-metrics > div { min-height: 66px; }
   .detail-section-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
   .detail-section-heading p { text-align: left; }
-  .detail-list li { align-items: flex-start; padding: 9px 10px; }
+  .detail-list li { flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; padding: 9px 10px; }
 }

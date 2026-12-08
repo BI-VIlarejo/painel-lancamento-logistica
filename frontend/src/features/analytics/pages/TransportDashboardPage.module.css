@@ -59,3 +59,10 @@
   .transport-dashboard-row-heading b { text-align: left; }
   .transport-dashboard-methodology { flex-direction: column; gap: 6px; padding: 12px; }
 }
+
+@media (max-width: 640px) {
+  .transport-dashboard-filters :global(.filter-control) input,
+  .transport-dashboard-filters :global(.filter-control) select {
+    font-size: 16px;
+  }
+}

@@ -84,8 +84,22 @@
   .freight-dialog-meta { margin-right: 13px; margin-left: 13px; }
   .freight-dialog-error { margin-right: 13px; margin-left: 13px; }
   .detail-fields { grid-template-columns: minmax(0, 1fr); }
-  .cancellation-summary { grid-template-columns: 1fr; margin-right: 13px; margin-left: 13px; }
+  .cancellation-summary { grid-template-columns: minmax(0, 1fr); margin-right: 13px; margin-left: 13px; }
   .cancellation-summary p { grid-column: auto; }
+}
+
+@media (max-width: 640px) {
+  .page-size-control select,
+  .filter-panel input,
+  .filter-panel select {
+    font-size: 16px;
+  }
+  .history-table-scroll.history-table-scroll { padding: 10px 12px; }
+  .freight-table.freight-table { min-width: 0; }
+  .history-row-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
+  .history-main-actions { width: auto; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .history-row-actions .table-action { width: auto; min-height: 36px; padding: 6px 11px; border-color: #dce4ec; background: #fff; }
+  .pending-reason { width: 100%; margin-bottom: 2px; }
 }
 
 @container workspace (max-width: 460px) {

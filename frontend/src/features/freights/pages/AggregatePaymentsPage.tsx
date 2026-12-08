@@ -1120,8 +1120,8 @@ export function AggregatePaymentsPage({
                       </div>
                     </div>
                   ) : (
-                    <div className={cx(styles, commonStyles, "data-table-scroll")} role="region" aria-label="Pagamentos por responsável" tabIndex={0}>
-                      <table className={cx(styles, commonStyles, "data-table", "report-table")}>
+                    <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-cards")} role="region" aria-label="Pagamentos por responsável" tabIndex={0}>
+                      <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "report-table")}>
                         <thead>
                           <tr>
                             {canExport && <th className={cx(styles, "chk-col")} aria-label="Selecionar" />}
@@ -1143,7 +1143,7 @@ export function AggregatePaymentsPage({
                             return (
                               <tr key={item.chave_responsavel} className={cx(styles, pill.rowClass)}>
                                 {canExport && (
-                                  <td className={cx(styles, "chk-col")}>
+                                  <td data-label="Selecionar" className={cx(styles, "chk-col")}>
                                     <input
                                       type="checkbox"
                                       checked={isChecked}
@@ -1157,7 +1157,7 @@ export function AggregatePaymentsPage({
                                     />
                                   </td>
                                 )}
-                                <td className={cx(styles, "responsible-cell")}>
+                                <td data-label="Responsável" data-card-stack="true" className={cx(styles, "responsible-cell")}>
                                   <button
                                     type="button"
                                     className={cx(styles, "responsible-name-btn")}
@@ -1181,7 +1181,7 @@ export function AggregatePaymentsPage({
                                     )}
                                   </div>
                                 </td>
-                                <td className={cx(styles, "num")}>
+                                <td data-label="Dias / fretes" className={cx(styles, "num")}>
                                   <strong>
                                     {item.quantidade_dias} {item.quantidade_dias === 1 ? "dia" : "dias"}
                                   </strong>
@@ -1189,8 +1189,8 @@ export function AggregatePaymentsPage({
                                     {item.quantidade_fretes} frete(s)
                                   </span>
                                 </td>
-                                <td className={cx(styles, "num")}>{formatMoney(item.valor_frete_bruto)}</td>
-                                <td className={cx(styles, "num")}>
+                                <td data-label="Bruto" className={cx(styles, "num")}><span>{formatMoney(item.valor_frete_bruto)}</span></td>
+                                <td data-label="Avarias / ajustes" className={cx(styles, "num")}>
                                   <span>-{formatMoney(item.valor_avarias)}</span>
                                   {Number(item.valor_ajustes_liquido) !== 0 && (
                                     <span className={cx(styles, "sub-value")}>
@@ -1198,7 +1198,7 @@ export function AggregatePaymentsPage({
                                     </span>
                                   )}
                                 </td>
-                                <td className={cx(styles, "num")}>
+                                <td data-label="Líquido" className={cx(styles, "num")}>
                                   <strong>{formatMoney(item.valor_liquido_total)}</strong>
                                   {item.status_pagamento === "PARCIAL" && (
                                     <>
@@ -1211,7 +1211,7 @@ export function AggregatePaymentsPage({
                                     </>
                                   )}
                                 </td>
-                                <td>
+                                <td data-label="Situação / NF">
                                   <div className={cx(styles, "pill-stack")}>
                                     <span className={cx(styles, "status-pill", pill.tone)}>
                                       {pill.label}
@@ -1239,7 +1239,7 @@ export function AggregatePaymentsPage({
                                     )}
                                   </div>
                                 </td>
-                                <td className={cx(styles, "num")}>
+                                <td data-card-actions="true" className={cx(styles, "num")}>
                                   <div className={cx(styles, "row-actions")}>
                                     <button
                                       type="button"
@@ -1331,29 +1331,29 @@ export function AggregatePaymentsPage({
                             <th colSpan={canExport ? 3 : 2}>
                               Total listado ({visibleResponsaveis.length} responsável(is))
                             </th>
-                            <td className={cx(styles, "num")}>
-                              {formatMoney(
+                            <td data-label="Bruto" className={cx(styles, "num")}>
+                              <span>{formatMoney(
                                 visibleResponsaveis.reduce(
                                   (sum, r) => sum + Number(r.valor_frete_bruto),
                                   0,
                                 ),
-                              )}
+                              )}</span>
                             </td>
-                            <td className={cx(styles, "num")}>
-                              -{formatMoney(
+                            <td data-label="Avarias" className={cx(styles, "num")}>
+                              <span>-{formatMoney(
                                 visibleResponsaveis.reduce(
                                   (sum, r) => sum + Number(r.valor_avarias),
                                   0,
                                 ),
-                              )}
+                              )}</span>
                             </td>
-                            <td className={cx(styles, "num")}>
-                              {formatMoney(
+                            <td data-label="Líquido" className={cx(styles, "num")}>
+                              <strong>{formatMoney(
                                 visibleResponsaveis.reduce(
                                   (sum, r) => sum + Number(r.valor_liquido_total),
                                   0,
                                 ),
-                              )}
+                              )}</strong>
                             </td>
                             <td colSpan={2} />
                           </tr>
@@ -1371,8 +1371,8 @@ export function AggregatePaymentsPage({
                     <p>
                       Esses fretes bloqueiam apenas o responsável correspondente. Corrija para liberar o fechamento dele.
                     </p>
-                    <div className={cx(styles, commonStyles, "data-table-scroll")} role="region" aria-label="Detalhes dos fretes pendentes" tabIndex={0}>
-                      <table className={cx(styles, commonStyles, "data-table", "pending-table")}>
+                    <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-cards")} role="region" aria-label="Detalhes dos fretes pendentes" tabIndex={0}>
+                      <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "pending-table")}>
                         <thead>
                           <tr>
                             <th>Data</th>
@@ -1385,13 +1385,13 @@ export function AggregatePaymentsPage({
                         <tbody>
                           {report.pendencias.map((item) => (
                             <tr key={item.codigo_frete}>
-                              <td>{formatDate(item.data_servico)}</td>
-                              <td>
+                              <td data-label="Data"><strong>{formatDate(item.data_servico)}</strong></td>
+                              <td data-label="Responsável / rota" data-card-stack="true">
                                 <strong>{item.nome_transportador || "Sem identificação"}</strong>
                                 <small>{item.rota_cidade || "Rota não informada"}</small>
                               </td>
-                              <td>{item.motivo_pendencia}</td>
-                              <td>
+                              <td data-label="Motivo da pendência" data-card-stack="true"><span>{item.motivo_pendencia}</span></td>
+                              <td data-label="Valores do frete" data-card-stack="true">
                                 <small>
                                   Bruto: {item.valor_frete_bruto === null ? "Não informado" : formatMoney(item.valor_frete_bruto)}
                                 </small>
@@ -1401,7 +1401,7 @@ export function AggregatePaymentsPage({
                                 </small>
                               </td>
                               {canEditFreights && (
-                                <td>
+                                <td data-card-actions="true">
                                   <button
                                     type="button"
                                     className={cx(styles, commonStyles, "button button-secondary", "warning-action")}
@@ -1427,8 +1427,8 @@ export function AggregatePaymentsPage({
                     <p>
                       Os valores calculados ou líquidos informados são mantidos. Os campos abaixo só serão necessários se for preciso recalcular pela tarifa.
                     </p>
-                    <div className={cx(styles, commonStyles, "data-table-scroll")} role="region" aria-label="Dados informativos ausentes" tabIndex={0}>
-                      <table className={cx(styles, commonStyles, "data-table", "pending-table")}>
+                    <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-cards")} role="region" aria-label="Dados informativos ausentes" tabIndex={0}>
+                      <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "pending-table")}>
                         <thead>
                           <tr>
                             <th>Data</th>
@@ -1441,15 +1441,15 @@ export function AggregatePaymentsPage({
                         <tbody>
                           {report.avisos?.map((item) => (
                             <tr key={item.codigo_frete}>
-                              <td>{formatDate(item.data_servico)}</td>
-                              <td>
+                              <td data-label="Data"><strong>{formatDate(item.data_servico)}</strong></td>
+                              <td data-label="Responsável / rota" data-card-stack="true">
                                 <strong>{item.nome_transportador || "Sem identificação"}</strong>
                                 <small>{item.rota_cidade || "Rota não informada"}</small>
                               </td>
-                              <td>{item.campos_ausentes.join(", ")}</td>
-                              <td>{item.motivo_aviso}</td>
+                              <td data-label="Campos não informados" data-card-stack="true"><span>{item.campos_ausentes.join(", ")}</span></td>
+                              <td data-label="Observação" data-card-stack="true"><span>{item.motivo_aviso}</span></td>
                               {canEditFreights && (
-                                <td>
+                                <td data-card-actions="true">
                                   <button
                                     type="button"
                                     className={cx(styles, commonStyles, "button button-secondary", "warning-action")}
@@ -1528,8 +1528,8 @@ export function AggregatePaymentsPage({
                 </div>
               </div>
             ) : (
-              <div className={cx(styles, commonStyles, "data-table-scroll")} tabIndex={0}>
-                <table className={cx(styles, commonStyles, "data-table", "report-table")}>
+              <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-cards")} tabIndex={0}>
+                <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "report-table")}>
                   <thead>
                     <tr>
                       <th>Data ref.</th>
@@ -1544,14 +1544,14 @@ export function AggregatePaymentsPage({
                   <tbody>
                     {adjustments.map((adj) => (
                       <tr key={adj.codigo_ajuste}>
-                        <td>{formatShortDate(adj.data_referencia)}</td>
-                        <td>
+                        <td data-label="Data ref."><strong>{formatShortDate(adj.data_referencia)}</strong></td>
+                        <td data-label="Responsável">
                           <strong>{adj.nome_transportador}</strong>
                           <span className={cx(styles, "sub-value")}>
                             Por {adj.criado_por_nome || "usuário"}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="Tipo">
                           <span
                             className={cx(
                               styles,
@@ -1562,17 +1562,17 @@ export function AggregatePaymentsPage({
                             {ADJUSTMENT_CATEGORY_LABELS[adj.categoria] ?? adj.categoria}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="Descrição" data-card-stack="true">
                           <strong>{adj.descricao}</strong>
                           {adj.observacao && <small>{adj.observacao}</small>}
                         </td>
-                        <td className={cx(styles, "num")}>
+                        <td data-label="Valor" className={cx(styles, "num")}>
                           <strong>
                             {adj.natureza === "DESCONTO" ? "-" : "+"}
                             {formatMoney(adj.valor)}
                           </strong>
                         </td>
-                        <td>
+                        <td data-label="Situação">
                           <span
                             className={cx(
                               styles,
@@ -1592,7 +1592,7 @@ export function AggregatePaymentsPage({
                           </span>
                         </td>
                         {canExport && (
-                          <td className={cx(styles, "num")}>
+                          <td data-card-actions="true" className={cx(styles, "num")}>
                             <button
                               type="button"
                               className={cx(styles, "mini-action", "mini-action-danger")}
@@ -1672,8 +1672,8 @@ export function AggregatePaymentsPage({
               </div>
             </div>
           ) : (
-            <div className={cx(styles, commonStyles, "data-table-scroll")} tabIndex={0}>
-              <table className={cx(styles, commonStyles, "data-table", "report-table")}>
+            <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-cards")} tabIndex={0}>
+              <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "report-table")}>
                 <thead>
                   <tr>
                     <th>Período</th>
@@ -1698,7 +1698,7 @@ export function AggregatePaymentsPage({
                             : "row-requested",
                       )}
                     >
-                      <td>
+                      <td data-label="Período">
                         <strong>
                           {formatShortDate(pag.data_de)} a {formatShortDate(pag.data_ate)}
                         </strong>
@@ -1706,7 +1706,7 @@ export function AggregatePaymentsPage({
                           {pag.tipo_transporte === "AGREGADO" ? "Agregado" : "Transportadora"}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Responsável" data-card-stack="true">
                         <strong>{pag.nome_transportador}</strong>
                         <span className={cx(styles, "sub-value")}>
                           {pag.documento_fiscal || "Sem CPF/CNPJ"}
@@ -1718,13 +1718,13 @@ export function AggregatePaymentsPage({
                           </small>
                         )}
                       </td>
-                      <td className={cx(styles, "num")}>
+                      <td data-label="Dias / fretes" className={cx(styles, "num")}>
                         <strong>{pag.quantidade_dias} dia(s)</strong>
                         <span className={cx(styles, "sub-value")}>
                           {pag.quantidade_fretes} frete(s)
                         </span>
                       </td>
-                      <td className={cx(styles, "num")}>
+                      <td data-label="Valor líquido" className={cx(styles, "num")}>
                         <strong>{formatMoney(pag.valor_liquido_registrado)}</strong>
                         {Number(pag.valor_ajustes) !== 0 && (
                           <span className={cx(styles, "sub-value")}>
@@ -1732,7 +1732,7 @@ export function AggregatePaymentsPage({
                           </span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Situação / NF">
                         <div className={cx(styles, "pill-stack")}>
                           <span
                             className={cx(
@@ -1772,7 +1772,7 @@ export function AggregatePaymentsPage({
                           )}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Auditoria" data-card-stack="true">
                         <small>
                           Criado por {pag.criado_por_nome || "—"} em {formatDate(pag.criado_em)}
                         </small>
@@ -1784,7 +1784,7 @@ export function AggregatePaymentsPage({
                         )}
                       </td>
                       {canExport && (
-                        <td className={cx(styles, "num")}>
+                        <td data-card-actions="true" className={cx(styles, "num")}>
                           <div className={cx(styles, "row-actions")}>
                             <button
                               type="button"

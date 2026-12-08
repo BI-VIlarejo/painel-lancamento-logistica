@@ -125,15 +125,15 @@ function AuditChangesCell({ changes }: { changes: AuditEvent["alteracoes"] }) {
 }
 
 function AuditTable({ items }: { items: AuditEvent[] }) {
-  return <div className={cx(styles, commonStyles, "data-table-scroll")} role="region" aria-label="Tabela de auditoria" tabIndex={0}><table className={cx(styles, commonStyles, "data-table audit-table")}>
+  return <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")} role="region" aria-label="Tabela de auditoria" tabIndex={0}><table className={cx(styles, commonStyles, "data-table responsive-cards-table audit-table")}>
     <thead><tr><th>Quando</th><th>Origem</th><th>Ação</th><th>Quem fez</th><th>Alvo</th><th>Alterações</th></tr></thead>
     <tbody>{items.map((event) => <tr key={`${event.origem}-${event.id_evento}`}>
-      <td><time dateTime={event.ocorrido_em}>{formatDateTime(event.ocorrido_em)}</time></td>
-      <td><span className={cx(styles, commonStyles, `audit-origin audit-origin-${event.origem.toLowerCase()}`)}>{event.origem === "ENTREGAS" ? "Entregas" : event.origem === "ACESSOS" ? "Acessos" : "Feedback"}</span></td>
-      <td><strong>{eventLabel(event.tipo_evento)}</strong></td>
-      <td><span className={cx(styles, commonStyles, "audit-actor")}>{event.ator_nome ?? (event.ator_usuario_id === null ? "—" : `Usuário #${event.ator_usuario_id}`)}</span>{event.ator_username && <small className={cx(styles, commonStyles, "audit-actor-username")}>@{event.ator_username}</small>}{event.ator_nome && event.ator_usuario_id !== null && <small className={cx(styles, commonStyles, "audit-actor-id")}>ID {event.ator_usuario_id}</small>}</td>
-      <td>{event.alvo ?? (event.referencia_id === null ? "—" : event.origem === "FEEDBACK" ? `Feedback #${event.referencia_id}` : `Lançamento #${event.referencia_id}`)}</td>
-      <td><AuditChangesCell changes={event.alteracoes} /></td>
+      <td data-label="Quando"><time dateTime={event.ocorrido_em}>{formatDateTime(event.ocorrido_em)}</time></td>
+      <td data-label="Origem"><span className={cx(styles, commonStyles, `audit-origin audit-origin-${event.origem.toLowerCase()}`)}>{event.origem === "ENTREGAS" ? "Entregas" : event.origem === "ACESSOS" ? "Acessos" : "Feedback"}</span></td>
+      <td data-label="Ação"><strong>{eventLabel(event.tipo_evento)}</strong></td>
+      <td data-label="Quem fez"><span className={cx(styles, commonStyles, "audit-actor")}>{event.ator_nome ?? (event.ator_usuario_id === null ? "—" : `Usuário #${event.ator_usuario_id}`)}</span>{event.ator_username && <small className={cx(styles, commonStyles, "audit-actor-username")}>@{event.ator_username}</small>}{event.ator_nome && event.ator_usuario_id !== null && <small className={cx(styles, commonStyles, "audit-actor-id")}>ID {event.ator_usuario_id}</small>}</td>
+      <td data-label="Alvo"><span>{event.alvo ?? (event.referencia_id === null ? "—" : event.origem === "FEEDBACK" ? `Feedback #${event.referencia_id}` : `Lançamento #${event.referencia_id}`)}</span></td>
+      <td data-label="Alterações" data-card-stack="true"><AuditChangesCell changes={event.alteracoes} /></td>
     </tr>)}</tbody>
   </table></div>;
 }

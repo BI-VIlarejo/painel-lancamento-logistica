@@ -62,9 +62,28 @@
 }
 
 * { box-sizing: border-box; }
-html { min-width: 320px; min-height: 100%; }
-body { min-width: 320px; min-height: 100vh; margin: 0; line-height: 1.5; }
+html { width: 100%; max-width: 100%; min-height: 100%; overflow-x: clip; }
+body { width: 100%; max-width: 100%; min-height: 100dvh; margin: 0; line-height: 1.5; overflow-x: clip; }
 button, input, select, textarea { font: inherit; }
+input[type="date"],
+input[type="time"],
+input[type="month"],
+input[type="datetime-local"] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  line-height: normal;
+}
+input[type="date"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value,
+input[type="month"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value {
+  text-align: left;
+}
+img, canvas, video { max-width: 100%; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 button { color: inherit; text-align: center; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(43, 163, 213, .48); outline-offset: 2px; }

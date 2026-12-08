@@ -105,3 +105,12 @@
   .freight-import-preview-pagination > div { width: 100%; justify-content: space-between; margin-left: 0; }
   .freight-import-preview-pagination > div > span { flex: 1; }
 }
+
+@media (max-width: 640px) {
+  .freight-import-dialog.freight-import-dialog { max-height: 94dvh; }
+  .freight-import-range input,
+  .freight-import-range select,
+  .freight-import-preview-pagination select {
+    font-size: 16px;
+  }
+}

@@ -56,19 +56,20 @@
 
 @media (max-width: 640px) {
 .login-layout { display: block; min-height: 100vh; background: #fff; }
-.login-story { min-height: 250px; padding: 24px 24px 22px; }
+.login-story { min-height: auto; padding: 20px 20px 18px; }
 .login-story-top { display: none; }
-.login-story-copy { margin: 0; padding: 20px 0 0; }
-.login-story-copy .eyebrow { margin-bottom: 8px; font-size: 12px; }
-.login-story-copy h1 { max-width: 410px; margin-bottom: 9px; font-size: 29px; letter-spacing: -1.2px; }
-.login-story-description { max-width: 420px; font-size: 14px; line-height: 1.5; }
-.route-art { position: absolute; top: 10px; right: -50px; width: 210px; height: 145px; margin: 0; opacity: .25; }
+.login-story-copy { margin: 0; padding: 4px 0 0; }
+.login-story-copy .eyebrow { margin-bottom: 6px; font-size: 11px; }
+.login-story-copy h1 { max-width: 410px; margin-bottom: 7px; font-size: 26px; letter-spacing: -1px; }
+.login-story-description { max-width: 420px; font-size: 13.5px; line-height: 1.45; }
+.route-art { position: absolute; top: 6px; right: -50px; width: 200px; height: 135px; margin: 0; opacity: .22; }
 .route-art-label, .route-truck { display: none; }
 .login-story-footer { display: none; }
-.login-panel { min-height: auto; padding: 28px 24px 32px; }
+.login-panel { min-height: auto; padding: 22px 20px 28px; }
 .login-panel-inner { max-width: 420px; }
-.mobile-brand { display: block; margin-bottom: 31px; }
-.login-heading { margin-bottom: 25px; }
-.login-heading h2 { font-size: 26px; }
-.login-help { margin-top: 28px; }
+.mobile-brand { display: block; margin-bottom: 20px; }
+.login-heading { margin-bottom: 20px; }
+.login-heading h2 { font-size: 24px; }
+.input-with-icon input { font-size: 16px; }
+.login-help { margin-top: 22px; }
 }

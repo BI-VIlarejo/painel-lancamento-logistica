@@ -53,7 +53,7 @@
 .transport-detail-footer :global(.button) { min-height: 32px; padding: 5px 10px; font-size: 10px; }
 
 @media (max-width: 720px) {
-  .transport-detail-dialog { max-height: 94vh; border-radius: 12px; }
+  .transport-detail-dialog { max-height: 94dvh; border-radius: 12px; }
   .transport-detail-header { padding: 14px; }
   .transport-detail-header h2 { font-size: 16px; }
   .transport-detail-content { padding: 14px; }
@@ -63,8 +63,22 @@
   .transport-detail-section-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
   .transport-detail-section-heading > span { align-self: flex-end; }
   .transport-detail-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .transport-detail-fields dd { font-size: 12px; }
+  .transport-detail-methodology strong,
+  .transport-detail-methodology p { font-size: 11px; }
   .transport-detail-footer { align-items: stretch; flex-direction: column; padding: 11px 14px; }
+  .transport-detail-footer > span { font-size: 11px; }
   .transport-detail-footer > div { justify-content: flex-end; }
+  .transport-detail-footer :global(.button) { min-height: 36px; font-size: 12px; }
+}
+
+@media (max-width: 640px) {
+  .transport-detail-table-scroll { overflow: visible; border: 0; border-radius: 0; }
+  .transport-detail-table { min-width: 0; font-size: 13px; }
+  .transport-detail-table td strong { font-size: 13px; }
+  .transport-detail-table td small { font-size: 11px; }
+  .transport-detail-toggle { min-height: 36px; padding: 6px 12px; border-color: #d5e2ea; background: #fff; font-size: 12px; }
+  .transport-detail-table tbody tr.transport-detail-expanded-row > td:first-child { padding: 0; background: #f8faf8; }
 }
 
 @media (max-width: 440px) {

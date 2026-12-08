@@ -502,8 +502,8 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
             </p>
           </div>
         ) : (
-          <div className={cx(styles, commonStyles, "data-table-scroll")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Colaborador</th>
@@ -518,16 +518,16 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
               <tbody>
                 {items.map((pessoa) => (
                   <tr key={pessoa.id_pessoa}>
-                    <td>
+                    <td data-label="Colaborador">
                       <strong>{pessoa.nome_completo}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {pessoa.setor_trabalho ?? "Setor não informado"}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Matrícula">
                       <span className={cx(styles, commonStyles, "mono")}>{pessoa.matricula}</span>
                     </td>
-                    <td>
+                    <td data-label="Papéis e PIN">
                       <div className={cx(styles, commonStyles, "tag-row")}>
                         {pessoa.eh_passageiro && (
                           <span className={cx(styles, commonStyles, "tag tag-navy")}>Passageiro</span>
@@ -542,8 +542,8 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
                         )}
                       </div>
                     </td>
-                    <td>{pessoa.nome_rota_habitual ?? "—"}</td>
-                    <td>
+                    <td data-label="Rota habitual"><span>{pessoa.nome_rota_habitual ?? "—"}</span></td>
+                    <td data-label="Biometria">
                       {pessoa.biometria_situacao === "CADASTRADA" ? (
                         <span className={cx(styles, commonStyles, "tag tag-active")}>
                           Cadastrada ({pessoa.quantidade_templates})
@@ -554,13 +554,13 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
                         <span className={cx(styles, commonStyles, "tag tag-warning")}>Pendente</span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Situação">
                       <span className={cx(styles, commonStyles, `tag ${pessoa.ativo ? "tag-active" : "tag-inactive"}`)}>
                         {pessoa.ativo ? "Ativo" : "Inativo"}
                       </span>
                     </td>
                     {canAdmin && (
-                      <td>
+                      <td data-card-actions="true">
                         <div className={cx(styles, commonStyles, "row-actions")}>
                           <button
                             type="button"

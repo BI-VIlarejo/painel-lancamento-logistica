@@ -86,8 +86,8 @@
 .form-actions > div { display: flex; gap: 9px; }
 
 @container workspace (max-width: 720px) {
-  .form-card { padding: 17px; }
-  .conditional-grid { grid-template-columns: 1fr; }
+  .form-card { padding: 15px 13px; max-width: 100%; }
+  .conditional-grid { grid-template-columns: minmax(0, 1fr); }
   .field-grid-two { gap: 13px; }
   .jit-panel { padding: 13px; }
   .section-help { margin-left: 0; }
@@ -96,12 +96,12 @@
 }
 
 @container workspace (max-width: 600px) {
-  .jit-grid { grid-template-columns: 1fr; }
+  .jit-grid { grid-template-columns: minmax(0, 1fr); }
   .delivery-match-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @container workspace (max-width: 540px) {
-  .field-grid-two { grid-template-columns: 1fr; }
+  .field-grid-two { grid-template-columns: minmax(0, 1fr); }
   .checkbox-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .form-section-heading { align-items: flex-start; flex-wrap: wrap; }
   .form-section-heading h2 { font-size: 14px; }
@@ -109,7 +109,7 @@
   .form-actions { align-items: stretch; flex-direction: column; }
   .form-actions > div { flex-direction: column-reverse; }
   .form-actions > div button { width: 100%; }
-  .quote-card { align-items: flex-start; flex-direction: column; }
+  .quote-card { align-items: flex-start; flex-direction: column; padding: 14px; }
   .quote-route { text-align: left; }
   .distance-result { flex-wrap: wrap; }
   .distance-result small { width: 100%; margin-left: 0; }
@@ -117,9 +117,17 @@
 }
 
 @container workspace (max-width: 420px) {
-  .checkbox-list { grid-template-columns: 1fr; }
+  .checkbox-list { grid-template-columns: minmax(0, 1fr); }
   .jit-panel-header { align-items: flex-start; flex-direction: column; gap: 9px; }
 }
 
 .field-wide { grid-column: 1 / -1; }
 .field textarea { width: 100%; min-width: 0; padding: 10px 11px; border: 1px solid var(--freight-border-strong); border-radius: var(--freight-radius-control); color: var(--brand-navy); font: inherit; resize: vertical; }
+
+@media (max-width: 640px) {
+  .field input,
+  .field select,
+  .field textarea {
+    font-size: 16px;
+  }
+}

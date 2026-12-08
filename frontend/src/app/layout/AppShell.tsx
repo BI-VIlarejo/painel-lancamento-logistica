@@ -83,6 +83,8 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
   const [sectorCatalog, setSectorCatalog] = useState<SectorCatalogItem[]>([]);
   const [selectedSectorCodes, setSelectedSectorCodes] = useState<string[] | null>(null);
   const [openNavPath, setOpenNavPath] = useState<string[]>([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
   const navigationRef = useRef<HTMLDivElement | null>(null);
   const lastDisclosureButtonRef = useRef<HTMLButtonElement | null>(null);
   const scopedSectorIds = [...new Set(scopes.flatMap((scope) => scope.id_setor === null ? [] : [scope.id_setor]))];
@@ -372,9 +374,10 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
 
   useEffect(() => {
     const closeWhenOutside = (event: PointerEvent) => {
-      if (!navigationRef.current?.contains(event.target as Node)) {
+      if (!headerRef.current?.contains(event.target as Node)) {
         setOpenNavPath([]);
         setSectorFilterExpanded(false);
+        setMobileMenuOpen(false);
       }
     };
     document.addEventListener("pointerdown", closeWhenOutside);
@@ -383,6 +386,8 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
 
   useEffect(() => {
     setOpenNavPath([]);
+    setSectorFilterExpanded(false);
+    setMobileMenuOpen(false);
   }, [path]);
 
   useEffect(() => {
@@ -404,7 +409,21 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     event.preventDefault();
     setOpenNavPath([]);
     setSectorFilterExpanded(false);
+    setMobileMenuOpen(false);
     onNavigate(target);
+  };
+  const toggleMobileMenu = () => {
+    setSectorFilterExpanded(false);
+    setMobileMenuOpen((open) => {
+      const next = !open;
+      if (next && openNavPath.length === 0) {
+        const activeRoot = sections.find((item) => isNavigationItemActive(item, path));
+        if (activeRoot) {
+          setOpenNavPath([activeRoot.id]);
+        }
+      }
+      return next;
+    });
   };
   const toggleNavFolder = (event: MouseEvent<HTMLButtonElement>, itemPath: string[]) => {
     lastDisclosureButtonRef.current = event.currentTarget;
@@ -413,10 +432,11 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
     setSectorFilterExpanded(false);
   };
   const handleNavigationKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && (openNavPath.length > 0 || sectorFilterExpanded)) {
+    if (event.key === "Escape" && (openNavPath.length > 0 || sectorFilterExpanded || mobileMenuOpen)) {
       event.preventDefault();
       setOpenNavPath([]);
       setSectorFilterExpanded(false);
+      setMobileMenuOpen(false);
       lastDisclosureButtonRef.current?.focus();
     }
   };
@@ -526,7 +546,7 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
   return (
     <div className={cx(styles, commonStyles, "app-layout")}>
       <div className={cx(styles, commonStyles, "workspace")}>
-        <header className={cx(styles, commonStyles, "portal-header")}>
+        <header className={cx(styles, commonStyles, "portal-header")} ref={headerRef}>
           <div className={cx(styles, commonStyles, "topbar")}>
             <div className={cx(styles, commonStyles, "topbar-brand")} role="img" aria-label="Vilarejo Logística">
               <div className={cx(styles, commonStyles, "topbar-brand-scale")}><BrandMark /></div>
@@ -547,11 +567,25 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
               <button className={cx(styles, commonStyles, "sign-out-button")} type="button" aria-label="Sair do portal" title="Sair" onClick={onSignOut}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4M18 12H9" /></svg>
               </button>
+              <button
+                className={cx(styles, commonStyles, `mobile-nav-toggle${mobileMenuOpen ? " mobile-nav-toggle-open" : ""}`)}
+                type="button"
+                aria-expanded={mobileMenuOpen}
+                aria-controls="portal-primary-navigation"
+                aria-label={mobileMenuOpen ? "Fechar menu" : "Abrir menu"}
+                onClick={toggleMobileMenu}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  {mobileMenuOpen ? <path d="M6 6 18 18M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+                </svg>
+                <span>{mobileMenuOpen ? "Fechar" : "Menu"}</span>
+              </button>
             </div>
           </div>
 
           <div
-            className={cx(styles, commonStyles, "portal-navigation")}
+            id="portal-primary-navigation"
+            className={cx(styles, commonStyles, `portal-navigation${mobileMenuOpen ? " portal-navigation-mobile-open" : ""}`)}
             ref={navigationRef}
             onKeyDown={handleNavigationKeyDown}
             onBlur={(event) => {
@@ -561,6 +595,12 @@ export function AppShell({ user, permissions, scopes, path, onNavigate, onSignOu
               }
             }}
           >
+            <div className={cx(styles, commonStyles, "mobile-user-strip")}>
+              <div>
+                <strong>{user.nome_completo}</strong>
+                {sectorLabel && <span>{sectorLabel}</span>}
+              </div>
+            </div>
             <nav className={cx(styles, commonStyles, "disclosure-nav")} aria-label="Navegação principal">
               {renderNavigationItems(sections)}
             </nav>

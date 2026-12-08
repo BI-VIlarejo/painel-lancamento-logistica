@@ -178,8 +178,8 @@ export function PaymentResponsibleDetailModal({
                 Nenhum frete registrado neste período (apenas ajustes financeiros).
               </p>
             ) : (
-              <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-compact")}>
-                <table className={cx(styles, commonStyles, "data-table", "detail-freights-table")}>
+              <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-compact", "data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "detail-freights-table")}>
                   <thead>
                     <tr>
                       <th>Data</th>
@@ -201,8 +201,8 @@ export function PaymentResponsibleDetailModal({
                       );
                       return (
                         <tr key={freight.codigo_frete}>
-                          <td>{formatShortDate(freight.data_servico)}</td>
-                          <td>
+                          <td data-label="Data"><strong>{formatShortDate(freight.data_servico)}</strong></td>
+                          <td data-label="Rota / motorista" data-card-stack="true">
                             <strong>{freight.rota_cidade || "Rota não informada"}</strong>
                             {freight.nome_motorista_transportadora && (
                               <small>Motorista: {freight.nome_motorista_transportadora}</small>
@@ -213,31 +213,35 @@ export function PaymentResponsibleDetailModal({
                               </small>
                             )}
                           </td>
-                          <td>
-                            {freight.quantidade_entregas !== null
-                              ? `${freight.quantidade_entregas} entr.`
-                              : "—"}
+                          <td data-label="Entregas / peso">
+                            <span>
+                              {freight.quantidade_entregas !== null
+                                ? `${freight.quantidade_entregas} entr.`
+                                : "—"}
+                            </span>
                             {freight.peso_kg !== null && (
                               <small>{formatNumber(freight.peso_kg)} kg</small>
                             )}
                           </td>
-                          <td>{formatMoney(freight.valor_frete_bruto)}</td>
-                          <td>{formatMoney(freight.valor_avaria)}</td>
-                          <td>
+                          <td data-label="Bruto"><span>{formatMoney(freight.valor_frete_bruto)}</span></td>
+                          <td data-label="Avaria"><span>{formatMoney(freight.valor_avaria)}</span></td>
+                          <td data-label="Líquido">
                             <strong>{formatMoney(freight.valor_frete_pago)}</strong>
                           </td>
-                          <td>
-                            <span className={cx(styles, "status-pill", badge.tone)}>
-                              {badge.label}
-                            </span>
-                            {freight.valor_divergente && (
-                              <span className={cx(styles, "status-pill", "pill-danger")}>
-                                Alterado
+                          <td data-label="Situação">
+                            <div className={cx(styles, "pill-stack")}>
+                              <span className={cx(styles, "status-pill", badge.tone)}>
+                                {badge.label}
                               </span>
-                            )}
+                              {freight.valor_divergente && (
+                                <span className={cx(styles, "status-pill", "pill-danger")}>
+                                  Alterado
+                                </span>
+                              )}
+                            </div>
                           </td>
                           {canEditFreights && (
-                            <td>
+                            <td data-card-actions="true">
                               <button
                                 type="button"
                                 className={cx(styles, "mini-action")}
@@ -262,8 +266,8 @@ export function PaymentResponsibleDetailModal({
           {responsible.ajustes.length > 0 && (
             <section className={cx(styles, "detail-section")}>
               <h3>Vales e ajustes no período ({responsible.ajustes.length})</h3>
-              <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-compact")}>
-                <table className={cx(styles, commonStyles, "data-table", "detail-freights-table")}>
+              <div className={cx(styles, commonStyles, "data-table-scroll", "data-table-scroll-compact", "data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table", "responsive-cards-table", "detail-freights-table")}>
                   <thead>
                     <tr>
                       <th>Data</th>
@@ -276,8 +280,8 @@ export function PaymentResponsibleDetailModal({
                   <tbody>
                     {responsible.ajustes.map((adj) => (
                       <tr key={adj.codigo_ajuste}>
-                        <td>{formatShortDate(adj.data_referencia)}</td>
-                        <td>
+                        <td data-label="Data"><strong>{formatShortDate(adj.data_referencia)}</strong></td>
+                        <td data-label="Tipo">
                           <span
                             className={cx(
                               styles,
@@ -288,17 +292,17 @@ export function PaymentResponsibleDetailModal({
                             {ADJUSTMENT_CATEGORY_LABELS[adj.categoria] ?? adj.categoria}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="Descrição" data-card-stack="true">
                           <strong>{adj.descricao}</strong>
                           {adj.observacao && <small>{adj.observacao}</small>}
                         </td>
-                        <td>
+                        <td data-label="Valor">
                           <strong>
                             {adj.natureza === "DESCONTO" ? "-" : "+"}
                             {formatMoney(adj.valor)}
                           </strong>
                         </td>
-                        <td>
+                        <td data-label="Situação">
                           <span
                             className={cx(
                               styles,

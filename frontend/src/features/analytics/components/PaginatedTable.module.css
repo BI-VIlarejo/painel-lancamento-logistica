@@ -9,6 +9,10 @@
 .table-page-controls span { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
 
 @container workspace (max-width: 640px) {
-  .table-pagination { justify-content: space-between; gap: 8px; padding-right: 11px; padding-left: 11px; }
+  .table-pagination { flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 10px 11px; }
   .page-size-control { gap: 5px; }
+}
+
+@media (max-width: 640px) {
+  .page-size-control select { font-size: 16px; }
 }

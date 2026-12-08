@@ -323,8 +323,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                 <p>Quando alguém tiver dificuldades recorrentes de leitura, aparecerá destacado aqui para recadastro com 5 fotos.</p>
               </div>
             ) : (
-              <div className={cx(styles, commonStyles, "table-wrap")}>
-                <table className={cx(styles, commonStyles, "data-table")}>
+              <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                   <thead>
                     <tr>
                       <th>Colaborador</th>
@@ -337,19 +337,19 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                   <tbody>
                     {metrics.falhas_repetidas.map((item) => (
                       <tr key={item.id_pessoa}>
-                        <td>
+                        <td data-label="Colaborador">
                           <strong>{item.nome_completo}</strong>
                           <span className={cx(styles, commonStyles, "subtext")}>
                             <span className={cx(styles, commonStyles, "mono")}>{item.matricula}</span>
                             {item.setor_trabalho ? ` · ${item.setor_trabalho}` : ""}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="Biometria">
                           <span className={cx(styles, commonStyles, "tag tag-warning")}>{item.biometria_situacao}</span>
                         </td>
-                        <td><strong>{item.ocorrencias_falha}</strong></td>
-                        <td>{item.viagens_com_falha}</td>
-                        <td>{formatApiDateTime(item.ultima_ocorrencia_em)}</td>
+                        <td data-label="Ocorrências"><strong>{item.ocorrencias_falha}</strong></td>
+                        <td data-label="Viagens afetadas"><span>{item.viagens_com_falha}</span></td>
+                        <td data-label="Última ocorrência"><span>{formatApiDateTime(item.ultima_ocorrencia_em)}</span></td>
                       </tr>
                     ))}
                   </tbody>
@@ -461,8 +461,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
               metrics.por_veiculo.length === 0 ? (
                 <div className={cx(styles, commonStyles, "empty-state")}><p>Sem dados por ônibus no período.</p></div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Ônibus</th>
@@ -476,12 +476,12 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                     <tbody>
                       {metrics.por_veiculo.map((v) => (
                         <tr key={`${v.id_veiculo ?? "none"}-${v.nome_veiculo}`}>
-                          <td><strong>{v.nome_veiculo}</strong></td>
-                          <td>{v.viagens}</td>
-                          <td>{v.embarques_faciais}</td>
-                          <td>{v.embarques_manuais}</td>
-                          <td>{v.recusas}</td>
-                          <td><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(v.tempo_medio_ms)}</span></td>
+                          <td data-label="Ônibus"><strong>{v.nome_veiculo}</strong></td>
+                          <td data-label="Viagens"><span>{v.viagens}</span></td>
+                          <td data-label="Faciais"><span>{v.embarques_faciais}</span></td>
+                          <td data-label="Manuais"><span>{v.embarques_manuais}</span></td>
+                          <td data-label="Recusas"><span>{v.recusas}</span></td>
+                          <td data-label="Tempo médio"><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(v.tempo_medio_ms)}</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -494,8 +494,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
               metrics.por_horario.length === 0 ? (
                 <div className={cx(styles, commonStyles, "empty-state")}><p>Sem dados por horário no período.</p></div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Horário / Rota</th>
@@ -509,12 +509,12 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                     <tbody>
                       {metrics.por_horario.map((h) => (
                         <tr key={h.horario_label}>
-                          <td><strong>{h.horario_label}</strong></td>
-                          <td>{h.viagens}</td>
-                          <td>{h.embarques_faciais}</td>
-                          <td>{h.embarques_manuais}</td>
-                          <td><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(h.tempo_medio_ms)}</span></td>
-                          <td><span className={cx(styles, commonStyles, "mono")}>{formatSpanSeconds(h.tempo_total_embarque_medio_seg)}</span></td>
+                          <td data-label="Horário / Rota"><strong>{h.horario_label}</strong></td>
+                          <td data-label="Viagens"><span>{h.viagens}</span></td>
+                          <td data-label="Faciais"><span>{h.embarques_faciais}</span></td>
+                          <td data-label="Manuais"><span>{h.embarques_manuais}</span></td>
+                          <td data-label="Tempo / pessoa"><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(h.tempo_medio_ms)}</span></td>
+                          <td data-label="Duração embarque"><span className={cx(styles, commonStyles, "mono")}>{formatSpanSeconds(h.tempo_total_embarque_medio_seg)}</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -527,8 +527,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
               metrics.por_dia.length === 0 ? (
                 <div className={cx(styles, commonStyles, "empty-state")}><p>Sem dados diários no período.</p></div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Data</th>
@@ -543,13 +543,13 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                     <tbody>
                       {metrics.por_dia.map((d) => (
                         <tr key={d.data}>
-                          <td><strong>{formatIsoDateBr(d.data)}</strong></td>
-                          <td>{d.embarques_faciais}</td>
-                          <td>{d.embarques_manuais}</td>
-                          <td>{d.recusas}</td>
-                          <td>{d.ambiguos}</td>
-                          <td><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(d.tempo_medio_ms)}</span></td>
-                          <td>{d.registros_offline}</td>
+                          <td data-label="Data"><strong>{formatIsoDateBr(d.data)}</strong></td>
+                          <td data-label="Faciais"><span>{d.embarques_faciais}</span></td>
+                          <td data-label="Manuais"><span>{d.embarques_manuais}</span></td>
+                          <td data-label="Recusas"><span>{d.recusas}</span></td>
+                          <td data-label="Ambíguos"><span>{d.ambiguos}</span></td>
+                          <td data-label="Tempo médio"><span className={cx(styles, commonStyles, "mono")}>{formatDurationMs(d.tempo_medio_ms)}</span></td>
+                          <td data-label="Offline"><span>{d.registros_offline}</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -615,8 +615,8 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
             <h3>Nenhuma recusa encontrada neste filtro</h3>
           </div>
         ) : (
-          <div className={cx(styles, commonStyles, "table-wrap")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Data / Hora</th>
@@ -629,15 +629,15 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
               <tbody>
                 {attempts.map((t) => (
                   <tr key={t.id_tentativa}>
-                    <td>
+                    <td data-label="Data / Hora">
                       <strong>{formatApiDateTime(t.ocorrida_em)}</strong>
                       {t.terminal_apelido && <span className={cx(styles, commonStyles, "subtext")}>{t.terminal_apelido}</span>}
                     </td>
-                    <td>
+                    <td data-label="Ônibus e Rota">
                       <strong>{t.nome_veiculo ?? "—"}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>{t.nome_rota ?? "Sem rota"}</span>
                     </td>
-                    <td>
+                    <td data-label="Motivo / Métricas" data-card-stack="true">
                       <strong>{formatMotivoRecusa(t.motivo)}</strong>
                       <span className={cx(styles, commonStyles, "subtext mono")}>
                         {t.distancia_melhor !== null ? `1ª: ${Number(t.distancia_melhor).toFixed(4)}` : "sem dist."}
@@ -645,7 +645,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                         {t.duracao_ms !== null ? ` · ${formatDurationMs(t.duracao_ms)}` : ""}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Situação">
                       <span
                         className={cx(
                           styles,
@@ -659,7 +659,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
                         <span className={cx(styles, commonStyles, "subtext")}>{t.resolvida_por_nome}</span>
                       )}
                     </td>
-                    <td style={{ textAlign: "right" }}>
+                    <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
                       <div className={cx(styles, commonStyles, "row-actions")}>
                         {t.id_evidencia && t.evidencia_disponivel ? (
                           <button

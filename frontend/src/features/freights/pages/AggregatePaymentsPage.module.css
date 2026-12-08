@@ -326,16 +326,17 @@
 .full-span { grid-column: 1 / -1; }
 .checkbox-inline { display: inline-flex; align-items: center; gap: 8px; color: #394d66; font-size: 13px; font-weight: 600; cursor: pointer; }
 
-.receipt-preview { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid #d7e2ec; border-radius: 10px; background: #fcfdff; }
+.receipt-preview { display: flex; min-width: 0; max-width: 100%; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid #d7e2ec; border-radius: 10px; background: #fcfdff; }
 .receipt-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid #e2e9ef; }
 .receipt-header strong { display: block; color: var(--brand-navy); font-size: 14px; }
 .receipt-header small { color: #677789; font-size: 12px; }
 .receipt-total { font-size: 19px !important; color: #1f6b3a !important; }
 .receipt-info-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.receipt-info-grid > div { min-width: 0; }
 .receipt-info-grid span { display: block; color: #677789; font-size: 10px; text-transform: uppercase; font-weight: 700; }
-.receipt-info-grid strong { display: block; margin-top: 2px; color: var(--brand-navy); font-size: 12px; }
+.receipt-info-grid strong { display: block; margin-top: 2px; color: var(--brand-navy); font-size: 12px; overflow-wrap: anywhere; }
 
-.toast-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.toast-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 
 @container workspace (max-width: 1050px) {
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -345,8 +346,41 @@
 }
 
 @container workspace (max-width: 640px) {
-  .summary-grid { grid-template-columns: 1fr; }
-  .report-filter { grid-template-columns: 1fr; }
+  .summary-grid { grid-template-columns: minmax(0, 1fr); }
+  .report-filter { grid-template-columns: minmax(0, 1fr); }
   .subnav-btn { flex: 1 1 100%; min-height: 56px; padding: 10px 13px; }
-  .detail-meta-bar, .detail-kpi-strip, .receipt-info-grid, .form-two-cols, .form-three-cols { grid-template-columns: 1fr; }
+  .detail-meta-bar, .detail-kpi-strip, .receipt-info-grid, .form-two-cols, .form-three-cols, .confirm-summary-box { grid-template-columns: minmax(0, 1fr); }
+  .dialog-body { padding: 14px; }
+}
+
+@media (max-width: 640px) {
+  .report-filter input,
+  .report-filter select,
+  .dialog-body input,
+  .dialog-body select,
+  .dialog-body textarea {
+    font-size: 16px;
+  }
+  .report-card .data-table-scroll-cards { padding: 10px 12px; }
+  .pending-card,
+  .informational-card { padding: 12px; }
+  .report-table,
+  .pending-table,
+  .detail-freights-table { min-width: 0; }
+  .responsible-cell,
+  .pending-table td:nth-child(3),
+  .informational-card .pending-table td:nth-child(3),
+  .informational-card .pending-table td:nth-child(4) { min-width: 0; }
+  .report-table td.num { text-align: left; white-space: normal; }
+  .report-table td.chk-col { width: 100%; padding: 10px 13px; text-align: left; }
+  .report-table td.chk-col input[type="checkbox"] { justify-self: start; width: 19px; height: 19px; }
+  .pending-table td small { margin-top: 0; }
+  .report-table tbody tr.row-paid { border-left-width: 3px; border-left-color: #74b88c; }
+  .report-table tbody tr.row-danger { border-left-width: 3px; border-left-color: #d96b6b; }
+  .report-table tbody tr.row-open { border-left-width: 3px; border-left-color: #d99b43; }
+  .report-table tbody tr.row-requested { border-left-width: 3px; border-left-color: #53a9d6; }
+  .row-actions { width: 100%; justify-content: flex-end; gap: 6px; }
+  .mini-action,
+  .warning-action { min-height: 36px; padding: 6px 12px; font-size: 12px; }
+  .pix-copy-btn { min-height: 28px; padding: 3px 9px; font-size: 11px; }
 }

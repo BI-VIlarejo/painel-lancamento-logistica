@@ -425,8 +425,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                   <p>Nenhum colaborador ativo pendente de cadastro facial.</p>
                 </div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")} style={{ maxHeight: 280, overflow: "auto" }}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap table-wrap-scroll-sm data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Colaborador sem biometria</th>
@@ -437,14 +437,14 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                     <tbody>
                       {data.cadastrados.sem_biometria_lista.map((p) => (
                         <tr key={p.id_pessoa}>
-                          <td>
+                          <td data-label="Colaborador">
                             <strong>{p.nome_completo}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               <span className={cx(styles, commonStyles, "mono")}>{p.matricula}</span>
                               {p.setor_trabalho ? ` · ${p.setor_trabalho}` : ""}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Situação">
                             <span
                               className={cx(
                                 styles,
@@ -455,7 +455,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               {p.biometria_situacao}
                             </span>
                           </td>
-                          <td style={{ textAlign: "right" }}>
+                          <td data-label="Manuais no período" className={cx(styles, commonStyles, "table-cell-right")}>
                             <strong>{p.embarques_manuais_periodo}</strong>
                           </td>
                         </tr>
@@ -480,8 +480,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                   <p>Nenhuma pessoa sem biometria foi lançada manualmente no período selecionado.</p>
                 </div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")} style={{ maxHeight: 335, overflow: "auto" }}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap table-wrap-scroll-md data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Colaborador</th>
@@ -492,14 +492,14 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                     <tbody>
                       {data.manuais_sem_biometria.map((p) => (
                         <tr key={p.id_pessoa}>
-                          <td>
+                          <td data-label="Colaborador">
                             <strong>{p.nome_completo}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               <span className={cx(styles, commonStyles, "mono")}>{p.matricula}</span>
                               {p.setor_trabalho ? ` · ${p.setor_trabalho}` : ""}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Biometria">
                             <span
                               className={cx(
                                 styles,
@@ -510,7 +510,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               {p.biometria_situacao}
                             </span>
                           </td>
-                          <td style={{ textAlign: "right" }}>
+                          <td data-label="Embarques manuais" className={cx(styles, commonStyles, "table-cell-right")}>
                             <strong>{p.embarques_manuais_periodo}</strong>
                           </td>
                         </tr>
@@ -536,8 +536,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                 <p>Amplie o intervalo de datas ou limpe os filtros de rota/colaborador.</p>
               </div>
             ) : (
-              <div className={cx(styles, commonStyles, "table-wrap")}>
-                <table className={cx(styles, commonStyles, "data-table")}>
+              <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                   <thead>
                     <tr>
                       <th>Data</th>
@@ -552,8 +552,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                       const widthPct = Math.round((row.colaboradores_distintos / maxDayPeople) * 100);
                       return (
                         <tr key={row.data}>
-                          <td><strong>{formatIsoDateBr(row.data)}</strong></td>
-                          <td>
+                          <td data-label="Data"><strong>{formatIsoDateBr(row.data)}</strong></td>
+                          <td data-label="Viagens feitas">
                             <div className={cx(styles, commonStyles, "tag-row")}>
                               <strong>{row.viagens_feitas}</strong>
                               {row.fechadas_automaticamente > 0 && (
@@ -563,7 +563,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               )}
                             </div>
                           </td>
-                          <td>
+                          <td data-label="Colab. distintos">
                             <div className={cx(styles, commonStyles, "mini-bar-cell")}>
                               <strong>{row.colaboradores_distintos}</strong>
                               <div className={cx(styles, commonStyles, "bar-track")}>
@@ -571,13 +571,13 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               </div>
                             </div>
                           </td>
-                          <td>
-                            <strong>{row.embarques}</strong>{" "}
+                          <td data-label="Embarques">
+                            <strong>{row.embarques}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               {row.embarques_faciais} facial · {row.embarques_manuais} manual
                             </span>
                           </td>
-                          <td style={{ textAlign: "right" }}>
+                          <td data-label="KM no dia" className={cx(styles, commonStyles, "table-cell-right")}>
                             <strong>{formatKm(row.km_total)}</strong>
                           </td>
                         </tr>
@@ -602,8 +602,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                 <h3>Nenhuma viagem registrada por rota neste período</h3>
               </div>
             ) : (
-              <div className={cx(styles, commonStyles, "table-wrap")}>
-                <table className={cx(styles, commonStyles, "data-table")}>
+              <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                   <thead>
                     <tr>
                       <th>Rota / Horário</th>
@@ -619,21 +619,21 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                       const kmPct = Math.round(((Number(row.km_total) || 0) / maxRouteKm) * 100);
                       return (
                         <tr key={`${row.id_rota ?? "sem-rota"}-${row.nome_rota}`}>
-                          <td>
+                          <td data-label="Rota / Horário">
                             <strong>{row.nome_rota}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               {row.horario_previsto ? `Horário ${row.horario_previsto}` : "Sem horário"}
                               {row.sentido_padrao ? ` · ${row.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
                             </span>
                           </td>
-                          <td><strong>{row.viagens_feitas}</strong></td>
-                          <td>{row.embarques}</td>
-                          <td>{row.colaboradores_distintos}</td>
-                          <td>
-                            <strong>{row.ocupacao_media.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}</strong>{" "}
+                          <td data-label="Viagens"><strong>{row.viagens_feitas}</strong></td>
+                          <td data-label="Embarques"><span>{row.embarques}</span></td>
+                          <td data-label="Distintos"><span>{row.colaboradores_distintos}</span></td>
+                          <td data-label="Ocupação média">
+                            <strong>{row.ocupacao_media.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>pessoas/viagem</span>
                           </td>
-                          <td>
+                          <td data-label="KM total">
                             <div className={cx(styles, commonStyles, "mini-bar-cell")}>
                               <strong>{formatKm(row.km_total)}</strong>
                               <div className={cx(styles, commonStyles, "bar-track")}>
@@ -694,8 +694,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                 <h3>Nenhum colaborador encontrado neste filtro</h3>
               </div>
             ) : (
-              <div className={cx(styles, commonStyles, "table-wrap")}>
-                <table className={cx(styles, commonStyles, "data-table")}>
+              <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                   <thead>
                     <tr>
                       <th>Colaborador</th>
@@ -709,12 +709,12 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                   <tbody>
                     {visibleColaboradores.map((c) => (
                       <tr key={c.id_pessoa}>
-                        <td>
+                        <td data-label="Colaborador">
                           <strong>{c.nome_completo}</strong>
                           <span className={cx(styles, commonStyles, "subtext mono")}>{c.matricula}</span>
                         </td>
-                        <td>{c.setor_trabalho ?? "—"}</td>
-                        <td>
+                        <td data-label="Setor"><span>{c.setor_trabalho ?? "—"}</span></td>
+                        <td data-label="Biometria">
                           <span
                             className={cx(
                               styles,
@@ -725,14 +725,14 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                             {c.biometria_situacao}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="Viagens">
                           <strong>{c.total_embarques}</strong>
                           <span className={cx(styles, commonStyles, "subtext")}>
                             {c.embarques_faciais} facial · {c.embarques_manuais} manual
                           </span>
                         </td>
-                        <td>{formatApiDateTime(c.ultima_viagem_em)}</td>
-                        <td style={{ textAlign: "right" }}>
+                        <td data-label="Última viagem"><span>{formatApiDateTime(c.ultima_viagem_em)}</span></td>
+                        <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
                           <button
                             className={cx(styles, commonStyles, "table-action")}
                             type="button"
@@ -797,8 +797,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                   <p>Este colaborador não registrou embarques entre {formatIsoDateBr(de)} e {formatIsoDateBr(ate)}.</p>
                 </div>
               ) : (
-                <div className={cx(styles, commonStyles, "table-wrap")}>
-                  <table className={cx(styles, commonStyles, "data-table")}>
+                <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                     <thead>
                       <tr>
                         <th>Embarque / Saída</th>
@@ -810,7 +810,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                     <tbody>
                       {historyData.items.map((emb) => (
                         <tr key={emb.codigo_embarque}>
-                          <td>
+                          <td data-label="Embarque / Saída">
                             <strong>{formatApiDateTime(emb.embarque_em)}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               {emb.saida_em
@@ -818,13 +818,13 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                                 : "A bordo"}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Ônibus e Rota">
                             <strong>{emb.nome_veiculo}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
                               {emb.nome_rota ?? "Sem rota"} · {emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Origem">
                             <div className={cx(styles, commonStyles, "tag-row")}>
                               <span
                                 className={cx(
@@ -845,7 +845,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               )}
                             </div>
                           </td>
-                          <td style={{ textAlign: "right" }}>
+                          <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
                             <div className={cx(styles, commonStyles, "row-actions")}>
                               {emb.id_evidencia && emb.evidencia_disponivel && (
                                 <button

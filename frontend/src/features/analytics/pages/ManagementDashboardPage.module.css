@@ -223,7 +223,7 @@
 }
 
 @container workspace (max-width: 900px) {
-  .manager-overview-grid, .manager-analysis-grid { grid-template-columns: 1fr; }
+  .manager-overview-grid, .manager-analysis-grid { grid-template-columns: minmax(0, 1fr); }
   .composition-body { padding-top: 20px; padding-bottom: 20px; }
 }
 
@@ -231,14 +231,14 @@
   .manager-heading { align-items: flex-start; }
   .manager-heading-status { width: 100%; }
   .manager-tab { min-height: 40px; padding: 0 13px; font-size: 12px; }
-  .goal-panel { gap: 15px; padding: 15px; }
+  .goal-panel { gap: 15px; padding: 14px 13px; }
   .goal-panel-heading { flex-direction: column; gap: 11px; }
   .goal-panel-heading h2 { font-size: 18px; }
   .goal-panel-heading p { font-size: 12px; }
   .goal-period-toolbar { align-items: flex-start; flex-direction: column; gap: 12px; padding: 13px; }
   .goal-period-fields { width: 100%; align-items: stretch; flex-direction: column; }
   .goal-period-fields label, .goal-period-fields input, .goal-period-fields select, .goal-period-fields input[type="number"] { width: 100%; min-width: 0; }
-  .goal-summary-grid, .goal-management-row { grid-template-columns: 1fr; }
+  .goal-summary-grid, .goal-management-row { grid-template-columns: minmax(0, 1fr); }
   .goal-value-card { padding: 14px 15px; }
   .goal-progress-section, .goal-audit-note, .goal-editor { padding: 13px; }
   .goal-progress-labels { font-size: 10px; }
@@ -252,14 +252,14 @@
   .manager-filter-note { grid-column: 1 / -1; margin: 0; line-height: 1.45; }
   .methodology-details summary { min-height: 46px; padding: 0 12px; font-size: 12px; }
   .methodology-toggle-label, .methodology-toggle-label-open { font-size: 11px; }
-  .methodology-content { grid-template-columns: 1fr; padding: 0 12px 12px; }
+  .methodology-content { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
   .manager-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .manager-metric { min-height: 105px; padding: 12px; }
+  .manager-metric { min-height: 100px; padding: 12px; }
   .manager-metric-label { font-size: 11px; }
-  .manager-metric strong { font-size: 22px; }
+  .manager-metric strong { font-size: clamp(18px, 5vw, 22px); }
   .manager-metric small { font-size: 10px; }
-  .manager-panel-heading { align-items: flex-start; padding: 14px; }
-  .reason-percent-guide { grid-template-columns: 1fr; gap: 6px; padding: 10px 13px 0; }
+  .manager-panel-heading { flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 14px; }
+  .reason-percent-guide { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 13px 0; }
   .locality-sort-control { align-self: flex-end; }
   .locality-sort-control select { max-width: 145px; }
   .manager-panel-heading h2 { font-size: 14px; }
@@ -272,4 +272,24 @@
   .trend-chart { min-height: 195px; }
   .chart-caption { padding-right: 8px; padding-left: 8px; }
   .otif-definition-note { padding: 11px 12px; }
+}
+
+@media (max-width: 640px) {
+  .goal-period-fields input,
+  .goal-period-fields select,
+  .goal-editor input,
+  .goal-editor select,
+  .manager-filter-card :global(.filter-control) input,
+  .manager-filter-card :global(.filter-control) select,
+  .locality-sort-control select {
+    font-size: 16px;
+  }
+  .manager-ranking-table-scroll.manager-ranking-table-scroll { padding: 10px 12px; overflow: visible; }
+  .manager-table.manager-table { text-align: left; white-space: normal; }
+  .manager-compact-table.manager-compact-table { min-width: 0; }
+  .manager-table tbody th { max-width: none; overflow: visible; text-overflow: clip; }
+  .people-ranking-table.people-ranking-table tbody td:first-child { text-align: left; }
+  .person-detail-trigger { max-width: none; width: 100%; }
+  .person-cell-name { overflow: visible; text-overflow: clip; white-space: normal; }
+  .person-metric-trigger { min-height: 28px; padding: 3px 0; text-align: left; }
 }

@@ -360,16 +360,16 @@ export function FeedbackPage({ permissions }: Props) {
         </div>
         {error && <div className={cx(styles, commonStyles, "notice notice-error page-notice")} role="alert">{error}</div>}
         {loading ? <div className={cx(styles, commonStyles, "feedback-loading")}><span className={cx(styles, commonStyles, "spinner spinner-green")} />Carregando manifestações...</div>
-          : items.length ? <div className={cx(styles, commonStyles, "data-table-scroll")} role="region" aria-label="Tabela de manifestações" tabIndex={0}><table className={cx(styles, commonStyles, "data-table feedback-table")}><thead><tr><th>Data</th><th>Tipo</th><th>Código do cliente</th><th>Loja</th><th>Entrega</th><th>Equipe</th><th>Relato</th><th aria-label="Ações" /></tr></thead><tbody>
+          : items.length ? <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")} role="region" aria-label="Tabela de manifestações" tabIndex={0}><table className={cx(styles, commonStyles, "data-table responsive-cards-table feedback-table")}><thead><tr><th>Data</th><th>Tipo</th><th>Código do cliente</th><th>Loja</th><th>Entrega</th><th>Equipe</th><th>Relato</th><th aria-label="Ações" /></tr></thead><tbody>
             {items.map((item) => <tr key={item.id_feedback}>
-              <td><time dateTime={item.data_feedback}>{dateLabel(item.data_feedback)}</time></td>
-              <td><FeedbackTypeBadge type={item.tipo} /></td>
-              <td><strong>{item.identificador_cliente || "—"}</strong></td>
-              <td><strong>{item.nome_localidade}</strong></td>
-              <td><time dateTime={item.data_entrega}>{dateLabel(item.data_entrega)}</time></td>
-              <td><span className={cx(styles, commonStyles, "team-cell")}>{item.participantes.map((person) => person.nome_exibicao).join(", ") || "—"}</span></td>
-              <td><span className={cx(styles, commonStyles, "report-preview")}>{item.relato}</span></td>
-              <td><button className={cx(styles, commonStyles, "row-action")} type="button" onClick={() => setDetail(item)}>Ver detalhes <span aria-hidden="true">↗</span></button></td>
+              <td data-label="Data"><time dateTime={item.data_feedback}>{dateLabel(item.data_feedback)}</time></td>
+              <td data-label="Tipo"><FeedbackTypeBadge type={item.tipo} /></td>
+              <td data-label="Cód. cliente"><strong>{item.identificador_cliente || "—"}</strong></td>
+              <td data-label="Loja"><strong>{item.nome_localidade}</strong></td>
+              <td data-label="Entrega"><time dateTime={item.data_entrega}>{dateLabel(item.data_entrega)}</time></td>
+              <td data-label="Equipe" data-card-stack="true"><span className={cx(styles, commonStyles, "team-cell")}>{item.participantes.map((person) => person.nome_exibicao).join(", ") || "—"}</span></td>
+              <td data-label="Relato" data-card-stack="true"><span className={cx(styles, commonStyles, "report-preview")}>{item.relato}</span></td>
+              <td data-card-actions="true"><button className={cx(styles, commonStyles, "row-action")} type="button" onClick={() => setDetail(item)}>Ver detalhes <span aria-hidden="true">↗</span></button></td>
             </tr>)}
           </tbody></table></div>
           : <div className={cx(styles, commonStyles, "feedback-empty")}><span aria-hidden="true">✳</span><h3>{total ? "Nenhuma manifestação nesta página" : "Nenhuma manifestação registrada"}</h3><p>{total ? "Altere os filtros ou consulte outra página." : "Quando houver uma reclamação ou elogio vinculado a uma entrega, o registro aparecerá aqui."}</p>{canCreate && !total && <button className={cx(styles, commonStyles, "button button-primary")} type="button" onClick={startCreate}>Registrar primeira manifestação</button>}</div>}

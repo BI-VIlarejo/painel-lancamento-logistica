@@ -301,8 +301,8 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                           Nenhum embarque registrado nesta viagem até o momento.
                         </p>
                       ) : (
-                        <div className={cx(styles, commonStyles, "table-wrap")}>
-                          <table className={cx(styles, commonStyles, "data-table")}>
+                        <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                          <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
                             <thead>
                               <tr>
                                 <th>Colaborador</th>
@@ -315,11 +315,11 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                             <tbody>
                               {trip.a_bordo.map((person) => (
                                 <tr key={person.codigo_embarque}>
-                                  <td><strong>{person.nome_completo}</strong></td>
-                                  <td><span className={cx(styles, commonStyles, "mono")}>{person.matricula}</span></td>
-                                  <td>{person.setor_trabalho ?? "—"}</td>
-                                  <td>{formatApiTime(person.embarque_em)}</td>
-                                  <td>
+                                  <td data-label="Colaborador"><strong>{person.nome_completo}</strong></td>
+                                  <td data-label="Matrícula"><span className={cx(styles, commonStyles, "mono")}>{person.matricula}</span></td>
+                                  <td data-label="Setor"><span>{person.setor_trabalho ?? "—"}</span></td>
+                                  <td data-label="Embarque"><span>{formatApiTime(person.embarque_em)}</span></td>
+                                  <td data-label="Registro">
                                     <div className={cx(styles, commonStyles, "tag-row")}>
                                       <span
                                         className={cx(

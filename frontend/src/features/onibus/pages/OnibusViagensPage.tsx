@@ -425,8 +425,8 @@ function TripDetailView({
             <p>Os passageiros registrados no terminal ou manualmente pela supervisão aparecem nesta tabela.</p>
           </div>
         ) : (
-          <div className={cx(styles, commonStyles, "table-wrap")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Colaborador</th>
@@ -439,14 +439,14 @@ function TripDetailView({
               <tbody>
                 {detail.embarques.map((emb) => (
                   <tr key={emb.codigo_embarque}>
-                    <td>
+                    <td data-label="Colaborador">
                       <strong>{emb.nome_completo}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         <span className={cx(styles, commonStyles, "mono")}>{emb.matricula}</span>
                         {emb.setor_trabalho ? ` · ${emb.setor_trabalho}` : ""}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Entrada / Saída">
                       <strong>{formatApiTime(emb.embarque_em)}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {emb.saida_em
@@ -454,7 +454,7 @@ function TripDetailView({
                           : "A bordo"}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Origem e detalhes" data-card-stack="true">
                       <div className={cx(styles, commonStyles, "tag-row")}>
                         <span
                           className={cx(
@@ -486,7 +486,7 @@ function TripDetailView({
                         </span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Localização">
                       {emb.latitude !== null && emb.longitude !== null && !emb.sem_localizacao ? (
                         <div>
                           <a
@@ -506,7 +506,11 @@ function TripDetailView({
                         <span className={cx(styles, commonStyles, "subtext")}>Sem localização</span>
                       )}
                     </td>
-                    <td style={{ textAlign: "right" }}>
+                    <td
+                      className={cx(styles, commonStyles, "table-cell-right")}
+                      data-card-actions={emb.id_evidencia && emb.evidencia_disponivel ? "true" : undefined}
+                      data-label={emb.id_evidencia && emb.evidencia_disponivel ? undefined : "Evidência"}
+                    >
                       {emb.id_evidencia && emb.evidencia_disponivel ? (
                         <button
                           className={cx(styles, commonStyles, "table-action")}
@@ -550,8 +554,8 @@ function TripDetailView({
               </button>
             )}
           </div>
-          <div className={cx(styles, commonStyles, "table-wrap")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Horário</th>
@@ -564,8 +568,8 @@ function TripDetailView({
               <tbody>
                 {detail.tentativas.map((t) => (
                   <tr key={t.id_tentativa}>
-                    <td>{formatApiDateTime(t.ocorrida_em)}</td>
-                    <td>
+                    <td data-label="Horário"><span>{formatApiDateTime(t.ocorrida_em)}</span></td>
+                    <td data-label="Motivo">
                       <strong>{formatMotivoRecusa(t.motivo)}</strong>
                       {t.distancia_melhor !== null && (
                         <span className={cx(styles, commonStyles, "subtext mono")}>
@@ -574,7 +578,7 @@ function TripDetailView({
                         </span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Situação">
                       <span
                         className={cx(
                           styles,
@@ -585,7 +589,7 @@ function TripDetailView({
                         {t.situacao}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Resolução / Sugestões" data-card-stack="true">
                       {t.resolvida_por_nome ? (
                         <span>
                           {t.resolvida_por_nome}
@@ -599,7 +603,11 @@ function TripDetailView({
                         <span className={cx(styles, commonStyles, "subtext")}>—</span>
                       )}
                     </td>
-                    <td style={{ textAlign: "right" }}>
+                    <td
+                      className={cx(styles, commonStyles, "table-cell-right")}
+                      data-card-actions={t.id_evidencia && t.evidencia_disponivel ? "true" : undefined}
+                      data-label={t.id_evidencia && t.evidencia_disponivel ? undefined : "Evidência"}
+                    >
                       {t.id_evidencia && t.evidencia_disponivel ? (
                         <button
                           className={cx(styles, commonStyles, "table-action")}
@@ -1242,8 +1250,8 @@ function TripListView({
             <p>Ajuste o período ou os filtros acima para consultar outras viagens.</p>
           </div>
         ) : (
-          <div className={cx(styles, commonStyles, "table-wrap")}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Início / Fim</th>
@@ -1258,7 +1266,7 @@ function TripListView({
               <tbody>
                 {items.map((trip) => (
                   <tr key={trip.codigo_viagem}>
-                    <td>
+                    <td data-label="Início / Fim">
                       <strong>{formatApiDateTime(trip.iniciada_em)}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {trip.encerrada_em
@@ -1266,20 +1274,20 @@ function TripListView({
                           : "Em andamento"}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Ônibus e Rota">
                       <strong>{trip.nome_veiculo}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {trip.nome_rota ?? "Sem rota"} · {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Motorista">
                       <strong>{trip.nome_motorista}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         Abertura: {trip.abertura_por}
                         {trip.aberta_offline ? " (offline)" : ""}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Situação">
                       <div className={cx(styles, commonStyles, "tag-row")}>
                         <TripStatusBadge trip={trip} />
                         {trip.pendentes_count > 0 && (
@@ -1289,14 +1297,14 @@ function TripListView({
                         )}
                       </div>
                     </td>
-                    <td>
+                    <td data-label="Embarques">
                       <strong>{trip.total_embarques}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
                         {trip.embarques_faciais} facial · {trip.embarques_manuais} manual
                       </span>
                     </td>
-                    <td>{trip.distancia_km !== null ? formatKm(trip.distancia_km) : "—"}</td>
-                    <td style={{ textAlign: "right" }}>
+                    <td data-label="KM"><span>{trip.distancia_km !== null ? formatKm(trip.distancia_km) : "—"}</span></td>
+                    <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
                       <button
                         className={cx(styles, commonStyles, "table-action")}
                         type="button"
