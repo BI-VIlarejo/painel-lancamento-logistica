@@ -366,6 +366,25 @@ class OnibusCadastrosRouterTests(TestCase):
         self.assertNotEqual(driver_row.hash_pin_motorista, "482910")
         self.assertTrue(verify_password("482910", driver_row.hash_pin_motorista))
 
+        # Segundo motorista não pode receber o mesmo PIN de motorista ativo (409)
+        driver2_resp = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Carlos Segundo Motorista",
+                "matricula": "MOT-902",
+                "eh_motorista": True,
+                "eh_passageiro": False,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(driver2_resp.status_code, 201, driver2_resp.text)
+        dup_pin = self.client.put(
+            f"/onibus/pessoas/{driver2_resp.json()['id_pessoa']}/pin",
+            json={"pin": "482910"},
+            headers=self.headers,
+        )
+        self.assertEqual(dup_pin.status_code, 409)
+
         # Simula biometria cadastrada para Maria e testa inativação LGPD (Decisão 2A)
         now = datetime(2026, 12, 2, 10, 0, 0)
         passenger_row = self.db.get(OnibusPessoa, passenger_id)

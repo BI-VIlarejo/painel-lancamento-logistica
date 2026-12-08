@@ -664,17 +664,22 @@ class OnibusTerminalIdentifyDriverRequest(BaseModel):
 
 
 class OnibusTerminalDriverPinRequest(BaseModel):
-    """Identificação alternativa do motorista por matrícula + PIN numérico (6 a 8 dígitos)."""
+    """Identificação alternativa do motorista por PIN numérico (matrícula opcional)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    matricula: str = Field(min_length=1, max_length=30)
+    matricula: str | None = Field(default=None, min_length=1, max_length=30)
     pin: str = Field(min_length=6, max_length=8)
 
     @field_validator("matricula")
     @classmethod
-    def validate_matricula(cls, value: str) -> str:
-        return _normalize_matricula(value)
+    def validate_matricula(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return _normalize_matricula(cleaned)
 
     @field_validator("pin")
     @classmethod

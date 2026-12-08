@@ -566,6 +566,44 @@ def identify_driver_facial(
         raise _db_unavailable(db, exc) from exc
 
 
+def _find_driver_by_pin(
+    db: Session,
+    *,
+    pin: str,
+    matricula: str | None = None,
+) -> tuple[OnibusPessoa | None, str | None]:
+    """Resolve motorista ativo pelo PIN numérico (e matrícula opcional para retrocompatibilidade)."""
+    if matricula:
+        driver = repository.get_pessoa_by_matricula(db, matricula)
+        if (
+            driver is None
+            or not driver.ativo
+            or not driver.eh_motorista
+            or not driver.hash_pin_motorista
+        ):
+            verify_password(pin, _DUMMY_PIN_HASH)
+            return None, "pin_invalido"
+        if not verify_password(pin, driver.hash_pin_motorista):
+            return None, "pin_invalido"
+        return driver, None
+
+    drivers = repository.list_active_drivers_with_pin(db)
+    if not drivers:
+        verify_password(pin, _DUMMY_PIN_HASH)
+        return None, "pin_invalido"
+
+    matches = [
+        candidate
+        for candidate in drivers
+        if candidate.hash_pin_motorista and verify_password(pin, candidate.hash_pin_motorista)
+    ]
+    if len(matches) == 1:
+        return matches[0], None
+    if len(matches) > 1:
+        return None, "pin_ambiguo"
+    return None, "pin_invalido"
+
+
 def identify_driver_pin(
     db: Session,
     *,
@@ -573,7 +611,7 @@ def identify_driver_pin(
     payload: OnibusTerminalDriverPinRequest,
 ) -> OnibusTerminalDriverConfirmResponse:
     settings = get_settings()
-    rate_key = _limiter_hash("driver-pin", str(terminal.id_terminal), payload.matricula)
+    rate_key = _limiter_hash("driver-pin", str(terminal.id_terminal), payload.matricula or "pin-only")
     retry = _pin_limiter.retry_after(
         rate_key,
         max_attempts=settings.login_rate_limit_attempts,
@@ -587,27 +625,26 @@ def identify_driver_pin(
         )
 
     try:
-        driver = repository.get_pessoa_by_matricula(db, payload.matricula)
-        if (
-            driver is None
-            or not driver.ativo
-            or not driver.eh_motorista
-            or not driver.hash_pin_motorista
-        ):
-            # Verificação dummy para manter tempo constante contra enumeração de matrículas.
-            verify_password(payload.pin, _DUMMY_PIN_HASH)
+        driver, err_code = _find_driver_by_pin(
+            db,
+            pin=payload.pin,
+            matricula=payload.matricula,
+        )
+        if driver is None:
             _pin_limiter.record_failure(
                 rate_key,
                 window_seconds=settings.login_rate_limit_window_seconds,
             )
-            raise AuthenticationError("Matrícula ou PIN do motorista inválido.")
-
-        if not verify_password(payload.pin, driver.hash_pin_motorista):
-            _pin_limiter.record_failure(
-                rate_key,
-                window_seconds=settings.login_rate_limit_window_seconds,
+            if err_code == "pin_ambiguo":
+                raise ConflictError(
+                    "Existe mais de um motorista com este PIN. Peça ao RH para definir um PIN exclusivo."
+                )
+            msg = (
+                "Matrícula ou PIN do motorista inválido."
+                if payload.matricula
+                else "PIN do motorista inválido."
             )
-            raise AuthenticationError("Matrícula ou PIN do motorista inválido.")
+            raise AuthenticationError(msg)
 
         _pin_limiter.clear(rate_key)
         token = _issue_driver_token(terminal, driver, "PIN")
@@ -1275,17 +1312,15 @@ def _resolve_offline_driver(
             return None, None, match.status.lower()
         return repository.get_pessoa(db, match.pessoa.id_pessoa), "FACIAL", None
 
-    if item.matricula_motorista and item.pin_motorista:
-        driver = repository.get_pessoa_by_matricula(db, item.matricula_motorista)
-        if (
-            driver is not None
-            and driver.ativo
-            and driver.eh_motorista
-            and driver.hash_pin_motorista
-            and verify_password(item.pin_motorista, driver.hash_pin_motorista)
-        ):
+    if item.pin_motorista:
+        driver, err_code = _find_driver_by_pin(
+            db,
+            pin=item.pin_motorista,
+            matricula=item.matricula_motorista,
+        )
+        if driver is not None:
             return driver, "PIN", None
-        return None, None, "pin_invalido"
+        return None, None, err_code or "pin_invalido"
 
     return None, None, "identificacao_motorista_ausente"
 

@@ -687,3 +687,50 @@ class OnibusTerminalFlowTests(TestCase):
         self.assertEqual(len(reg_events), 1)
         self.assertEqual(reg_events[0].id_terminal_ator, self.terminal["id_terminal"])
         self.assertEqual(reg_events[0].detalhes["origem"], "TERMINAL_MOTORISTA")
+
+    def test_driver_pin_only_without_matricula(self):
+        term_headers = self._pair()
+
+        bad = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"pin": "000000"},
+            headers=term_headers,
+        )
+        self.assertEqual(bad.status_code, 401)
+
+        ok = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"pin": "482910"},
+            headers=term_headers,
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        body = ok.json()
+        self.assertTrue(body["reconhecido"])
+        self.assertEqual(body["id_pessoa"], self.driver["id_pessoa"])
+        self.assertEqual(body["nome_completo"], self.driver["nome_completo"])
+        self.assertEqual(body["metodo"], "PIN")
+        self.assertTrue(body["token_motorista"])
+
+        # Sincronização offline enviando apenas pin_motorista (sem matricula_motorista)
+        base_time = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=10)
+        sync_resp = self.client.post(
+            "/onibus/terminal/sincronizar",
+            json={
+                "itens": [
+                    {
+                        "tipo": "ABRIR_VIAGEM",
+                        "chave_idempotencia": str(uuid4()),
+                        "capturado_em": base_time.isoformat() + "Z",
+                        "pin_motorista": "482910",
+                        "id_rota": self.rota["id_rota"],
+                        "sentido": "SAIDA",
+                        "lat": "-22.370000",
+                        "lng": "-41.780000",
+                    }
+                ]
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(sync_resp.status_code, 200, sync_resp.text)
+        self.assertEqual(sync_resp.json()["processados"], 1)
+        self.assertEqual(sync_resp.json()["itens"][0]["status"], "PROCESSADO")

@@ -16,7 +16,7 @@ from app.core.exceptions import (
     PermissionDeniedError,
     ServiceUnavailableError,
 )
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.modules.access_control.catalog import RH_SECTOR_CODE
 from app.modules.access_control.service import AuthorizationContext
 
@@ -949,6 +949,16 @@ def set_driver_pin(
             raise ConflictError("Não é possível definir PIN para um motorista inativo.")
         if not pessoa.eh_motorista:
             raise ConflictError("Apenas pessoas marcadas como motorista podem ter PIN.")
+
+        for existing in repository.list_active_drivers_with_pin(db):
+            if (
+                existing.id_pessoa != pessoa.id_pessoa
+                and existing.hash_pin_motorista
+                and verify_password(payload.pin, existing.hash_pin_motorista)
+            ):
+                raise ConflictError(
+                    "Este PIN já está cadastrado para outro motorista ativo. Escolha outro PIN."
+                )
 
         now = _now()
         pessoa.hash_pin_motorista = hash_password(payload.pin)

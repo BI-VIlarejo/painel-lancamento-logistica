@@ -384,6 +384,20 @@ def list_active_templates_by_role(
     return [(row[0], row[1]) for row in db.execute(statement).all()]
 
 
+def list_active_drivers_with_pin(db: Session) -> list[OnibusPessoa]:
+    """Retorna motoristas ativos que já possuem PIN cadastrado para validação direta por PIN."""
+    statement = (
+        select(OnibusPessoa)
+        .where(
+            OnibusPessoa.ativo.is_(True),
+            OnibusPessoa.eh_motorista.is_(True),
+            OnibusPessoa.hash_pin_motorista.is_not(None),
+        )
+        .order_by(OnibusPessoa.id_pessoa.asc())
+    )
+    return list(db.scalars(statement).all())
+
+
 def add_pessoa(db: Session, pessoa: OnibusPessoa) -> OnibusPessoa:
     db.add(pessoa)
     db.flush()
