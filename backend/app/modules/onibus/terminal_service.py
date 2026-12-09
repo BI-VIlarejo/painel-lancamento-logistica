@@ -1,9 +1,18 @@
-"""Operação do terminal fixo no ônibus: pareamento, viagens, embarques, evidências e sync offline."""
+"""Operação do terminal fixo no ônibus: pareamento, viagens, embarques, evidências e sync offline.
+
+Isola toda a superfície autenticada por ``X-Terminal-Token`` (sem cookie humano):
+- Rate limiting em memória contra força bruta de pareamento e PINs;
+- Tokens stateless HMAC com separação de domínio (motorista vs. PIN universal);
+- Idempotência por ``chave_idempotencia`` em abertura de viagem, embarques e fila offline;
+- Rotinas automáticas de fechamento de viagens (> 90 min) e purga LGPD de evidências (> 15 dias).
+"""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import io
+import re
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -12,6 +21,7 @@ from threading import Lock
 from time import monotonic
 from uuid import UUID, uuid4
 
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -25,7 +35,7 @@ from app.core.exceptions import (
 )
 from app.core.security import hash_password, verify_password
 
-from . import face_matching, repository, service
+from . import face_extractor, face_matching, repository, service
 from .crypto import (
     CryptoError,
     DriverConfirmationPayload,
@@ -79,6 +89,7 @@ from .schemas import (
 
 MAX_EVIDENCE_JPEG_BYTES = 200_000
 _DUMMY_PIN_HASH = hash_password("000000")
+_PIN_RE = re.compile(r"^[0-9]{6,8}$")
 
 
 class _InMemoryWindowLimiter:
@@ -136,24 +147,29 @@ def reset_rate_limiters() -> None:
 
 
 def _now() -> datetime:
+    """Retorna timestamp UTC atual sem tzinfo."""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
 def to_naive_utc(dt: datetime) -> datetime:
+    """Normaliza ``datetime`` com ou sem timezone para UTC ingênuo (padrão do banco)."""
     if dt.tzinfo is None:
         return dt
     return dt.astimezone(UTC).replace(tzinfo=None)
 
 
 def _to_naive_utc(dt: datetime) -> datetime:
+    """Alias interno para ``to_naive_utc``."""
     return to_naive_utc(dt)
 
 
 def _limiter_hash(*parts: str) -> str:
+    """Gera chave SHA-256 canônica para isolamento de buckets no rate limiter."""
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
 
 
-def _db_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailableError:
+def _db_unavailable(db: Session, _exc: SQLAlchemyError) -> ServiceUnavailableError:
+    """Executa rollback seguro e devolve HTTP 503 em falhas de infraestrutura de banco."""
     db.rollback()
     return ServiceUnavailableError(
         "Não foi possível acessar os dados do terminal do ônibus no momento."
@@ -161,6 +177,7 @@ def _db_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailableErro
 
 
 def _ensure_model_version(versao_modelo: str) -> str:
+    """Garante compatibilidade entre a versão biométrica enviada pelo terminal e a do servidor."""
     expected = get_settings().onibus_versao_modelo_facial
     if versao_modelo != expected:
         raise APIError(
@@ -174,6 +191,43 @@ def _ensure_model_version(versao_modelo: str) -> str:
     return expected
 
 
+def _prepare_evidence_jpeg_from_image(image_b64: str) -> str | None:
+    """Reaproveita uma captura facial base64 como JPEG de evidência <= 200 KB.
+
+    Evita trafegar a foto em duplicidade na rede móvel quando o terminal envia
+    ``imagens_base64`` sem um ``evidencia_jpeg`` separado. Se a imagem original já for
+    JPEG dentro do limite de 200 KB, reaproveita-a sem recompressão; caso contrário,
+    redimensiona em RAM para no máximo 640 px e recomprime como JPEG.
+    """
+    try:
+        raw_bytes = face_extractor.decode_base64_image_bytes(image_b64)
+    except face_extractor.FaceExtractionError:
+        return None
+    if raw_bytes.startswith(b"\xff\xd8\xff") and len(raw_bytes) <= MAX_EVIDENCE_JPEG_BYTES:
+        return image_b64
+
+    previous_limit = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = face_extractor.MAX_IMAGE_PIXELS
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = ImageOps.exif_transpose(img).convert("RGB")
+            try:
+                rgb.thumbnail((640, 640), Image.Resampling.LANCZOS)
+                for quality in (78, 60, 45):
+                    buf = io.BytesIO()
+                    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+                    encoded_bytes = buf.getvalue()
+                    if 0 < len(encoded_bytes) <= MAX_EVIDENCE_JPEG_BYTES:
+                        return base64.b64encode(encoded_bytes).decode("ascii")
+            finally:
+                rgb.close()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
+        return None
+    finally:
+        Image.MAX_IMAGE_PIXELS = previous_limit
+    return None
+
+
 def _decode_and_store_evidence(
     db: Session,
     *,
@@ -181,7 +235,7 @@ def _decode_and_store_evidence(
     evidencia_jpeg: str | None,
     capturada_em: datetime,
 ) -> int | None:
-    """Valida JPEG (magic bytes + limite 200 KB), criptografa em AES-GCM e define expiração de 15 dias."""
+    """Valida JPEG (magic bytes + limite 200 KB), criptografa em AES-GCM e expira em 15 dias."""
     if not evidencia_jpeg:
         return None
     raw_b64 = evidencia_jpeg.strip()
@@ -278,7 +332,7 @@ def auto_close_expired_trips(db: Session, *, now: datetime | None = None) -> int
 
 
 def run_maintenance(db: Session, *, now: datetime | None = None) -> dict[str, int]:
-    """Rotina idempotente agendável: fecha viagens > 90m, limpa evidências > 15d e vence pendências > 24h."""
+    """Rotina idempotente: fecha viagens > 90m, limpa evidências > 15d e vence pendências > 24h."""
     try:
         current = now or _now()
         viagens_fechadas = auto_close_expired_trips(db, now=current)
@@ -320,7 +374,9 @@ def authenticate_terminal(db: Session, *, raw_token: str | None) -> OnibusTermin
         )
 
     now = _now()
-    if terminal.ultimo_contato_em is None or (now - terminal.ultimo_contato_em) >= timedelta(seconds=60):
+    if terminal.ultimo_contato_em is None or (now - terminal.ultimo_contato_em) >= timedelta(
+        seconds=60
+    ):
         terminal.ultimo_contato_em = now
         terminal.atualizado_em = now
         db.commit()
@@ -419,6 +475,7 @@ def pair_terminal(
 
 
 def _build_open_trip_summary(db: Session, viagem: OnibusViagem) -> OnibusTerminalViagemAberta:
+    """Monta o resumo da viagem aberta (contadores a bordo, pendentes e prazo de 90 min)."""
     settings = get_settings()
     rota = repository.get_rota(db, viagem.id_rota) if viagem.id_rota else None
     motorista = repository.get_pessoa(db, viagem.id_pessoa_motorista)
@@ -440,6 +497,7 @@ def _build_open_trip_summary(db: Session, viagem: OnibusViagem) -> OnibusTermina
 
 
 def get_contexto(db: Session, *, terminal: OnibusTerminal) -> OnibusTerminalContextResponse:
+    """Retorna o estado operacional do terminal, atualizando telemetria de último contato."""
     try:
         now = _now()
         if auto_close_expired_trips(db, now=now) > 0:
@@ -496,6 +554,7 @@ def get_contexto(db: Session, *, terminal: OnibusTerminal) -> OnibusTerminalCont
 
 
 def _issue_driver_token(terminal: OnibusTerminal, driver: OnibusPessoa, metodo: str) -> str:
+    """Emite token HMAC temporário vinculado ao terminal e ao motorista autenticado."""
     settings = get_settings()
     return create_driver_confirmation_token(
         id_terminal=terminal.id_terminal,
@@ -507,6 +566,7 @@ def _issue_driver_token(terminal: OnibusTerminal, driver: OnibusPessoa, metodo: 
 
 
 def _verify_driver_token(terminal: OnibusTerminal, token: str) -> DriverConfirmationPayload:
+    """Valida token HMAC do motorista garantindo correspondência com o terminal atual."""
     settings = get_settings()
     try:
         return verify_driver_confirmation_token(
@@ -519,6 +579,7 @@ def _verify_driver_token(terminal: OnibusTerminal, token: str) -> DriverConfirma
 
 
 def _issue_universal_driver_register_token(terminal: OnibusTerminal) -> tuple[str, int]:
+    """Emite token HMAC em domínio separado autorizando cadastro de motorista pelo terminal."""
     settings = get_settings()
     ttl = settings.onibus_driver_token_ttl_seconds
     token = create_universal_driver_register_token(
@@ -530,6 +591,7 @@ def _issue_universal_driver_register_token(terminal: OnibusTerminal) -> tuple[st
 
 
 def _verify_universal_driver_register_token(terminal: OnibusTerminal, token: str) -> int:
+    """Valida token HMAC de cadastro universal de motorista para o terminal solicitante."""
     settings = get_settings()
     try:
         return verify_universal_driver_register_token(
@@ -547,8 +609,13 @@ def identify_driver_facial(
     terminal: OnibusTerminal,
     payload: OnibusTerminalIdentifyDriverRequest,
 ) -> OnibusTerminalDriverConfirmResponse:
+    """Identifica motorista ativo por 2 capturas faciais consecutivas e emite token HMAC."""
     try:
         expected_version = _ensure_model_version(payload.versao_modelo)
+        readings = service.resolve_reading_vectors(
+            imagens_base64=payload.imagens_base64,
+            leituras=payload.leituras,
+        )
         settings = get_settings()
         candidates = face_matching.load_active_candidates(
             db,
@@ -557,7 +624,7 @@ def identify_driver_facial(
             biometry_key=settings.onibus_biometria_key_bytes,
         )
         match = face_matching.match_two_readings(
-            payload.leituras,
+            readings,
             candidates,
             threshold=settings.onibus_limiar_facial,
             margin=settings.onibus_margem_facial,
@@ -601,7 +668,7 @@ def _find_driver_by_pin(
     pin: str,
     matricula: str | None = None,
 ) -> tuple[OnibusPessoa | None, str | None]:
-    """Resolve motorista ativo pelo PIN numérico (e matrícula opcional para retrocompatibilidade)."""
+    """Resolve motorista ativo pelo PIN numérico (matrícula opcional para retrocompatibilidade)."""
     if matricula:
         driver = repository.get_pessoa_by_matricula(db, matricula)
         if (
@@ -639,8 +706,11 @@ def identify_driver_pin(
     terminal: OnibusTerminal,
     payload: OnibusTerminalDriverPinRequest,
 ) -> OnibusTerminalDriverConfirmResponse:
+    """Autentica motorista ativo pelo PIN numérico exclusivo (com rate limit) e emite token HMAC."""
     settings = get_settings()
-    rate_key = _limiter_hash("driver-pin", str(terminal.id_terminal), payload.matricula or "pin-only")
+    rate_key = _limiter_hash(
+        "driver-pin", str(terminal.id_terminal), payload.matricula or "pin-only"
+    )
     retry = _pin_limiter.retry_after(
         rate_key,
         max_attempts=settings.login_rate_limit_attempts,
@@ -666,7 +736,8 @@ def identify_driver_pin(
             )
             if err_code == "pin_ambiguo":
                 raise ConflictError(
-                    "Existe mais de um motorista com este PIN. Peça ao RH para definir um PIN exclusivo."
+                    "Existe mais de um motorista com este PIN. "
+                    "Peça ao RH para definir um PIN exclusivo."
                 )
             msg = (
                 "Matrícula ou PIN do motorista inválido."
@@ -735,7 +806,11 @@ def _find_duplicate_face_owner(
             threshold=threshold,
             margin=0.0,
         )
-        if res.best_candidate is not None and res.best_distance is not None and res.best_distance <= threshold:
+        if (
+            res.best_candidate is not None
+            and res.best_distance is not None
+            and res.best_distance <= threshold
+        ):
             pid = res.best_candidate.id_pessoa
             hits_by_person[pid] = hits_by_person.get(pid, 0) + 1
             if hits_by_person[pid] >= 2:
@@ -751,15 +826,23 @@ def _create_terminal_person_with_biometry(
     eh_passageiro: bool,
     eh_motorista: bool,
     pin_motorista: str | None,
-    vetores: list[list[float]],
-    qualidade: list[Decimal],
+    imagens_base64: list[str] | None,
+    vetores: list[list[float]] | None,
+    qualidade: list[Decimal] | None,
     versao_modelo: str,
     termo_lgpd_versao: str,
     tipo_evento: str,
     detalhes_evento: dict[str, object],
+    codigo_pessoa: str | None = None,
+    termo_registrado_em: datetime | None = None,
 ) -> tuple[OnibusPessoa, int]:
-    """Valida duplicidade facial/PIN e cria pessoa + templates criptografados pelo terminal."""
+    """Extrai/valida biometria, bloqueia duplicidade facial/PIN e cria pessoa + templates."""
     expected_version = _ensure_model_version(versao_modelo)
+    resolved_vectors, resolved_scores = service.resolve_enrollment_vectors(
+        imagens_base64=imagens_base64,
+        vetores=vetores,
+        qualidade=qualidade,
+    )
     settings = get_settings()
     key = settings.onibus_biometria_key_bytes
 
@@ -768,7 +851,7 @@ def _create_terminal_person_with_biometry(
 
     duplicate = _find_duplicate_face_owner(
         db,
-        vectors=vetores,
+        vectors=resolved_vectors,
         expected_version=expected_version,
         threshold=settings.onibus_limiar_facial,
         biometry_key=key,
@@ -785,7 +868,7 @@ def _create_terminal_person_with_biometry(
 
     now = _now()
     try:
-        encrypted_blobs = [encrypt_face_vector(vector, key) for vector in vetores]
+        encrypted_blobs = [encrypt_face_vector(vector, key) for vector in resolved_vectors]
     except CryptoError as exc:
         raise APIError(
             status_code=422,
@@ -797,7 +880,7 @@ def _create_terminal_person_with_biometry(
     pessoa = repository.add_pessoa(
         db,
         OnibusPessoa(
-            codigo_pessoa=str(uuid4()),
+            codigo_pessoa=codigo_pessoa or str(uuid4()),
             nome_completo=nome_completo,
             matricula=matricula,
             setor_trabalho=None,
@@ -807,7 +890,7 @@ def _create_terminal_person_with_biometry(
             id_rota_habitual=None,
             biometria_situacao="CADASTRADA",
             termo_lgpd_versao=termo_lgpd_versao,
-            termo_lgpd_registrado_em=now,
+            termo_lgpd_registrado_em=termo_registrado_em or now,
             ativo=True,
             criado_por=terminal.criado_por,
             criado_em=now,
@@ -823,7 +906,7 @@ def _create_terminal_person_with_biometry(
             criado_por=terminal.criado_por,
             criado_em=now,
         )
-        for blob, score in zip(encrypted_blobs, qualidade, strict=True)
+        for blob, score in zip(encrypted_blobs, resolved_scores, strict=True)
     ]
     repository.add_templates(db, template_rows)
 
@@ -844,6 +927,7 @@ def _create_terminal_person_with_biometry(
             "quantidade_vetores": len(template_rows),
             "versao_modelo": expected_version,
             "termo_lgpd_versao": termo_lgpd_versao,
+            "origem_extracao": "SERVIDOR_ONNX" if imagens_base64 is not None else "VETOR_DIRETO",
             **detalhes_evento,
         },
     )
@@ -857,7 +941,7 @@ def register_passenger(
     terminal: OnibusTerminal,
     payload: OnibusTerminalRegisterPassengerRequest,
 ) -> OnibusTerminalRegisterPassengerResponse:
-    """Cadastra passageiro (somente nome + 3 a 5 vetores) sob autorização do motorista."""
+    """Cadastra passageiro (nome + 3 a 5 imagens/vetores) sob autorização do motorista."""
     try:
         token_payload = _verify_driver_token(terminal, payload.token_motorista)
         driver = repository.get_pessoa(db, token_payload.id_pessoa_motorista)
@@ -871,6 +955,7 @@ def register_passenger(
             eh_passageiro=True,
             eh_motorista=False,
             pin_motorista=None,
+            imagens_base64=payload.imagens_base64,
             vetores=payload.vetores,
             qualidade=payload.qualidade,
             versao_modelo=payload.versao_modelo,
@@ -908,7 +993,7 @@ def authorize_universal_driver_register(
     terminal: OnibusTerminal,
     payload: OnibusTerminalUniversalPinAuthRequest,
 ) -> OnibusTerminalUniversalPinAuthResponse:
-    """Valida o PIN universal configurado pelo RH (com rate limit) para liberar cadastro de motorista."""
+    """Valida o PIN universal do RH (com rate limit) para liberar cadastro de motorista."""
     settings = get_settings()
     rate_key = _limiter_hash("universal-driver-pin", str(terminal.id_terminal))
     retry = _pin_limiter.retry_after(
@@ -927,7 +1012,8 @@ def authorize_universal_driver_register(
         config = repository.get_onibus_config(db)
         if config is None or not config.hash_pin_cadastro_motorista:
             raise ConflictError(
-                "O PIN universal de cadastro ainda não foi definido pelo RH em Cadastros → Terminais."
+                "O PIN universal de cadastro ainda não foi definido pelo RH em "
+                "Cadastros → Terminais."
             )
 
         if not verify_password(payload.pin, config.hash_pin_cadastro_motorista):
@@ -966,6 +1052,7 @@ def register_driver(
             eh_passageiro=payload.eh_passageiro,
             eh_motorista=True,
             pin_motorista=payload.pin,
+            imagens_base64=payload.imagens_base64,
             vetores=payload.vetores,
             qualidade=payload.qualidade,
             versao_modelo=payload.versao_modelo,
@@ -1008,6 +1095,7 @@ def open_trip(
     terminal: OnibusTerminal,
     payload: OnibusTerminalOpenTripRequest,
 ) -> OnibusTerminalViagemAberta:
+    """Abre viagem idempotente validando token do motorista, GPS obrigatório e unicidade."""
     try:
         now = _now()
         auto_close_expired_trips(db, now=now)
@@ -1021,7 +1109,8 @@ def open_trip(
 
         if terminal.id_veiculo is None:
             raise ConflictError(
-                "Este terminal é reserva e não está vinculado a um ônibus. Peça ao RH para vincular."
+                "Este terminal é reserva e não está vinculado a um ônibus. "
+                "Peça ao RH para vincular."
             )
         bus = repository.get_veiculo(db, terminal.id_veiculo)
         if bus is None or not bus.ativo:
@@ -1086,6 +1175,7 @@ def open_trip(
 
 
 def list_a_bordo(db: Session, *, terminal: OnibusTerminal) -> list[OnibusTerminalABordoItem]:
+    """Lista os passageiros atualmente a bordo na viagem aberta do ônibus vinculado ao terminal."""
     try:
         now = _now()
         if auto_close_expired_trips(db, now=now) > 0:
@@ -1120,6 +1210,7 @@ def close_current_trip(
     terminal: OnibusTerminal,
     payload: OnibusTerminalCloseTripRequest,
 ) -> OnibusTerminalCloseTripResponse:
+    """Encerra a viagem aberta do ônibus, registra saída dos passageiros e devolve o resumo."""
     try:
         now = _now()
         if auto_close_expired_trips(db, now=now) > 0:
@@ -1216,6 +1307,7 @@ def _close_previous_open_boarding_if_any(
     now: datetime,
     terminal: OnibusTerminal,
 ) -> bool:
+    """Alias interno que fecha eventual embarque ainda aberto da pessoa em viagem anterior."""
     return close_previous_open_boarding_if_any(
         db,
         id_pessoa=id_pessoa,
@@ -1237,7 +1329,9 @@ def register_boarding(
         auto_close_expired_trips(db, now=now)
 
         # Idempotência por chave (reenvio/toque duplo na rede)
-        existing_by_key = repository.get_embarque_by_idempotency(db, str(payload.chave_idempotencia))
+        existing_by_key = repository.get_embarque_by_idempotency(
+            db, str(payload.chave_idempotencia)
+        )
         if existing_by_key is not None:
             pessoa = repository.get_pessoa(db, existing_by_key.id_pessoa)
             a_bordo = repository.count_a_bordo_for_viagem(db, existing_by_key.id_viagem)
@@ -1282,15 +1376,26 @@ def register_boarding(
             raise APIError(
                 status_code=409,
                 code="sem_viagem_aberta",
-                message="Não há viagem aberta neste ônibus. Peça ao motorista para iniciar a viagem.",
+                message=(
+                    "Não há viagem aberta neste ônibus. "
+                    "Peça ao motorista para iniciar a viagem."
+                ),
             )
 
         expected_version = _ensure_model_version(payload.versao_modelo)
+        readings = service.resolve_reading_vectors(
+            imagens_base64=payload.imagens_base64,
+            leituras=payload.leituras,
+        )
+        evidence_b64 = payload.evidencia_jpeg
+        if evidence_b64 is None and payload.imagens_base64:
+            evidence_b64 = _prepare_evidence_jpeg_from_image(payload.imagens_base64[0])
+
         settings = get_settings()
         id_evidencia = _decode_and_store_evidence(
             db,
             terminal=terminal,
-            evidencia_jpeg=payload.evidencia_jpeg,
+            evidencia_jpeg=evidence_b64,
             capturada_em=now,
         )
 
@@ -1301,7 +1406,7 @@ def register_boarding(
             biometry_key=settings.onibus_biometria_key_bytes,
         )
         match = face_matching.match_two_readings(
-            payload.leituras,
+            readings,
             candidates,
             threshold=settings.onibus_limiar_facial,
             margin=settings.onibus_margem_facial,
@@ -1344,7 +1449,10 @@ def register_boarding(
             db.commit()
             messages = {
                 "AMBIGUO": "Rosto ambíguo com outro cadastro. Tente novamente.",
-                "LEITURAS_DIVERGENTES": "As duas leituras não coincidiram. Mantenha o rosto parado e tente de novo.",
+                "LEITURAS_DIVERGENTES": (
+                    "As duas leituras não coincidiram. "
+                    "Mantenha o rosto parado e tente de novo."
+                ),
                 "NAO_RECONHECIDO": "Rosto não reconhecido. Tente novamente.",
             }
             raise APIError(
@@ -1451,12 +1559,28 @@ def register_boarding(
 def _resolve_offline_driver(
     db: Session,
     *,
+    terminal: OnibusTerminal,
     item: OnibusTerminalSyncItem,
+    allow_primary_biometry: bool = True,
 ) -> tuple[OnibusPessoa | None, str | None, str | None]:
+    """Resolve motorista em item offline (por imagens/vetores faciais ou PIN com rate limit)."""
     settings = get_settings()
-    if item.leituras is not None:
+    face_images = item.imagens_motorista_base64 or (
+        item.imagens_base64 if allow_primary_biometry else None
+    )
+    face_vectors = item.leituras_motorista or (item.leituras if allow_primary_biometry else None)
+
+    if face_images is not None or face_vectors is not None:
         if item.versao_modelo != settings.onibus_versao_modelo_facial:
             return None, None, "modelo_facial_incompativel"
+        try:
+            readings = service.resolve_reading_vectors(
+                imagens_base64=face_images,
+                leituras=face_vectors,
+            )
+        except APIError as exc:
+            return None, None, exc.code
+
         candidates = face_matching.load_active_candidates(
             db,
             role="MOTORISTA",
@@ -1464,26 +1588,276 @@ def _resolve_offline_driver(
             biometry_key=settings.onibus_biometria_key_bytes,
         )
         match = face_matching.match_two_readings(
-            item.leituras,
+            readings,
             candidates,
             threshold=settings.onibus_limiar_facial,
             margin=settings.onibus_margem_facial,
         )
         if match.status != "RECONHECIDO" or match.pessoa is None:
             return None, None, match.status.lower()
-        return repository.get_pessoa(db, match.pessoa.id_pessoa), "FACIAL", None
+        driver = repository.get_pessoa(db, match.pessoa.id_pessoa)
+        if driver is None or not driver.ativo or not driver.eh_motorista:
+            return None, None, "nao_reconhecido"
+        return driver, "FACIAL", None
 
     if item.pin_motorista:
+        pin_clean = item.pin_motorista.strip()
+        rate_key = _limiter_hash(
+            "driver-pin", str(terminal.id_terminal), item.matricula_motorista or "pin-only"
+        )
+        retry = _pin_limiter.retry_after(
+            rate_key,
+            max_attempts=settings.login_rate_limit_attempts,
+            window_seconds=settings.login_rate_limit_window_seconds,
+        )
+        if retry is not None:
+            return None, None, "too_many_requests"
+        if not _PIN_RE.match(pin_clean):
+            _pin_limiter.record_failure(
+                rate_key,
+                window_seconds=settings.login_rate_limit_window_seconds,
+            )
+            return None, None, "pin_invalido"
         driver, err_code = _find_driver_by_pin(
             db,
-            pin=item.pin_motorista,
+            pin=pin_clean,
             matricula=item.matricula_motorista,
         )
         if driver is not None:
+            _pin_limiter.clear(rate_key)
             return driver, "PIN", None
+        _pin_limiter.record_failure(
+            rate_key,
+            window_seconds=settings.login_rate_limit_window_seconds,
+        )
         return None, None, err_code or "pin_invalido"
 
     return None, None, "identificacao_motorista_ausente"
+
+
+def _sync_offline_register_driver(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    item: OnibusTerminalSyncItem,
+    captured: datetime,
+) -> OnibusTerminalSyncItemResult:
+    """Processa item ``CADASTRAR_MOTORISTA`` da fila offline (idempotente via ``codigo_pessoa``)."""
+    existing = repository.get_pessoa_by_codigo(db, str(item.chave_idempotencia))
+    if existing is not None:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="JA_PROCESSADO",
+            matricula=existing.matricula,
+        )
+
+    if not item.nome_completo or len(item.nome_completo) < 2 or not item.versao_modelo:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="dados_incompletos",
+            mensagem="Cadastro offline de motorista exige nome completo, biometria e modelo.",
+        )
+
+    settings = get_settings()
+    rate_key = _limiter_hash("universal-driver-pin", str(terminal.id_terminal))
+    retry = _pin_limiter.retry_after(
+        rate_key,
+        max_attempts=settings.login_rate_limit_attempts,
+        window_seconds=settings.login_rate_limit_window_seconds,
+    )
+    if retry is not None:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="too_many_requests",
+            mensagem=f"Muitas tentativas de PIN universal incorreto. Aguarde {retry} segundos.",
+        )
+
+    config = repository.get_onibus_config(db)
+    if config is None or not config.hash_pin_cadastro_motorista:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="pin_universal_nao_configurado",
+            mensagem="O PIN universal de cadastro ainda não foi definido pelo RH.",
+        )
+
+    universal_pin = (item.pin_universal_cadastro or "").strip()
+    if not _PIN_RE.match(universal_pin) or not verify_password(
+        universal_pin, config.hash_pin_cadastro_motorista
+    ):
+        _pin_limiter.record_failure(
+            rate_key,
+            window_seconds=settings.login_rate_limit_window_seconds,
+        )
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="pin_universal_invalido",
+            mensagem="PIN universal de cadastro inválido.",
+        )
+    _pin_limiter.clear(rate_key)
+
+    pin_novo = (item.pin_novo_motorista or "").strip() or None
+    if pin_novo is not None and not _PIN_RE.match(pin_novo):
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="pin_invalido",
+            mensagem="O PIN pessoal do motorista deve conter de 6 a 8 dígitos numéricos.",
+        )
+
+    eh_passageiro = bool(item.eh_passageiro)
+    termo = item.termo_lgpd_versao or "v1.0"
+    try:
+        pessoa, _count = _create_terminal_person_with_biometry(
+            db,
+            terminal=terminal,
+            nome_completo=item.nome_completo,
+            eh_passageiro=eh_passageiro,
+            eh_motorista=True,
+            pin_motorista=pin_novo,
+            imagens_base64=item.imagens_base64,
+            vetores=item.vetores,
+            qualidade=item.qualidade,
+            versao_modelo=item.versao_modelo,
+            termo_lgpd_versao=termo,
+            codigo_pessoa=str(item.chave_idempotencia),
+            termo_registrado_em=captured,
+            tipo_evento="MOTORISTA_CADASTRADO_TERMINAL",
+            detalhes_evento={
+                "origem": "TERMINAL_PIN_UNIVERSAL_OFFLINE",
+                "registrado_offline": True,
+                "capturado_em": captured.isoformat(),
+                "eh_passageiro": eh_passageiro,
+                "possui_pin": pin_novo is not None,
+            },
+        )
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="PROCESSADO",
+            matricula=pessoa.matricula,
+        )
+    except APIError as exc:
+        db.rollback()
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro=exc.code,
+            mensagem=exc.message,
+        )
+    except IntegrityError:
+        db.rollback()
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="conflito_cadastro",
+            mensagem="Conflito ao persistir cadastro offline do motorista.",
+        )
+
+
+def _sync_offline_register_passenger(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    item: OnibusTerminalSyncItem,
+    captured: datetime,
+) -> OnibusTerminalSyncItemResult:
+    """Processa item ``CADASTRAR_PASSAGEIRO`` da fila offline (autorizado pelo motorista)."""
+    existing = repository.get_pessoa_by_codigo(db, str(item.chave_idempotencia))
+    if existing is not None:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="JA_PROCESSADO",
+            matricula=existing.matricula,
+        )
+
+    if not item.nome_completo or len(item.nome_completo) < 2 or not item.versao_modelo:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="dados_incompletos",
+            mensagem="Cadastro offline de passageiro exige nome completo, biometria e modelo.",
+        )
+
+    driver, metodo, err = _resolve_offline_driver(
+        db,
+        terminal=terminal,
+        item=item,
+        allow_primary_biometry=False,
+    )
+    if driver is None or metodo is None:
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro=err or "motorista_nao_reconhecido",
+            mensagem="Não foi possível validar o motorista no cadastro offline do passageiro.",
+        )
+
+    termo = item.termo_lgpd_versao or "v1.0"
+    try:
+        pessoa, _count = _create_terminal_person_with_biometry(
+            db,
+            terminal=terminal,
+            nome_completo=item.nome_completo,
+            eh_passageiro=True,
+            eh_motorista=False,
+            pin_motorista=None,
+            imagens_base64=item.imagens_base64,
+            vetores=item.vetores,
+            qualidade=item.qualidade,
+            versao_modelo=item.versao_modelo,
+            termo_lgpd_versao=termo,
+            codigo_pessoa=str(item.chave_idempotencia),
+            termo_registrado_em=captured,
+            tipo_evento="PESSOA_CADASTRADA_TERMINAL",
+            detalhes_evento={
+                "origem": "TERMINAL_MOTORISTA_OFFLINE",
+                "registrado_offline": True,
+                "capturado_em": captured.isoformat(),
+                "id_pessoa_motorista": driver.id_pessoa,
+                "nome_motorista": driver.nome_completo,
+                "matricula_motorista": driver.matricula,
+                "metodo_autorizacao": metodo,
+            },
+        )
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="PROCESSADO",
+            matricula=pessoa.matricula,
+        )
+    except APIError as exc:
+        db.rollback()
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro=exc.code,
+            mensagem=exc.message,
+        )
+    except IntegrityError:
+        db.rollback()
+        return OnibusTerminalSyncItemResult(
+            chave_idempotencia=item.chave_idempotencia,
+            tipo=item.tipo,
+            status="RECUSADO",
+            codigo_erro="conflito_cadastro",
+            mensagem="Conflito ao persistir cadastro offline do passageiro.",
+        )
 
 
 def sync_offline_batch(
@@ -1520,6 +1894,32 @@ def sync_offline_batch(
                 )
                 continue
 
+            if item.tipo == "CADASTRAR_MOTORISTA":
+                res = _sync_offline_register_driver(
+                    db, terminal=terminal, item=item, captured=captured
+                )
+                results.append(res)
+                if res.status == "PROCESSADO":
+                    processados += 1
+                elif res.status == "JA_PROCESSADO":
+                    ja_processados += 1
+                else:
+                    recusados += 1
+                continue
+
+            if item.tipo == "CADASTRAR_PASSAGEIRO":
+                res = _sync_offline_register_passenger(
+                    db, terminal=terminal, item=item, captured=captured
+                )
+                results.append(res)
+                if res.status == "PROCESSADO":
+                    processados += 1
+                elif res.status == "JA_PROCESSADO":
+                    ja_processados += 1
+                else:
+                    recusados += 1
+                continue
+
             if terminal.id_veiculo is None:
                 recusados += 1
                 results.append(
@@ -1534,7 +1934,9 @@ def sync_offline_batch(
                 continue
 
             if item.tipo == "ABRIR_VIAGEM":
-                existing_trip = repository.get_viagem_by_idempotency(db, str(item.chave_idempotencia))
+                existing_trip = repository.get_viagem_by_idempotency(
+                    db, str(item.chave_idempotencia)
+                )
                 if existing_trip is not None:
                     ja_processados += 1
                     results.append(
@@ -1546,7 +1948,12 @@ def sync_offline_batch(
                     )
                     continue
 
-                if item.id_rota is None or item.sentido is None or item.lat is None or item.lng is None:
+                if (
+                    item.id_rota is None
+                    or item.sentido is None
+                    or item.lat is None
+                    or item.lng is None
+                ):
                     recusados += 1
                     results.append(
                         OnibusTerminalSyncItemResult(
@@ -1559,7 +1966,12 @@ def sync_offline_batch(
                     )
                     continue
 
-                driver, metodo, err = _resolve_offline_driver(db, item=item)
+                driver, metodo, err = _resolve_offline_driver(
+                    db,
+                    terminal=terminal,
+                    item=item,
+                    allow_primary_biometry=True,
+                )
                 if driver is None or metodo is None:
                     recusados += 1
                     results.append(
@@ -1634,7 +2046,9 @@ def sync_offline_batch(
                 continue
 
             if item.tipo == "EMBARQUE":
-                existing_emb = repository.get_embarque_by_idempotency(db, str(item.chave_idempotencia))
+                existing_emb = repository.get_embarque_by_idempotency(
+                    db, str(item.chave_idempotencia)
+                )
                 if existing_emb is not None:
                     ja_processados += 1
                     results.append(
@@ -1660,12 +2074,20 @@ def sync_offline_batch(
                             tipo=item.tipo,
                             status="RECUSADO",
                             codigo_erro="fora_da_janela_viagem",
-                            mensagem="Horário do registro está fora da janela de qualquer viagem do ônibus.",
+                            mensagem=(
+                                "Horário do registro está fora da janela de qualquer "
+                                "viagem do ônibus."
+                            ),
                         )
                     )
                     continue
 
-                if item.leituras is None or item.versao_modelo != settings.onibus_versao_modelo_facial:
+                has_valid_images = item.imagens_base64 is not None and len(item.imagens_base64) == 2
+                has_valid_vectors = item.leituras is not None and len(item.leituras) == 2
+                if (
+                    (not has_valid_images and not has_valid_vectors)
+                    or item.versao_modelo != settings.onibus_versao_modelo_facial
+                ):
                     recusados += 1
                     results.append(
                         OnibusTerminalSyncItemResult(
@@ -1678,11 +2100,15 @@ def sync_offline_batch(
                     )
                     continue
 
+                evidence_b64 = item.evidencia_jpeg
+                if evidence_b64 is None and item.imagens_base64:
+                    evidence_b64 = _prepare_evidence_jpeg_from_image(item.imagens_base64[0])
+
                 try:
                     id_evidencia = _decode_and_store_evidence(
                         db,
                         terminal=terminal,
-                        evidencia_jpeg=item.evidencia_jpeg,
+                        evidencia_jpeg=evidence_b64,
                         capturada_em=captured,
                     )
                 except APIError as exc:
@@ -1699,6 +2125,44 @@ def sync_offline_batch(
                     )
                     continue
 
+                try:
+                    readings = service.resolve_reading_vectors(
+                        imagens_base64=item.imagens_base64,
+                        leituras=item.leituras,
+                    )
+                except APIError as exc:
+                    repository.add_tentativa(
+                        db,
+                        OnibusTentativa(
+                            ocorrida_em=captured,
+                            id_terminal=terminal.id_terminal,
+                            id_veiculo=terminal.id_veiculo,
+                            id_viagem=viagem.id_viagem,
+                            motivo="NAO_RECONHECIDO",
+                            id_evidencia=id_evidencia,
+                            duracao_ms=item.duracao_ms,
+                            latitude=item.lat,
+                            longitude=item.lng,
+                            precisao_m=item.precisao_m,
+                            situacao="PENDENTE",
+                        ),
+                    )
+                    db.commit()
+                    recusados += 1
+                    results.append(
+                        OnibusTerminalSyncItemResult(
+                            chave_idempotencia=item.chave_idempotencia,
+                            tipo=item.tipo,
+                            status="RECUSADO",
+                            codigo_erro=exc.code,
+                            mensagem=(
+                                "Não foi possível extrair o rosto na sincronização; "
+                                "pendência enviada à supervisão."
+                            ),
+                        )
+                    )
+                    continue
+
                 candidates = face_matching.load_active_candidates(
                     db,
                     role="PASSAGEIRO",
@@ -1706,7 +2170,7 @@ def sync_offline_batch(
                     biometry_key=settings.onibus_biometria_key_bytes,
                 )
                 match = face_matching.match_two_readings(
-                    item.leituras,
+                    readings,
                     candidates,
                     threshold=settings.onibus_limiar_facial,
                     margin=settings.onibus_margem_facial,
@@ -1731,10 +2195,14 @@ def sync_offline_batch(
                                 else None
                             ),
                             id_pessoa_candidata_1=(
-                                match.candidata_1.id_pessoa if match.candidata_1 is not None else None
+                                match.candidata_1.id_pessoa
+                                if match.candidata_1 is not None
+                                else None
                             ),
                             id_pessoa_candidata_2=(
-                                match.candidata_2.id_pessoa if match.candidata_2 is not None else None
+                                match.candidata_2.id_pessoa
+                                if match.candidata_2 is not None
+                                else None
                             ),
                             id_evidencia=id_evidencia,
                             duracao_ms=item.duracao_ms,
@@ -1752,7 +2220,10 @@ def sync_offline_batch(
                             tipo=item.tipo,
                             status="RECUSADO",
                             codigo_erro=match.status.lower(),
-                            mensagem="Rosto não reconhecido na sincronização; pendência enviada à supervisão.",
+                            mensagem=(
+                                "Rosto não reconhecido na sincronização; "
+                                "pendência enviada à supervisão."
+                            ),
                         )
                     )
                     continue
@@ -1845,7 +2316,12 @@ def sync_offline_batch(
                 )
                 continue
 
-            driver, metodo, err = _resolve_offline_driver(db, item=item)
+            driver, metodo, err = _resolve_offline_driver(
+                db,
+                terminal=terminal,
+                item=item,
+                allow_primary_biometry=True,
+            )
             if driver is None or metodo is None:
                 recusados += 1
                 results.append(

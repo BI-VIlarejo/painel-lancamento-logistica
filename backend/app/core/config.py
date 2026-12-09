@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 _LOCAL_SESSION_SECRET = token_bytes(32)
 _LOCAL_BIOMETRIA_KEY = token_bytes(32)
 
@@ -63,16 +62,16 @@ class Settings(BaseSettings):
     rds_endpoint: str | None = None
     ssh_key_path: str | None = Field(default=None, repr=False)
     onibus_biometria_key: str | None = Field(default=None, repr=False)
-    onibus_versao_modelo_facial: str = "face-api-1.7.13/faceRecognitionNet"
-    onibus_limiar_facial: float = Field(default=0.50, ge=0.25, le=0.80)
-    onibus_margem_facial: float = Field(default=0.06, ge=0.01, le=0.30)
+    onibus_versao_modelo_facial: str = "ghostfacenet-512d-v1"
+    onibus_limiar_facial: float = Field(default=0.55, ge=0.20, le=0.90)
+    onibus_margem_facial: float = Field(default=0.08, ge=0.01, le=0.35)
     onibus_fechamento_automatico_min: int = Field(default=90, ge=15, le=480)
     onibus_evidencia_retencao_dias: int = Field(default=15, ge=1, le=90)
     onibus_driver_token_ttl_seconds: int = Field(default=300, ge=15, le=600)
     onibus_pairing_ttl_minutes: int = Field(default=15, ge=5, le=60)
 
     @model_validator(mode="after")
-    def validate_auth_settings(self) -> "Settings":
+    def validate_auth_settings(self) -> Settings:
         """Exige segredos e cookies seguros nos ambientes de produção."""
         environment = self.app_env.strip().lower()
         is_development = environment in {"local", "dev", "development", "test"}

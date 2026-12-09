@@ -1,8 +1,16 @@
-"""Regras de negócio, auditoria e validações de cadastros do módulo Controle do Ônibus."""
+"""Regras de negócio, auditoria e validações administrativas do módulo Controle do Ônibus.
+
+Concentra os fluxos do Portal RH: escopo de autorização, CRUD de veículos, rotas,
+terminais e colaboradores/motoristas, geração de códigos de pareamento, gestão do PIN
+pessoal e do PIN universal (Argon2id), importação atômica de CSV e ciclo de vida LGPD
+dos templates biométricos (cadastro, teste 1:N, exclusão e recusa).
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -20,7 +28,7 @@ from app.core.security import hash_password, verify_password
 from app.modules.access_control.catalog import RH_SECTOR_CODE
 from app.modules.access_control.service import AuthorizationContext
 
-from . import face_matching, repository
+from . import face_extractor, face_matching, repository
 from .crypto import (
     CryptoError,
     encrypt_face_vector,
@@ -66,10 +74,12 @@ from .schemas import (
 
 
 def _now() -> datetime:
+    """Retorna o timestamp UTC atual sem tzinfo para persistência em colunas ``DATETIME``."""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _database_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailableError:
+def _database_unavailable(db: Session, _exc: SQLAlchemyError) -> ServiceUnavailableError:
+    """Executa rollback seguro da sessão e traduz falhas de banco para HTTP 503."""
     db.rollback()
     return ServiceUnavailableError(
         "Não foi possível acessar os dados do Controle do Ônibus no momento."
@@ -104,10 +114,12 @@ def _require_onibus_scope(
     *,
     allow_any_sector: bool = False,
 ) -> None:
+    """Delega verificação de escopo organizacional (RH/global) para ``require_onibus_scope``."""
     require_onibus_scope(db, access, allow_any_sector=allow_any_sector)
 
 
 def _veiculo_response(veiculo: OnibusVeiculo) -> OnibusVeiculoResponse:
+    """Serializa entidade ``OnibusVeiculo`` para o contrato público da API."""
     return OnibusVeiculoResponse(
         id_veiculo=veiculo.id_veiculo,
         codigo_veiculo=UUID(veiculo.codigo_veiculo),
@@ -121,6 +133,7 @@ def _veiculo_response(veiculo: OnibusVeiculo) -> OnibusVeiculoResponse:
 
 
 def _rota_response(rota: OnibusRota) -> OnibusRotaResponse:
+    """Serializa entidade ``OnibusRota`` para o contrato público da API."""
     return OnibusRotaResponse(
         id_rota=rota.id_rota,
         codigo_rota=UUID(rota.codigo_rota),
@@ -140,6 +153,7 @@ def _terminal_response(
     *,
     nome_veiculo: str | None,
 ) -> OnibusTerminalResponse:
+    """Serializa ``OnibusTerminal`` ocultando hashes e derivando status ``pareado``."""
     pareado = (
         terminal.ativo
         and terminal.hash_token_terminal is not None
@@ -168,6 +182,7 @@ def _pessoa_response(
     nome_rota_habitual: str | None,
     quantidade_templates: int,
 ) -> OnibusPessoaResponse:
+    """Serializa ``OnibusPessoa`` expondo apenas indicadores (``possui_pin``), sem segredos."""
     return OnibusPessoaResponse(
         id_pessoa=pessoa.id_pessoa,
         codigo_pessoa=UUID(pessoa.codigo_pessoa),
@@ -200,6 +215,7 @@ def list_veiculos(
     access: AuthorizationContext,
     ativo: bool | None = None,
 ) -> list[OnibusVeiculoResponse]:
+    """Lista os ônibus cadastrados com filtro opcional por situação (ativo/inativo)."""
     try:
         _require_onibus_scope(db, access)
         return [_veiculo_response(item) for item in repository.list_veiculos(db, ativo=ativo)]
@@ -215,6 +231,7 @@ def create_veiculo(
     payload: OnibusVeiculoCreate,
     access: AuthorizationContext,
 ) -> OnibusVeiculoResponse:
+    """Cadastra novo ônibus validando unicidade de nome/placa e registrando auditoria."""
     try:
         _require_onibus_scope(db, access)
         if repository.get_veiculo_by_nome(db, payload.nome) is not None:
@@ -264,6 +281,7 @@ def update_veiculo(
     payload: OnibusVeiculoUpdate,
     access: AuthorizationContext,
 ) -> OnibusVeiculoResponse:
+    """Atualiza dados cadastrais ou situação (ativo/inativo) de um ônibus com auditoria."""
     try:
         _require_onibus_scope(db, access)
         veiculo = repository.get_veiculo(db, id_veiculo)
@@ -325,6 +343,7 @@ def list_rotas(
     access: AuthorizationContext,
     ativo: bool | None = None,
 ) -> list[OnibusRotaResponse]:
+    """Lista rotas de ônibus cadastradas com filtro opcional por situação."""
     try:
         _require_onibus_scope(db, access)
         return [_rota_response(item) for item in repository.list_rotas(db, ativo=ativo)]
@@ -340,6 +359,7 @@ def create_rota(
     payload: OnibusRotaCreate,
     access: AuthorizationContext,
 ) -> OnibusRotaResponse:
+    """Cadastra nova rota (horário previsto, sentido padrão e KM) com unicidade de nome."""
     try:
         _require_onibus_scope(db, access)
         if repository.get_rota_by_nome(db, payload.nome) is not None:
@@ -394,6 +414,7 @@ def update_rota(
     payload: OnibusRotaUpdate,
     access: AuthorizationContext,
 ) -> OnibusRotaResponse:
+    """Atualiza rota existente preservando quilometragem histórica das viagens já criadas."""
     try:
         _require_onibus_scope(db, access)
         rota = repository.get_rota(db, id_rota)
@@ -450,6 +471,7 @@ def list_terminais(
     access: AuthorizationContext,
     ativo: bool | None = None,
 ) -> list[OnibusTerminalResponse]:
+    """Lista aparelhos (terminais fixos e reserva) hidratando o nome do ônibus vinculado."""
     try:
         _require_onibus_scope(db, access)
         rows = repository.list_terminais(db, ativo=ativo)
@@ -466,6 +488,7 @@ def create_terminal(
     payload: OnibusTerminalCreate,
     access: AuthorizationContext,
 ) -> OnibusTerminalResponse:
+    """Cadastra novo aparelho de terminal (com vínculo opcional a um ônibus) e audita o evento."""
     try:
         _require_onibus_scope(db, access)
         if repository.get_terminal_by_apelido(db, payload.apelido) is not None:
@@ -519,6 +542,7 @@ def update_terminal(
     payload: OnibusTerminalUpdate,
     access: AuthorizationContext,
 ) -> OnibusTerminalResponse:
+    """Atualiza terminal; ao desativar, revoga imediatamente token e código de pareamento."""
     try:
         _require_onibus_scope(db, access)
         terminal = repository.get_terminal(db, id_terminal)
@@ -679,6 +703,7 @@ def _update_universal_cadastro_pin(
     raw_pin: str | None,
     access: AuthorizationContext,
 ) -> OnibusUniversalCadastroPinStatusResponse:
+    """Grava (hash Argon2id) ou remove o PIN universal na tabela singleton e audita a alteração."""
     try:
         _require_onibus_scope(db, access)
         if not repository.is_onibus_config_table_available(db):
@@ -726,7 +751,7 @@ def set_universal_cadastro_pin(
     payload: OnibusPessoaPinInput,
     access: AuthorizationContext,
 ) -> OnibusUniversalCadastroPinStatusResponse:
-    """Define ou altera o PIN universal (hash Argon2) usado no aplicativo para cadastrar motoristas."""
+    """Define ou altera o PIN universal (hash Argon2) para cadastro de motoristas no app."""
     return _update_universal_cadastro_pin(db, raw_pin=payload.pin, access=access)
 
 
@@ -755,6 +780,7 @@ def list_pessoas(
     limit: int = 50,
     offset: int = 0,
 ) -> OnibusPessoaPage:
+    """Lista colaboradores e motoristas de forma paginada com filtros de papel e biometria."""
     try:
         _require_onibus_scope(db, access)
         rows, total = repository.list_pessoas(
@@ -796,6 +822,7 @@ def search_active_pessoas(
     query: str,
     access: AuthorizationContext,
 ) -> list[OnibusPessoaSearchItem]:
+    """Busca rápida de pessoas ativas para autocomplete da supervisão no registro manual."""
     try:
         _require_onibus_scope(db, access, allow_any_sector=True)
         cleaned = query.strip()
@@ -825,6 +852,7 @@ def get_pessoa(
     id_pessoa: int,
     access: AuthorizationContext,
 ) -> OnibusPessoaResponse:
+    """Retorna os detalhes cadastrais de um colaborador/motorista com contagem de templates."""
     try:
         _require_onibus_scope(db, access)
         pessoa = repository.get_pessoa(db, id_pessoa)
@@ -853,6 +881,7 @@ def create_pessoa(
     payload: OnibusPessoaCreate,
     access: AuthorizationContext,
 ) -> OnibusPessoaResponse:
+    """Cadastra colaborador/motorista (gerando matrícula ``ONB-XXXX`` se omitida) e audita."""
     try:
         _require_onibus_scope(db, access)
         if payload.matricula:
@@ -929,6 +958,7 @@ def update_pessoa(
     payload: OnibusPessoaUpdate,
     access: AuthorizationContext,
 ) -> OnibusPessoaResponse:
+    """Atualiza colaborador; ao inativar, apaga fisicamente seus templates biométricos (LGPD)."""
     try:
         _require_onibus_scope(db, access)
         pessoa = repository.get_pessoa(db, id_pessoa)
@@ -1234,7 +1264,10 @@ def import_pessoas_csv(
                         matricula=matricula,
                         nome_completo=nome,
                         acao="ERRO",
-                        motivo="Matrícula pertence a cadastro inativo. Habilite reativação se desejar reativar.",
+                        motivo=(
+                            "Matrícula pertence a cadastro inativo. "
+                            "Habilite reativação se desejar reativar."
+                        ),
                     )
                 )
 
@@ -1325,6 +1358,7 @@ def import_pessoas_csv(
 
 
 def _ensure_expected_model_version(versao_modelo: str) -> str:
+    """Rejeita payloads cujo ``versao_modelo`` divirja da versão ativa configurada no backend."""
     expected = get_settings().onibus_versao_modelo_facial
     if versao_modelo != expected:
         raise APIError(
@@ -1336,6 +1370,117 @@ def _ensure_expected_model_version(versao_modelo: str) -> str:
             ),
         )
     return expected
+
+
+def resolve_enrollment_vectors(
+    *,
+    imagens_base64: Sequence[str] | None,
+    vetores: Sequence[Sequence[float]] | None,
+    qualidade: Sequence[Decimal] | None,
+) -> tuple[list[list[float]], list[Decimal]]:
+    """Extrai (via ONNX em RAM) ou normaliza 3 a 5 vetores e valida auto-consistência.
+
+    Usado tanto pelo Portal RH quanto pelos cadastros online e offline do terminal,
+    garantindo que nenhuma foto de cadastro seja gravada em disco e que todas as poses
+    capturadas pertençam ao mesmo rosto antes de persistir no banco.
+    """
+    if imagens_base64 is not None:
+        if not (3 <= len(imagens_base64) <= 5):
+            raise APIError(
+                status_code=422,
+                code="extracao_facial_falhou",
+                message="Informe entre 3 e 5 imagens faciais para o cadastro.",
+            )
+        if qualidade is not None and len(qualidade) != len(imagens_base64):
+            raise APIError(
+                status_code=422,
+                code="vetor_facial_invalido",
+                message="A lista de qualidade deve ter o mesmo tamanho da lista de imagens.",
+            )
+        extracted: list[face_extractor.ExtractedFace] = []
+        try:
+            for img_b64 in imagens_base64:
+                extracted.append(face_extractor.extract_face_embedding_from_base64(img_b64))
+        except face_extractor.FaceExtractionError as exc:
+            raise APIError(
+                status_code=422,
+                code="extracao_facial_falhou",
+                message=str(exc),
+            ) from exc
+        vectors = [list(item.vector) for item in extracted]
+        scores = (
+            list(qualidade)
+            if qualidade is not None
+            else [Decimal(f"{item.score:.3f}") for item in extracted]
+        )
+    elif vetores is not None:
+        if not (3 <= len(vetores) <= 5) or qualidade is None or len(qualidade) != len(vetores):
+            raise APIError(
+                status_code=422,
+                code="vetor_facial_invalido",
+                message="Informe entre 3 e 5 vetores faciais com suas respectivas qualidades.",
+            )
+        vectors = [list(vec) for vec in vetores]
+        scores = list(qualidade)
+    else:
+        raise APIError(
+            status_code=422,
+            code="biometria_ausente",
+            message="Informe imagens_base64 ou vetores faciais para o cadastro.",
+        )
+
+    try:
+        face_matching.validate_enrollment_self_consistency(vectors)
+    except ValueError as exc:
+        raise APIError(
+            status_code=422,
+            code="amostras_faciais_divergentes",
+            message=str(exc),
+        ) from exc
+
+    return vectors, scores
+
+
+def resolve_reading_vectors(
+    *,
+    imagens_base64: Sequence[str] | None,
+    leituras: Sequence[Sequence[float]] | None,
+) -> list[list[float]]:
+    """Extrai (via ONNX em RAM) ou normaliza exatamente 2 leituras faciais consecutivas."""
+    if imagens_base64 is not None:
+        if len(imagens_base64) != 2:
+            raise APIError(
+                status_code=422,
+                code="extracao_facial_falhou",
+                message="São necessárias exatamente 2 imagens faciais para reconhecimento.",
+            )
+        vectors: list[list[float]] = []
+        try:
+            for img_b64 in imagens_base64:
+                extracted = face_extractor.extract_face_embedding_from_base64(img_b64)
+                vectors.append(list(extracted.vector))
+        except face_extractor.FaceExtractionError as exc:
+            raise APIError(
+                status_code=422,
+                code="extracao_facial_falhou",
+                message=str(exc),
+            ) from exc
+        return vectors
+
+    if leituras is not None:
+        if len(leituras) != 2:
+            raise APIError(
+                status_code=422,
+                code="vetor_facial_invalido",
+                message="São necessárias exatamente 2 leituras faciais para reconhecimento.",
+            )
+        return [list(vec) for vec in leituras]
+
+    raise APIError(
+        status_code=422,
+        code="leitura_facial_ausente",
+        message="Informe 2 imagens faciais ou 2 leituras para reconhecimento.",
+    )
 
 
 def upsert_biometria(
@@ -1356,6 +1501,12 @@ def upsert_biometria(
         if not pessoa.ativo:
             raise ConflictError("Não é possível cadastrar biometria para pessoa inativa.")
 
+        vectors, scores = resolve_enrollment_vectors(
+            imagens_base64=payload.imagens_base64,
+            vetores=payload.vetores,
+            qualidade=payload.qualidade,
+        )
+
         settings = get_settings()
         key = settings.onibus_biometria_key_bytes
         now = _now()
@@ -1370,7 +1521,7 @@ def upsert_biometria(
                     criado_por=access.id_usuario,
                     criado_em=now,
                 )
-                for vector, score in zip(payload.vetores, payload.qualidade, strict=True)
+                for vector, score in zip(vectors, scores, strict=True)
             ]
         except CryptoError as exc:
             raise APIError(
@@ -1399,6 +1550,9 @@ def upsert_biometria(
                 "templates_substituidos": removed,
                 "versao_modelo": payload.versao_modelo,
                 "termo_lgpd_versao": payload.termo_lgpd_versao,
+                "origem_extracao": (
+                    "SERVIDOR_ONNX" if payload.imagens_base64 is not None else "VETOR_DIRETO"
+                ),
             },
         )
         db.commit()
@@ -1543,6 +1697,11 @@ def test_biometria(
         if pessoa.biometria_situacao != "CADASTRADA":
             raise ConflictError("Cadastre os vetores faciais antes de executar o teste.")
 
+        readings = resolve_reading_vectors(
+            imagens_base64=payload.imagens_base64,
+            leituras=payload.leituras,
+        )
+
         settings = get_settings()
         role: face_matching.FaceRole = "PASSAGEIRO" if pessoa.eh_passageiro else "MOTORISTA"
         candidates = face_matching.load_active_candidates(
@@ -1552,7 +1711,7 @@ def test_biometria(
             biometry_key=settings.onibus_biometria_key_bytes,
         )
         match = face_matching.match_two_readings(
-            payload.leituras,
+            readings,
             candidates,
             threshold=settings.onibus_limiar_facial,
             margin=settings.onibus_margem_facial,
@@ -1576,7 +1735,10 @@ def test_biometria(
                 "Tente novamente ou recadastre com 5 amostras."
             )
         elif match.status == "LEITURAS_DIVERGENTES":
-            mensagem = "As duas leituras consecutivas divergiram. Mantenha o rosto firme e tente novamente."
+            mensagem = (
+                "As duas leituras consecutivas divergiram. "
+                "Mantenha o rosto firme e tente novamente."
+            )
         else:
             mensagem = "Rosto não reconhecido dentro do limiar. Melhore a iluminação ou recadastre."
 
@@ -1584,8 +1746,12 @@ def test_biometria(
             reconhecido=match.status == "RECONHECIDO",
             corresponde_a_pessoa=corresponde,
             status=match.status,
-            distancia_melhor=round(match.distancia_melhor, 4) if match.distancia_melhor is not None else None,
-            distancia_segunda=round(match.distancia_segunda, 4) if match.distancia_segunda is not None else None,
+            distancia_melhor=(
+                round(match.distancia_melhor, 4) if match.distancia_melhor is not None else None
+            ),
+            distancia_segunda=(
+                round(match.distancia_segunda, 4) if match.distancia_segunda is not None else None
+            ),
             nome_reconhecido=match.pessoa.nome_completo if match.pessoa is not None else None,
             mensagem=mensagem,
         )

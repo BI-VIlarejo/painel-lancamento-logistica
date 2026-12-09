@@ -1,11 +1,19 @@
-"""Consultas e persistência do módulo Controle do Ônibus (sem lógica de negócio)."""
+"""Camada de acesso a dados (SQLAlchemy ORM) do módulo Controle do Ônibus.
+
+Isola consultas parametrizadas, carregamento em lote (anti-N+1), bloqueio otimista/
+pessimista (``FOR UPDATE`` no MySQL) e compatibilidade com SQLite para testes unitários,
+sem acoplar regras de negócio ou controle de transações (``commit``/``rollback`` ficam
+exclusivamente na camada de serviços).
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any, cast
 
 from sqlalchemy import delete, func, inspect, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import Usuario
@@ -27,6 +35,7 @@ from .models import (
 
 
 def _is_sqlite(db: Session) -> bool:
+    """Identifica dialeto SQLite (usado nos testes) para adaptar comparações case-insensitive."""
     return db.get_bind().dialect.name == "sqlite"
 
 
@@ -235,6 +244,7 @@ def list_pessoas(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[OnibusPessoa], int]:
+    """Consulta paginada de colaboradores/motoristas com filtros por papel, biometria e texto."""
     base = select(OnibusPessoa)
     if ativo is not None:
         base = base.where(OnibusPessoa.ativo.is_(ativo))
@@ -254,7 +264,7 @@ def list_pessoas(
             )
         )
 
-    total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = list(
         db.scalars(
             base.order_by(OnibusPessoa.ativo.desc(), OnibusPessoa.nome_completo.asc())
@@ -284,6 +294,11 @@ def search_active_pessoas(db: Session, *, query: str, limit: int = 20) -> list[O
 
 def get_pessoa(db: Session, id_pessoa: int) -> OnibusPessoa | None:
     return db.get(OnibusPessoa, id_pessoa)
+
+
+def get_pessoa_by_codigo(db: Session, codigo_pessoa: str) -> OnibusPessoa | None:
+    """Busca pessoa pelo UUID único ``codigo_pessoa`` (idempotência de cadastros offline)."""
+    return db.scalar(select(OnibusPessoa).where(OnibusPessoa.codigo_pessoa == codigo_pessoa))
 
 
 def get_pessoa_by_matricula(
@@ -341,17 +356,20 @@ def count_templates_by_person_ids(
         .where(OnibusTemplateFacial.id_pessoa.in_(person_ids))
         .group_by(OnibusTemplateFacial.id_pessoa)
     ).all()
-    return {int(row[0]): int(row[1]) for row in rows}
+    return {row[0]: row[1] for row in rows}
 
 
 def delete_templates_for_pessoa(db: Session, id_pessoa: int) -> int:
     """Apaga fisicamente os vetores faciais da pessoa (Decisão 2A / LGPD)."""
-    result = db.execute(
-        delete(OnibusTemplateFacial)
-        .where(OnibusTemplateFacial.id_pessoa == id_pessoa)
-        .execution_options(synchronize_session="fetch")
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            delete(OnibusTemplateFacial)
+            .where(OnibusTemplateFacial.id_pessoa == id_pessoa)
+            .execution_options(synchronize_session="fetch")
+        ),
     )
-    return int(result.rowcount or 0)
+    return result.rowcount or 0
 
 
 def add_templates(db: Session, templates: Sequence[OnibusTemplateFacial]) -> None:
@@ -421,6 +439,7 @@ def add_evento(
     id_usuario_ator: int | None = None,
     id_terminal_ator: int | None = None,
 ) -> OnibusEvento:
+    """Acrescenta registro imutável na trilha de auditoria ``op_logistica_onibus_evento``."""
     evento = OnibusEvento(
         entidade_tipo=entidade_tipo,
         entidade_id=entidade_id,
@@ -441,6 +460,7 @@ def add_evento(
 
 
 def list_expired_open_viagens(db: Session, *, cutoff_dt: datetime) -> list[OnibusViagem]:
+    """Lista viagens ainda abertas iniciadas antes de ``cutoff_dt`` (regra de 90 minutos)."""
     statement = (
         select(OnibusViagem)
         .where(
@@ -578,7 +598,7 @@ def list_a_bordo_for_viagem(
 
 
 def count_a_bordo_for_viagem(db: Session, id_viagem: int) -> int:
-    return int(
+    return (
         db.scalar(
             select(func.count(OnibusEmbarque.id_embarque)).where(
                 OnibusEmbarque.id_viagem == id_viagem,
@@ -590,7 +610,7 @@ def count_a_bordo_for_viagem(db: Session, id_viagem: int) -> int:
 
 
 def count_total_embarques_for_viagem(db: Session, id_viagem: int) -> int:
-    return int(
+    return (
         db.scalar(
             select(func.count(OnibusEmbarque.id_embarque)).where(
                 OnibusEmbarque.id_viagem == id_viagem,
@@ -601,7 +621,7 @@ def count_total_embarques_for_viagem(db: Session, id_viagem: int) -> int:
 
 
 def count_pending_tentativas_for_viagem(db: Session, id_viagem: int) -> int:
-    return int(
+    return (
         db.scalar(
             select(func.count(OnibusTentativa.id_tentativa)).where(
                 OnibusTentativa.id_viagem == id_viagem,
@@ -619,26 +639,33 @@ def close_open_embarques_for_viagem(
     saida_em: datetime,
     modo_saida: str,
 ) -> int:
-    result = db.execute(
-        update(OnibusEmbarque)
-        .where(
-            OnibusEmbarque.id_viagem == id_viagem,
-            OnibusEmbarque.saida_em.is_(None),
-        )
-        .values(saida_em=saida_em, modo_saida=modo_saida)
-        .execution_options(synchronize_session="fetch")
+    """Marca ``saida_em`` e ``modo_saida`` em lote nos embarques abertos da viagem."""
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(OnibusEmbarque)
+            .where(
+                OnibusEmbarque.id_viagem == id_viagem,
+                OnibusEmbarque.saida_em.is_(None),
+            )
+            .values(saida_em=saida_em, modo_saida=modo_saida)
+            .execution_options(synchronize_session="fetch")
+        ),
     )
-    return int(result.rowcount or 0)
+    return result.rowcount or 0
 
 
 def delete_expired_evidencias(db: Session, *, now: datetime) -> int:
     """Remove fotos de evidência vencidas (15 dias); FK ON DELETE SET NULL preserva o histórico."""
-    result = db.execute(
-        delete(OnibusEvidencia)
-        .where(OnibusEvidencia.expira_em < now)
-        .execution_options(synchronize_session="fetch")
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            delete(OnibusEvidencia)
+            .where(OnibusEvidencia.expira_em < now)
+            .execution_options(synchronize_session="fetch")
+        ),
     )
-    return int(result.rowcount or 0)
+    return result.rowcount or 0
 
 
 def expire_old_pendencias(db: Session, *, closed_before: datetime) -> int:
@@ -647,16 +674,19 @@ def expire_old_pendencias(db: Session, *, closed_before: datetime) -> int:
         OnibusViagem.encerrada_em.is_not(None),
         OnibusViagem.encerrada_em < closed_before,
     )
-    result = db.execute(
-        update(OnibusTentativa)
-        .where(
-            OnibusTentativa.situacao == "PENDENTE",
-            OnibusTentativa.id_viagem.in_(expired_trip_ids),
-        )
-        .values(situacao="VENCIDA")
-        .execution_options(synchronize_session="fetch")
+    result = cast(
+        CursorResult[Any],
+        db.execute(
+            update(OnibusTentativa)
+            .where(
+                OnibusTentativa.situacao == "PENDENTE",
+                OnibusTentativa.id_viagem.in_(expired_trip_ids),
+            )
+            .values(situacao="VENCIDA")
+            .execution_options(synchronize_session="fetch")
+        ),
     )
-    return int(result.rowcount or 0)
+    return result.rowcount or 0
 
 
 # ---------------------------------------------------------------------------
@@ -769,11 +799,11 @@ def count_pending_by_viagem_ids(
         )
         .group_by(OnibusTentativa.id_viagem)
     ).all()
-    return {int(row[0]): int(row[1]) for row in rows if row[0] is not None}
+    return {row[0]: row[1] for row in rows if row[0] is not None}
 
 
 def count_all_pending_tentativas(db: Session) -> int:
-    return int(
+    return (
         db.scalar(
             select(func.count(OnibusTentativa.id_tentativa)).where(
                 OnibusTentativa.situacao == "PENDENTE"
@@ -790,7 +820,7 @@ def count_painel_kpis_dia(
     day_end_utc: datetime,
 ) -> tuple[int, int, int, int]:
     """Retorna (viagens_concluidas_hoje, embarques_hoje, faciais_hoje, manuais_hoje)."""
-    closed_today = int(
+    closed_today = (
         db.scalar(
             select(func.count(OnibusViagem.id_viagem)).where(
                 OnibusViagem.encerrada_em.is_not(None),
@@ -808,7 +838,7 @@ def count_painel_kpis_dia(
         )
         .group_by(OnibusEmbarque.origem)
     ).all()
-    by_origin = {str(row[0]): int(row[1]) for row in rows}
+    by_origin = {row[0]: row[1] for row in rows}
     facial = by_origin.get("FACIAL", 0)
     manual = by_origin.get("MANUAL_SUPERVISAO", 0)
     return closed_today, facial + manual, facial, manual
@@ -832,7 +862,7 @@ def list_pendencias(
     if id_viagem is not None:
         statement = statement.where(OnibusTentativa.id_viagem == id_viagem)
 
-    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    total = db.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows = list(
         db.scalars(
             statement.order_by(
@@ -852,6 +882,7 @@ def get_tentativa(
     *,
     for_update: bool = False,
 ) -> OnibusTentativa | None:
+    """Busca tentativa/pendência por ID, opcionalmente com ``SELECT ... FOR UPDATE`` (MySQL)."""
     statement = select(OnibusTentativa).where(OnibusTentativa.id_tentativa == id_tentativa)
     if for_update:
         statement = statement.with_for_update()
@@ -864,6 +895,7 @@ def list_valid_evidencia_ids(
     *,
     now: datetime,
 ) -> set[int]:
+    """Retorna em lote os IDs de evidências ainda dentro da janela de retenção LGPD."""
     unique_ids = list({i for i in evidencia_ids if i is not None})
     if not unique_ids:
         return set()
@@ -873,7 +905,7 @@ def list_valid_evidencia_ids(
             OnibusEvidencia.expira_em > now,
         )
     ).all()
-    return {int(row) for row in rows}
+    return set(rows)
 
 
 def get_evidencia(db: Session, id_evidencia: int) -> OnibusEvidencia | None:
@@ -894,7 +926,7 @@ def list_boarded_person_ids_by_viagem(
     ).all()
     grouped: dict[int, set[int]] = {}
     for vid, pid in rows:
-        grouped.setdefault(int(vid), set()).add(int(pid))
+        grouped.setdefault(vid, set()).add(pid)
     return grouped
 
 
@@ -938,6 +970,7 @@ def list_viagens_filtered(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[OnibusViagem], int]:
+    """Consulta paginada de viagens com filtros combináveis de período, veículo, rota e status."""
     statement = select(OnibusViagem)
     if start_utc is not None:
         statement = statement.where(OnibusViagem.iniciada_em >= start_utc)
@@ -956,7 +989,7 @@ def list_viagens_filtered(
     elif status == "FECHADA_AUTOMATICO":
         statement = statement.where(OnibusViagem.encerrada_por == "SISTEMA")
 
-    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    total = db.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows = list(
         db.scalars(
             statement.order_by(OnibusViagem.iniciada_em.desc(), OnibusViagem.id_viagem.desc())
@@ -983,15 +1016,19 @@ def summarize_embarques_by_viagem_ids(
             func.count(OnibusEmbarque.id_embarque),
         )
         .where(OnibusEmbarque.id_viagem.in_(unique_ids))
-        .group_by(OnibusEmbarque.id_viagem, OnibusEmbarque.origem, OnibusEmbarque.saida_em.is_(None))
+        .group_by(
+            OnibusEmbarque.id_viagem,
+            OnibusEmbarque.origem,
+            OnibusEmbarque.saida_em.is_(None),
+        )
     ).all()
     summary: dict[int, dict[str, int]] = {}
     for vid, origem, aberto, count in rows:
         bucket = summary.setdefault(
-            int(vid),
+            vid,
             {"total": 0, "faciais": 0, "manuais": 0, "a_bordo": 0},
         )
-        c = int(count)
+        c = count
         bucket["total"] += c
         if origem == "FACIAL":
             bucket["faciais"] += c
@@ -1022,6 +1059,7 @@ def list_eventos_for_viagem(
     embarque_ids: Sequence[int],
     tentativa_ids: Sequence[int],
 ) -> list[OnibusEvento]:
+    """Reúne a trilha cronológica de eventos ligada à viagem, seus embarques e tentativas."""
     predicates = [
         (OnibusEvento.entidade_tipo == "VIAGEM") & (OnibusEvento.entidade_id == id_viagem)
     ]
@@ -1067,7 +1105,7 @@ def list_tentativas_filtered(
     if id_veiculo is not None:
         statement = statement.where(OnibusTentativa.id_veiculo == id_veiculo)
 
-    total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+    total = db.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows = list(
         db.scalars(
             statement.order_by(
@@ -1165,7 +1203,7 @@ def list_pessoa_embarques_page(
         base = base.where(OnibusEmbarque.embarque_em >= start_utc)
     if end_utc is not None:
         base = base.where(OnibusEmbarque.embarque_em < end_utc)
-    total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = db.execute(
         base.order_by(OnibusEmbarque.embarque_em.desc(), OnibusEmbarque.id_embarque.desc())
         .limit(limit)
@@ -1227,6 +1265,7 @@ def get_or_create_onibus_config(
 
 
 def get_usuario_nome_by_id(db: Session, id_usuario: int | None) -> str | None:
+    """Resolve o ``nome_completo`` de um usuário do portal para exibição em auditorias."""
     if id_usuario is None:
         return None
     user = db.get(Usuario, id_usuario)

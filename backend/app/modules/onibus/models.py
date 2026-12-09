@@ -1,4 +1,10 @@
-"""Modelos ORM do módulo Controle do Ônibus (schema operacional op_logistica_onibus_*)."""
+"""Modelos ORM do módulo Controle do Ônibus (schema operacional ``op_logistica_onibus_*``).
+
+Define as 11 entidades relacionais do módulo e suas restrições físicas de integridade
+(chaves estrangeiras, cascatas LGPD, unicidade de viagem aberta via colunas geradas e
+``CheckConstraint``s de domínio), mantendo compatibilidade entre MySQL (produção/staging)
+e SQLite (suíte de testes unitários).
+"""
 
 from __future__ import annotations
 
@@ -30,6 +36,7 @@ from app.core.orm import Base
 
 
 def _pk_bigint():
+    """Retorna ``BigInteger`` no MySQL e ``Integer`` no SQLite para suportar autoincrement."""
     return BigInteger().with_variant(Integer, "sqlite")
 
 
@@ -50,7 +57,9 @@ class OnibusVeiculo(Base):
     nome: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
     placa: Mapped[str | None] = mapped_column(String(10), nullable=True, unique=True)
     capacidade: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
-    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
+    ativo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
     criado_por: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_veic_criador"),
@@ -84,7 +93,9 @@ class OnibusTerminal(Base):
     token_revogado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ultimo_contato_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     versao_modelo_facial: Mapped[str | None] = mapped_column(String(60), nullable=True)
-    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
+    ativo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
     criado_por: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_term_criador"),
@@ -117,7 +128,9 @@ class OnibusRota(Base):
     pontos: Mapped[str | None] = mapped_column(String(500), nullable=True)
     horario_previsto: Mapped[str | None] = mapped_column(CHAR(5), nullable=True)
     distancia_km: Mapped[Decimal] = mapped_column(Numeric(6, 1), nullable=False)
-    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
+    ativo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
     criado_por: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_rota_criador"),
@@ -171,7 +184,9 @@ class OnibusPessoa(Base):
     )
     termo_lgpd_versao: Mapped[str | None] = mapped_column(String(20), nullable=True)
     termo_lgpd_registrado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
+    ativo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
     criado_por: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_pessoa_criador"),
@@ -204,7 +219,7 @@ class OnibusTemplateFacial(Base):
         nullable=False,
     )
     vetor: Mapped[bytes] = mapped_column(
-        LargeBinary(640).with_variant(VARBINARY(640), "mysql"),
+        LargeBinary(2560).with_variant(VARBINARY(2560), "mysql"),
         nullable=False,
     )
     versao_modelo: Mapped[str] = mapped_column(String(60), nullable=False)
@@ -243,7 +258,7 @@ class OnibusEvidencia(Base):
 
 
 class OnibusViagem(Base):
-    """Viagem do ônibus com garantia física de unicidade aberta por veículo e motorista (Decisão 1A)."""
+    """Viagem do ônibus com unicidade aberta por veículo e motorista (Decisão 1A)."""
 
     __tablename__ = "op_logistica_onibus_viagem"
     __table_args__ = (

@@ -1,4 +1,16 @@
-"""Motor de reconhecimento facial 1:N no servidor (Decisão 2B: consulta direta sem cache em RAM)."""
+"""Motor de reconhecimento facial 1:N no servidor (Decisão 2B: stateless, sem cache em RAM).
+
+Responsabilidades e garantias de projeto:
+- **Isolamento por papel e versão:** compara leituras apenas contra templates ativos do
+  papel solicitado (``PASSAGEIRO`` ou ``MOTORISTA``) e da mesma ``versao_modelo``;
+- **Segurança contra falsos positivos:** exige simultaneamente distância abaixo do
+  limiar, margem mínima para o 2º candidato mais próximo e concordância entre **2
+  leituras consecutivas** do mesmo rosto;
+- **Transição 128D → 512D:** seleciona automaticamente distância de cosseno para
+  embeddings 512D (GhostFaceNet) e distância euclidiana para templates legados 128D;
+- **Auto-consistência de cadastro:** valida se as poses capturadas no mesmo cadastro
+  pertencem de fato ao mesmo rosto antes de persistir templates no banco.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +22,10 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from . import repository
-from .crypto import FACE_VECTOR_DIMENSIONS, decrypt_face_vector
+from .crypto import (
+    SUPPORTED_FACE_VECTOR_DIMENSIONS,
+    decrypt_face_vector,
+)
 
 type FaceRole = Literal["PASSAGEIRO", "MOTORISTA"]
 type SingleMatchStatus = Literal["RECONHECIDO", "NAO_RECONHECIDO", "AMBIGUO"]
@@ -24,7 +39,7 @@ type DualMatchStatus = Literal[
 
 @dataclass(frozen=True)
 class FaceCandidate:
-    """Pessoa ativa com vetores faciais já descriptografados exclusivamente para a requisição atual."""
+    """Pessoa ativa com vetores faciais já descriptografados exclusivamente para a requisição atual."""  # noqa: E501
 
     id_pessoa: int
     nome_completo: str
@@ -56,11 +71,14 @@ class DualReadingMatch:
 
 
 def validate_reading_vector(vector: Sequence[float]) -> tuple[float, ...]:
-    """Garante 128 dimensões numéricas finitas antes da comparação matemática."""
-    if len(vector) != FACE_VECTOR_DIMENSIONS:
-        raise ValueError(
-            f"Cada leitura facial deve ter exatamente {FACE_VECTOR_DIMENSIONS} dimensões."
-        )
+    """Valida se um vetor facial possui dimensão suportada (128 ou 512) e valores finitos.
+
+    Raises:
+        ValueError: Se a dimensão não for suportada ou houver ``NaN`` / ``Inf``.
+    """
+    if len(vector) not in SUPPORTED_FACE_VECTOR_DIMENSIONS:
+        allowed = " ou ".join(str(d) for d in sorted(SUPPORTED_FACE_VECTOR_DIMENSIONS))
+        raise ValueError(f"Cada leitura facial deve ter exatamente {allowed} dimensões.")
     parsed = tuple(float(v) for v in vector)
     if any(not math.isfinite(v) for v in parsed):
         raise ValueError("A leitura facial contém valores inválidos (NaN ou Inf).")
@@ -68,8 +86,64 @@ def validate_reading_vector(vector: Sequence[float]) -> tuple[float, ...]:
 
 
 def euclidean_distance(a: Sequence[float], b: Sequence[float]) -> float:
-    """Distância euclidiana em 128 dimensões (mesma métrica do @vladmandic/face-api)."""
+    """Calcula distância euclidiana L2 (métrica padrão dos templates legados 128D)."""
     return math.dist(a, b)
+
+
+def cosine_distance(a: Sequence[float], b: Sequence[float]) -> float:
+    """Calcula distância de cosseno ``1 - cos_sim`` no intervalo ``[0.0, 2.0]``.
+
+    Utilizada nos embeddings 512D do GhostFaceNet (quanto menor, maior a similaridade;
+    ``0.0`` indica vetores na mesma direção). Retorna ``2.0`` para vetores degenerados
+    de norma nula.
+    """
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a < 1e-12 or norm_b < 1e-12:
+        return 2.0
+    cos_sim = max(-1.0, min(1.0, dot / (norm_a * norm_b)))
+    return 1.0 - cos_sim
+
+
+def vector_distance(a: Sequence[float], b: Sequence[float]) -> float:
+    """Aplica a métrica adequada à dimensão do modelo: cosseno (512D) ou euclidiana (128D)."""
+    if len(a) != len(b):
+        raise ValueError("Dimensões incompatíveis entre leitura e template biométrico.")
+    if len(a) == 512:
+        return cosine_distance(a, b)
+    return euclidean_distance(a, b)
+
+
+def validate_enrollment_self_consistency(
+    vectors: Sequence[Sequence[float]],
+    *,
+    max_cosine_distance: float = 0.68,
+    max_euclidean_distance: float = 0.65,
+) -> None:
+    """Impede persistir templates divergentes no mesmo cadastro biométrico.
+
+    Compara cada pose secundária contra a primeira amostra (frontal âncora). Bloqueia
+    cenários onde outra pessoa entrou na frente da câmera ou uma foto ficou severamente
+    borrada durante a sequência de cadastro.
+
+    Raises:
+        ValueError: Se alguma amostra divergir acima do limite ou tiver dimensão distinta.
+    """
+    if len(vectors) < 2:
+        return
+    parsed = [validate_reading_vector(v) for v in vectors]
+    dim = len(parsed[0])
+    if any(len(v) != dim for v in parsed[1:]):
+        raise ValueError("Todas as amostras do cadastro devem ter a mesma dimensão.")
+    limit = max_cosine_distance if dim == 512 else max_euclidean_distance
+    anchor = parsed[0]
+    for sample in parsed[1:]:
+        if vector_distance(anchor, sample) > limit:
+            raise ValueError(
+                "As amostras faciais capturadas divergiram entre si. Mantenha apenas a mesma "
+                "pessoa bem iluminada na câmera e refaça a captura."
+            )
 
 
 def match_single_reading(
@@ -79,7 +153,14 @@ def match_single_reading(
     threshold: float,
     margin: float,
 ) -> SingleReadingMatch:
-    """Executa busca 1:N aplicando limiar máximo e margem mínima para a 2ª pessoa mais próxima."""
+    """Executa busca 1:N de uma leitura contra todos os templates ativos dos candidatos.
+
+    Para cada pessoa, considera a menor distância entre a leitura atual e seus 3 a 5
+    templates cadastrados (melhor ângulo). Em seguida ordena os candidatos:
+    - Distância do 1º > ``threshold`` → ``NAO_RECONHECIDO``;
+    - Diferença ``(2º - 1º) < margin`` → ``AMBIGUO`` (evita confundir rostos parecidos);
+    - Caso contrário → ``RECONHECIDO``.
+    """
     probe_vec = validate_reading_vector(probe)
     if not candidates:
         return SingleReadingMatch(
@@ -92,9 +173,12 @@ def match_single_reading(
 
     ranked: list[tuple[float, FaceCandidate]] = []
     for candidate in candidates:
-        if not candidate.vetores:
+        matching_templates = [t for t in candidate.vetores if len(t) == len(probe_vec)]
+        if not matching_templates:
             continue
-        best_for_person = min(euclidean_distance(probe_vec, template) for template in candidate.vetores)
+        best_for_person = min(
+            vector_distance(probe_vec, template) for template in matching_templates
+        )
         ranked.append((best_for_person, candidate))
 
     if not ranked:
@@ -144,7 +228,15 @@ def match_two_readings(
     threshold: float,
     margin: float,
 ) -> DualReadingMatch:
-    """Exige 2 leituras consecutivas válidas apontando para a mesma pessoa (Regra 5.4)."""
+    """Consolida 2 leituras consecutivas exigindo concordância da mesma identidade (Regra 5.4).
+
+    Evita falsos positivos por ruído pontual de um único frame:
+    - Ambas ``RECONHECIDO`` para o mesmo ``id_pessoa`` → ``RECONHECIDO`` (guardando a maior
+      das duas distâncias para auditoria conservadora);
+    - Qualquer divergência de identidade ou apenas 1 leitura reconhecida → ``LEITURAS_DIVERGENTES``;
+    - Qualquer leitura ``AMBIGUO`` → ``AMBIGUO``;
+    - Ambas fora do limiar → ``NAO_RECONHECIDO`` (preservando o candidato mais próximo).
+    """
     if len(readings) != 2:
         raise ValueError("São necessárias exatamente 2 leituras consecutivas para reconhecimento.")
 
@@ -158,11 +250,9 @@ def match_two_readings(
         and second.best_candidate is not None
     ):
         if first.best_candidate.id_pessoa == second.best_candidate.id_pessoa:
-            # Conservador: preserva a leitura de maior distância para auditoria coerente com limiar/margem.
+            # Conservador: preserva a leitura de maior distância para auditoria coerente com limiar/margem.  # noqa: E501
             chosen = (
-                first
-                if (first.best_distance or 0.0) >= (second.best_distance or 0.0)
-                else second
+                first if (first.best_distance or 0.0) >= (second.best_distance or 0.0) else second
             )
             return DualReadingMatch(
                 status="RECONHECIDO",
@@ -228,7 +318,12 @@ def load_active_candidates(
     expected_model_version: str,
     biometry_key: bytes,
 ) -> list[FaceCandidate]:
-    """Busca direta (stateless) dos templates ativos do papel e versão esperados (Decisão 2B)."""
+    """Carrega e descriptografa sob demanda os templates ativos do papel e versão esperados.
+
+    Não mantém cache global em memória (Decisão 2B): templates revogados ou recadastrados
+    surtem efeito imediato na requisição seguinte e os vetores em texto claro vivem
+    somente durante o ciclo de vida da requisição atual.
+    """
     rows = repository.list_active_templates_by_role(
         db,
         role=role,

@@ -1,4 +1,17 @@
-"""Cofre criptográfico (AES-256-GCM versionado) e tokens do módulo Controle do Ônibus."""
+"""Cofre criptográfico (AES-256-GCM versionado) e tokens do módulo Controle do Ônibus.
+
+Centraliza todas as primitivas criptográficas do módulo para garantir invariantes de
+segurança e LGPD em um único ponto auditável:
+
+- **AES-256-GCM versionado com AAD:** protege vetores biométricos e fotos de evidência
+  com nonce aleatório de 96 bits e *Additional Authenticated Data* distinto por tipo
+  de artefato, impedindo reutilização cruzada de ciphertexts;
+- **Segredos opacos (SHA-256 + ``compare_digest``):** códigos de pareamento e tokens de
+  terminal são armazenados apenas como digest hexadecimal em tempo constante;
+- **Tokens stateless HMAC-SHA256 com separação de domínio:** separa criptograficamente
+  a autorização do motorista (abrir/fechar viagem/cadastrar passageiro) da autorização
+  por PIN universal (cadastrar novo motorista).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +24,8 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-from hmac import compare_digest, new as hmac_new
+from hmac import compare_digest
+from hmac import new as hmac_new
 from secrets import choice, token_urlsafe
 from typing import Literal
 
@@ -24,8 +38,13 @@ NONCE_SIZE_BYTES = 12
 GCM_TAG_SIZE_BYTES = 16
 MIN_CIPHERTEXT_BYTES = 1 + NONCE_SIZE_BYTES + GCM_TAG_SIZE_BYTES
 
-FACE_VECTOR_DIMENSIONS = 128
-_VECTOR_STRUCT = struct.Struct(f"<{FACE_VECTOR_DIMENSIONS}f")
+FACE_VECTOR_DIMENSIONS = 512
+LEGACY_FACE_VECTOR_DIMENSIONS = 128
+SUPPORTED_FACE_VECTOR_DIMENSIONS = frozenset(
+    {LEGACY_FACE_VECTOR_DIMENSIONS, FACE_VECTOR_DIMENSIONS}
+)
+_VECTOR_STRUCTS = {dim: struct.Struct(f"<{dim}f") for dim in SUPPORTED_FACE_VECTOR_DIMENSIONS}
+_VECTOR_STRUCT_BY_SIZE = {st.size: st for st in _VECTOR_STRUCTS.values()}
 
 _AAD_FACE_TEMPLATE = b"onibus:template-facial:v1"
 _AAD_EVIDENCE_JPEG = b"onibus:evidencia-jpeg:v1"
@@ -41,7 +60,7 @@ class CryptoError(ValueError):
 
 
 class InvalidDriverTokenError(ValueError):
-    """Token curto de confirmação do motorista ausente, adulterado, expirado ou de outro terminal."""
+    """Token curto de confirmação do motorista ausente, adulterado, expirado ou inválido."""
 
 
 @dataclass(frozen=True)
@@ -55,15 +74,20 @@ class DriverConfirmationPayload:
 
 
 def _validate_aes_key(key: bytes) -> None:
+    """Garante que a chave simétrica recebida possui exatamente 32 bytes (AES-256)."""
     if not isinstance(key, (bytes, bytearray)) or len(key) != AES_KEY_SIZE_BYTES:
         raise CryptoError("Chave AES-256 deve ter exatamente 32 bytes.")
 
 
 def encrypt_bytes(plaintext: bytes, key: bytes, *, aad: bytes | None = None) -> bytes:
-    """Criptografa bytes no formato versionado: [1B versão][12B nonce][ciphertext + 16B tag]."""
+    """Criptografa bytes no envelope ``[1B versão][12B nonce][ciphertext + 16B tag GCM]``.
+
+    Gera um nonce CSPRNG novo a cada chamada (``os.urandom``), garantindo que o mesmo
+    conteúdo produza ciphertexts distintos e autenticado contra adulteração via ``aad``.
+    """
     _validate_aes_key(key)
     nonce = os.urandom(NONCE_SIZE_BYTES)
-    ciphertext = AESGCM(bytes(key)).encrypt(nonce, plaintext, aad)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, aad)
     return bytes([CIPHERTEXT_VERSION_V1]) + nonce + ciphertext
 
 
@@ -78,37 +102,39 @@ def decrypt_bytes(blob: bytes, key: bytes, *, aad: bytes | None = None) -> bytes
     nonce = blob[1 : 1 + NONCE_SIZE_BYTES]
     ciphertext = blob[1 + NONCE_SIZE_BYTES :]
     try:
-        return AESGCM(bytes(key)).decrypt(nonce, ciphertext, aad)
+        return AESGCM(key).decrypt(nonce, ciphertext, aad)
     except InvalidTag as exc:
         raise CryptoError("Falha na verificação de integridade ou chave incorreta.") from exc
 
 
 def pack_face_vector(vector: Sequence[float]) -> bytes:
-    """Converte 128 floats finitos em exatos 512 bytes (float32 little-endian)."""
-    if len(vector) != FACE_VECTOR_DIMENSIONS:
-        raise CryptoError(
-            f"O vetor facial deve ter exatamente {FACE_VECTOR_DIMENSIONS} dimensões."
-        )
+    """Converte 128 ou 512 floats finitos em bytes float32 little-endian."""
+    dim = len(vector)
+    packer = _VECTOR_STRUCTS.get(dim)
+    if packer is None:
+        allowed = " ou ".join(str(d) for d in sorted(SUPPORTED_FACE_VECTOR_DIMENSIONS))
+        raise CryptoError(f"O vetor facial deve ter exatamente {allowed} dimensões.")
     values = [float(v) for v in vector]
     if any(not math.isfinite(v) for v in values):
         raise CryptoError("O vetor facial contém valores não finitos (NaN ou Inf).")
-    return _VECTOR_STRUCT.pack(*values)
+    return packer.pack(*values)
 
 
 def unpack_face_vector(raw: bytes) -> tuple[float, ...]:
-    """Reconstrói os 128 floats a partir dos 512 bytes float32 little-endian."""
-    if len(raw) != _VECTOR_STRUCT.size:
+    """Reconstrói os 128 ou 512 floats a partir dos bytes float32 little-endian."""
+    packer = _VECTOR_STRUCT_BY_SIZE.get(len(raw))
+    if packer is None:
         raise CryptoError("Tamanho de vetor facial inválido após descriptografia.")
-    return _VECTOR_STRUCT.unpack(raw)
+    return packer.unpack(raw)
 
 
 def encrypt_face_vector(vector: Sequence[float], key: bytes) -> bytes:
-    """Empacota e criptografa um vetor facial 128D (gera exatos 541 bytes)."""
+    """Empacota e criptografa um vetor facial (541 bytes para 128D; 2077 bytes para 512D)."""
     return encrypt_bytes(pack_face_vector(vector), key, aad=_AAD_FACE_TEMPLATE)
 
 
 def decrypt_face_vector(blob: bytes, key: bytes) -> tuple[float, ...]:
-    """Descriptografa e desempacota um vetor facial 128D armazenado no banco."""
+    """Descriptografa e desempacota um vetor facial armazenado no banco."""
     return unpack_face_vector(decrypt_bytes(blob, key, aad=_AAD_FACE_TEMPLATE))
 
 
@@ -152,10 +178,12 @@ def verify_secret_sha256(raw_secret: str, expected_hash: str) -> bool:
 
 
 def _b64url_encode(data: bytes) -> str:
+    """Codifica bytes em Base64 URL-safe sem padding ``=`` para transporte em tokens."""
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(encoded: str) -> bytes:
+    """Decodifica Base64 URL-safe restaurando automaticamente o padding ausente."""
     padded = encoded + "=" * (-len(encoded) % 4)
     return base64.urlsafe_b64decode(padded.encode("ascii"))
 
@@ -169,10 +197,14 @@ def create_driver_confirmation_token(
     ttl_seconds: int = 60,
     now_ts: int | None = None,
 ) -> str:
-    """Cria token stateless assinado com HMAC-SHA256 válido por ttl_seconds (Decisão 2A)."""
+    """Emite token stateless HMAC-SHA256 vinculando motorista, terminal e expiração.
+
+    Assina o prefixo de domínio ``_DRIVER_TOKEN_DOMAIN`` + payload codificado para
+    evitar confusão de contexto com tokens de outros fluxos (como o PIN universal).
+    """
     if metodo not in ("FACIAL", "PIN"):
         raise ValueError("Método de confirmação do motorista inválido.")
-    issued_at = int(time.time()) if now_ts is None else int(now_ts)
+    issued_at = int(time.time()) if now_ts is None else now_ts
     expira_em_ts = issued_at + ttl_seconds
     payload_bytes = json.dumps(
         {
@@ -234,7 +266,7 @@ def verify_driver_confirmation_token(
     if tid != expected_terminal_id:
         raise InvalidDriverTokenError("Token do motorista pertence a outro terminal.")
 
-    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    current_ts = int(time.time()) if now_ts is None else now_ts
     if current_ts > exp:
         raise InvalidDriverTokenError("Confirmação do motorista expirou. Identifique-se novamente.")
 
@@ -253,8 +285,12 @@ def create_universal_driver_register_token(
     ttl_seconds: int = 300,
     now_ts: int | None = None,
 ) -> str:
-    """Cria token HMAC temporário autorizando o cadastro de motorista em um terminal."""
-    issued_at = int(time.time()) if now_ts is None else int(now_ts)
+    """Emite token HMAC temporário de escopo ``REGISTER_DRIVER`` vinculado ao terminal.
+
+    Usa ``_UNIVERSAL_REGISTER_TOKEN_DOMAIN`` distinto de ``_DRIVER_TOKEN_DOMAIN`` para
+    impedir que um token comum de abertura de viagem autorize cadastro de novos motoristas.
+    """
+    issued_at = int(time.time()) if now_ts is None else now_ts
     expira_em_ts = issued_at + ttl_seconds
     payload_bytes = json.dumps(
         {
@@ -314,7 +350,7 @@ def verify_universal_driver_register_token(
     if tid != expected_terminal_id:
         raise InvalidDriverTokenError("Autorização pertence a outro terminal.")
 
-    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    current_ts = int(time.time()) if now_ts is None else now_ts
     if current_ts > exp:
         raise InvalidDriverTokenError(
             "O tempo para cadastrar o motorista expirou. Informe o PIN universal novamente."

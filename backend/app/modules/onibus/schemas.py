@@ -1,4 +1,9 @@
-"""Contratos Pydantic de entrada e saída do módulo Controle do Ônibus."""
+"""Contratos Pydantic v2 de entrada e saída do módulo Controle do Ônibus.
+
+Define validações estritas (``extra="forbid"``) e normalização de placas, horários,
+matrículas, PINs de 6 a 8 dígitos e vetores faciais (128D legado ou 512D GhostFaceNet)
+para os fluxos do Portal RH, Supervisão e Terminal Embarcado.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .crypto import FACE_VECTOR_DIMENSIONS
+from .crypto import SUPPORTED_FACE_VECTOR_DIMENSIONS
+from .face_extractor import MAX_BASE64_CHARS
 
 type OnibusSentido = Literal["ENTRADA", "SAIDA"]
 type OnibusBiometriaSituacao = Literal["PENDENTE", "CADASTRADA", "RECUSADA"]
@@ -24,6 +30,7 @@ _PIN_RE = re.compile(r"^[0-9]{6,8}$")
 
 
 def _clean_text(value: str | None) -> str | None:
+    """Colapsa espaços duplicados e converte strings vazias em ``None``."""
     if value is None:
         return None
     normalized = " ".join(value.split())
@@ -31,6 +38,7 @@ def _clean_text(value: str | None) -> str | None:
 
 
 def _clean_required_text(value: str, label: str, *, min_length: int = 2) -> str:
+    """Normaliza texto obrigatório e valida o comprimento mínimo exigido."""
     cleaned = _clean_text(value)
     if not cleaned or len(cleaned) < min_length:
         raise ValueError(f"{label} deve ter pelo menos {min_length} caracteres.")
@@ -38,6 +46,7 @@ def _clean_required_text(value: str, label: str, *, min_length: int = 2) -> str:
 
 
 def _normalize_plate(value: str | None) -> str | None:
+    """Remove pontuação e valida placa brasileira/Mercosul com 7 caracteres alfanuméricos."""
     if value is None:
         return None
     compact = re.sub(r"[^A-Za-z0-9]", "", value).upper()
@@ -49,6 +58,7 @@ def _normalize_plate(value: str | None) -> str | None:
 
 
 def _normalize_matricula(value: str) -> str:
+    """Padroniza matrícula removendo espaços excedentes e convertendo para maiúsculas."""
     cleaned = " ".join(value.split()).upper()
     if not cleaned:
         raise ValueError("Informe a matrícula do colaborador.")
@@ -56,6 +66,7 @@ def _normalize_matricula(value: str) -> str:
 
 
 def _validate_pin_digits(value: str, label: str = "O PIN") -> str:
+    """Valida PIN numérico estritamente entre 6 e 8 dígitos."""
     cleaned = value.strip()
     if not _PIN_RE.match(cleaned):
         raise ValueError(f"{label} deve conter de 6 a 8 dígitos numéricos.")
@@ -139,7 +150,9 @@ class OnibusRotaCreate(BaseModel):
     sentido_padrao: OnibusSentido
     pontos: str | None = Field(default=None, max_length=500)
     horario_previsto: str | None = Field(default=None, max_length=5)
-    distancia_km: Decimal = Field(gt=Decimal("0"), max_digits=6, decimal_places=1, allow_inf_nan=False)
+    distancia_km: Decimal = Field(
+        gt=Decimal("0"), max_digits=6, decimal_places=1, allow_inf_nan=False
+    )
 
     @field_validator("nome")
     @classmethod
@@ -477,15 +490,24 @@ class OnibusPessoaCsvImportResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _validate_vector_list(vectors: list[list[float]], *, min_count: int, max_count: int) -> list[list[float]]:
+def _validate_vector_list(
+    vectors: list[list[float]], *, min_count: int, max_count: int
+) -> list[list[float]]:
+    """Valida quantidade, dimensão uniforme (128D ou 512D) e finitude de vetores faciais."""
     if not (min_count <= len(vectors) <= max_count):
         raise ValueError(f"Informe entre {min_count} e {max_count} vetores faciais.")
     cleaned: list[list[float]] = []
+    expected_dim: int | None = None
+    allowed_label = " ou ".join(str(d) for d in sorted(SUPPORTED_FACE_VECTOR_DIMENSIONS))
     for idx, vec in enumerate(vectors, start=1):
-        if len(vec) != FACE_VECTOR_DIMENSIONS:
+        if len(vec) not in SUPPORTED_FACE_VECTOR_DIMENSIONS:
             raise ValueError(
-                f"O vetor {idx} deve conter exatamente {FACE_VECTOR_DIMENSIONS} dimensões."
+                f"O vetor {idx} deve conter exatamente {allowed_label} dimensões."
             )
+        if expected_dim is None:
+            expected_dim = len(vec)
+        elif len(vec) != expected_dim:
+            raise ValueError(f"O vetor {idx} tem dimensão incompatível com as demais leituras.")
         parsed = [float(v) for v in vec]
         if any(not math.isfinite(v) for v in parsed):
             raise ValueError(f"O vetor {idx} contém valores não finitos.")
@@ -493,20 +515,55 @@ def _validate_vector_list(vectors: list[list[float]], *, min_count: int, max_cou
     return cleaned
 
 
+def _validate_image_list(
+    images: list[str], *, min_count: int, max_count: int
+) -> list[str]:
+    """Valida quantidade, preenchimento e teto de tamanho de imagens faciais base64."""
+    if not (min_count <= len(images) <= max_count):
+        raise ValueError(f"Informe entre {min_count} e {max_count} imagens faciais.")
+    cleaned: list[str] = []
+    for idx, raw in enumerate(images, start=1):
+        trimmed = raw.strip()
+        if not trimmed:
+            raise ValueError(f"A imagem facial {idx} está vazia.")
+        if len(trimmed) > MAX_BASE64_CHARS:
+            raise ValueError(f"A imagem facial {idx} excede o tamanho máximo permitido.")
+        cleaned.append(trimmed)
+    return cleaned
+
+
+def _validate_qualidade_list(scores: list[Decimal]) -> list[Decimal]:
+    """Garante que todas as notas de qualidade facial permaneçam no intervalo ``[0, 1]``."""
+    for score in scores:
+        if score < Decimal("0") or score > Decimal("1"):
+            raise ValueError("A qualidade de cada captura deve estar entre 0 e 1.")
+    return scores
+
+
 class OnibusBiometriaUpsertRequest(BaseModel):
-    """Cadastro ou substituição dos vetores faciais (3 a 5 amostras) + ciência LGPD."""
+    """Cadastro ou substituição biométrica (3 a 5 imagens base64 ou vetores) + termo LGPD."""
 
     model_config = ConfigDict(extra="forbid")
 
-    vetores: list[list[float]] = Field(min_length=3, max_length=5)
+    vetores: list[list[float]] | None = Field(default=None, min_length=3, max_length=5)
+    imagens_base64: list[str] | None = Field(default=None, min_length=3, max_length=5)
     versao_modelo: str = Field(min_length=3, max_length=60)
-    qualidade: list[Decimal] = Field(min_length=3, max_length=5)
+    qualidade: list[Decimal] | None = Field(default=None, min_length=3, max_length=5)
     termo_lgpd_versao: str = Field(min_length=2, max_length=20)
 
     @field_validator("vetores")
     @classmethod
-    def validate_vetores(cls, value: list[list[float]]) -> list[list[float]]:
+    def validate_vetores(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
         return _validate_vector_list(value, min_count=3, max_count=5)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=3, max_count=5)
 
     @field_validator("versao_modelo")
     @classmethod
@@ -520,16 +577,27 @@ class OnibusBiometriaUpsertRequest(BaseModel):
 
     @field_validator("qualidade")
     @classmethod
-    def validate_qualidades(cls, value: list[Decimal]) -> list[Decimal]:
-        for score in value:
-            if score < Decimal("0") or score > Decimal("1"):
-                raise ValueError("A qualidade de cada captura deve estar entre 0 e 1.")
-        return value
+    def validate_qualidades(cls, value: list[Decimal] | None) -> list[Decimal] | None:
+        if value is None:
+            return None
+        return _validate_qualidade_list(value)
 
     @model_validator(mode="after")
-    def validate_matching_lengths(self) -> OnibusBiometriaUpsertRequest:
-        if len(self.vetores) != len(self.qualidade):
-            raise ValueError("A lista de qualidade deve ter o mesmo tamanho da lista de vetores.")
+    def validate_biometry_source(self) -> OnibusBiometriaUpsertRequest:
+        if self.imagens_base64 is None and self.vetores is None:
+            raise ValueError("Informe imagens_base64 ou vetores faciais para o cadastro.")
+        if self.imagens_base64 is not None and self.vetores is not None:
+            raise ValueError("Envie apenas imagens_base64 ou vetores, nunca ambos.")
+        if self.vetores is not None:
+            if self.qualidade is None or len(self.vetores) != len(self.qualidade):
+                raise ValueError(
+                    "A lista de qualidade deve ter o mesmo tamanho da lista de vetores."
+                )
+        elif self.imagens_base64 is not None and self.qualidade is not None:
+            if len(self.imagens_base64) != len(self.qualidade):
+                raise ValueError(
+                    "A lista de qualidade deve ter o mesmo tamanho da lista de imagens."
+                )
         return self
 
 
@@ -547,22 +615,38 @@ class OnibusBiometriaRecusaRequest(BaseModel):
 
 
 class OnibusBiometriaTesteRequest(BaseModel):
-    """Teste imediato de reconhecimento no Portal (2 leituras consecutivas, sem gravar embarque)."""
+    """Teste imediato de reconhecimento no Portal (2 imagens ou leituras, sem gravar embarque)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    leituras: list[list[float]] = Field(min_length=2, max_length=2)
+    leituras: list[list[float]] | None = Field(default=None, min_length=2, max_length=2)
+    imagens_base64: list[str] | None = Field(default=None, min_length=2, max_length=2)
     versao_modelo: str = Field(min_length=3, max_length=60)
 
     @field_validator("leituras")
     @classmethod
-    def validate_leituras(cls, value: list[list[float]]) -> list[list[float]]:
+    def validate_leituras(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
         return _validate_vector_list(value, min_count=2, max_count=2)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=2, max_count=2)
 
     @field_validator("versao_modelo")
     @classmethod
     def validate_versao(cls, value: str) -> str:
         return _clean_required_text(value, "Versão do modelo facial", min_length=3)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> OnibusBiometriaTesteRequest:
+        if (self.imagens_base64 is None) == (self.leituras is None):
+            raise ValueError("Informe exatamente imagens_base64 ou leituras para o teste.")
+        return self
 
 
 class OnibusBiometriaTesteResponse(BaseModel):
@@ -658,22 +742,38 @@ class OnibusTerminalContextResponse(BaseModel):
 
 
 class OnibusTerminalIdentifyDriverRequest(BaseModel):
-    """Identificação facial do motorista (2 leituras) para liberar abertura ou encerramento."""
+    """Identificação facial do motorista (2 imagens ou leituras) para abertura ou encerramento."""
 
     model_config = ConfigDict(extra="forbid")
 
-    leituras: list[list[float]] = Field(min_length=2, max_length=2)
+    leituras: list[list[float]] | None = Field(default=None, min_length=2, max_length=2)
+    imagens_base64: list[str] | None = Field(default=None, min_length=2, max_length=2)
     versao_modelo: str = Field(min_length=3, max_length=60)
 
     @field_validator("leituras")
     @classmethod
-    def validate_leituras(cls, value: list[list[float]]) -> list[list[float]]:
+    def validate_leituras(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
         return _validate_vector_list(value, min_count=2, max_count=2)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=2, max_count=2)
 
     @field_validator("versao_modelo")
     @classmethod
     def validate_versao(cls, value: str) -> str:
         return _clean_required_text(value, "Versão do modelo facial", min_length=3)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> OnibusTerminalIdentifyDriverRequest:
+        if (self.imagens_base64 is None) == (self.leituras is None):
+            raise ValueError("Informe exatamente imagens_base64 ou leituras do motorista.")
+        return self
 
 
 class OnibusTerminalDriverPinRequest(BaseModel):
@@ -739,8 +839,9 @@ class _OnibusTerminalBiometryRegisterBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     nome_completo: str = Field(min_length=2, max_length=160)
-    vetores: list[list[float]] = Field(min_length=3, max_length=5)
-    qualidade: list[Decimal] = Field(min_length=3, max_length=5)
+    vetores: list[list[float]] | None = Field(default=None, min_length=3, max_length=5)
+    imagens_base64: list[str] | None = Field(default=None, min_length=3, max_length=5)
+    qualidade: list[Decimal] | None = Field(default=None, min_length=3, max_length=5)
     versao_modelo: str = Field(min_length=3, max_length=60)
     termo_lgpd_versao: str = Field(default="v1.0", min_length=2, max_length=20)
 
@@ -751,8 +852,17 @@ class _OnibusTerminalBiometryRegisterBase(BaseModel):
 
     @field_validator("vetores")
     @classmethod
-    def validate_vetores(cls, value: list[list[float]]) -> list[list[float]]:
+    def validate_vetores(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
         return _validate_vector_list(value, min_count=3, max_count=5)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=3, max_count=5)
 
     @field_validator("versao_modelo")
     @classmethod
@@ -766,16 +876,27 @@ class _OnibusTerminalBiometryRegisterBase(BaseModel):
 
     @field_validator("qualidade")
     @classmethod
-    def validate_qualidades(cls, value: list[Decimal]) -> list[Decimal]:
-        for score in value:
-            if score < Decimal("0") or score > Decimal("1"):
-                raise ValueError("A qualidade de cada captura deve estar entre 0 e 1.")
-        return value
+    def validate_qualidades(cls, value: list[Decimal] | None) -> list[Decimal] | None:
+        if value is None:
+            return None
+        return _validate_qualidade_list(value)
 
     @model_validator(mode="after")
-    def validate_matching_lengths(self) -> _OnibusTerminalBiometryRegisterBase:
-        if len(self.vetores) != len(self.qualidade):
-            raise ValueError("A lista de qualidade deve ter o mesmo tamanho da lista de vetores.")
+    def validate_biometry_source(self) -> _OnibusTerminalBiometryRegisterBase:
+        if self.imagens_base64 is None and self.vetores is None:
+            raise ValueError("Informe imagens_base64 ou vetores faciais para o cadastro.")
+        if self.imagens_base64 is not None and self.vetores is not None:
+            raise ValueError("Envie apenas imagens_base64 ou vetores, nunca ambos.")
+        if self.vetores is not None:
+            if self.qualidade is None or len(self.vetores) != len(self.qualidade):
+                raise ValueError(
+                    "A lista de qualidade deve ter o mesmo tamanho da lista de vetores."
+                )
+        elif self.imagens_base64 is not None and self.qualidade is not None:
+            if len(self.imagens_base64) != len(self.qualidade):
+                raise ValueError(
+                    "A lista de qualidade deve ter o mesmo tamanho da lista de imagens."
+                )
         return self
 
 
@@ -842,11 +963,12 @@ class OnibusTerminalOpenTripRequest(BaseModel):
 
 
 class OnibusTerminalBoardRequest(BaseModel):
-    """Registro facial de embarque em chamada única (2 leituras + foto de evidência JPEG)."""
+    """Registro facial de embarque em chamada única (2 imagens ou leituras + evidência JPEG)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    leituras: list[list[float]] = Field(min_length=2, max_length=2)
+    leituras: list[list[float]] | None = Field(default=None, min_length=2, max_length=2)
+    imagens_base64: list[str] | None = Field(default=None, min_length=2, max_length=2)
     versao_modelo: str = Field(min_length=3, max_length=60)
     lat: Decimal | None = Field(default=None, ge=Decimal("-90"), le=Decimal("90"))
     lng: Decimal | None = Field(default=None, ge=Decimal("-180"), le=Decimal("180"))
@@ -859,13 +981,28 @@ class OnibusTerminalBoardRequest(BaseModel):
 
     @field_validator("leituras")
     @classmethod
-    def validate_leituras(cls, value: list[list[float]]) -> list[list[float]]:
+    def validate_leituras(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
         return _validate_vector_list(value, min_count=2, max_count=2)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=2, max_count=2)
 
     @field_validator("versao_modelo")
     @classmethod
     def validate_versao(cls, value: str) -> str:
         return _clean_required_text(value, "Versão do modelo facial", min_length=3)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> OnibusTerminalBoardRequest:
+        if (self.imagens_base64 is None) == (self.leituras is None):
+            raise ValueError("Informe exatamente imagens_base64 ou leituras para o embarque.")
+        return self
 
 
 class OnibusTerminalBoardResponse(BaseModel):
@@ -914,18 +1051,37 @@ class OnibusTerminalCloseTripResponse(BaseModel):
     distancia_km: Decimal | None
 
 
+type OnibusTerminalSyncItemTipo = Literal[
+    "ABRIR_VIAGEM",
+    "EMBARQUE",
+    "ENCERRAR_VIAGEM",
+    "CADASTRAR_PASSAGEIRO",
+    "CADASTRAR_MOTORISTA",
+]
+
+
 class OnibusTerminalSyncItem(BaseModel):
-    """Item enfileirado offline no IndexedDB do celular do ônibus."""
+    """Item enfileirado offline no IndexedDB do celular do ônibus (Outbox Pattern)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    tipo: Literal["ABRIR_VIAGEM", "EMBARQUE", "ENCERRAR_VIAGEM"]
+    tipo: OnibusTerminalSyncItemTipo
     chave_idempotencia: UUID
     capturado_em: datetime
     leituras: list[list[float]] | None = Field(default=None, min_length=2, max_length=2)
+    leituras_motorista: list[list[float]] | None = Field(default=None, min_length=2, max_length=2)
+    vetores: list[list[float]] | None = Field(default=None, min_length=3, max_length=5)
+    qualidade: list[Decimal] | None = Field(default=None, min_length=3, max_length=5)
+    imagens_base64: list[str] | None = Field(default=None, min_length=2, max_length=5)
+    imagens_motorista_base64: list[str] | None = Field(default=None, min_length=2, max_length=2)
     versao_modelo: str | None = Field(default=None, max_length=60)
     matricula_motorista: str | None = Field(default=None, max_length=30)
     pin_motorista: str | None = Field(default=None, max_length=8)
+    nome_completo: str | None = Field(default=None, max_length=160)
+    pin_universal_cadastro: str | None = Field(default=None, max_length=8)
+    pin_novo_motorista: str | None = Field(default=None, max_length=8)
+    eh_passageiro: bool | None = None
+    termo_lgpd_versao: str | None = Field(default=None, max_length=20)
     id_rota: int | None = Field(default=None, ge=1)
     sentido: OnibusSentido | None = None
     lat: Decimal | None = Field(default=None, ge=Decimal("-90"), le=Decimal("90"))
@@ -934,19 +1090,55 @@ class OnibusTerminalSyncItem(BaseModel):
     duracao_ms: int | None = Field(default=None, ge=0, le=120_000)
     evidencia_jpeg: str | None = Field(default=None, max_length=350_000)
 
-    @field_validator("leituras")
+    @field_validator("leituras", "leituras_motorista")
     @classmethod
     def validate_leituras(cls, value: list[list[float]] | None) -> list[list[float]] | None:
         if value is None:
             return None
         return _validate_vector_list(value, min_count=2, max_count=2)
 
+    @field_validator("vetores")
+    @classmethod
+    def validate_vetores(cls, value: list[list[float]] | None) -> list[list[float]] | None:
+        if value is None:
+            return None
+        return _validate_vector_list(value, min_count=3, max_count=5)
+
+    @field_validator("qualidade")
+    @classmethod
+    def validate_qualidades(cls, value: list[Decimal] | None) -> list[Decimal] | None:
+        if value is None:
+            return None
+        return _validate_qualidade_list(value)
+
+    @field_validator("imagens_base64")
+    @classmethod
+    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=2, max_count=5)
+
+    @field_validator("imagens_motorista_base64")
+    @classmethod
+    def validate_imagens_motorista(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_image_list(value, min_count=2, max_count=2)
+
     @field_validator("matricula_motorista")
     @classmethod
     def validate_mat(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _normalize_matricula(value)
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return _normalize_matricula(cleaned)
+
+    @field_validator("nome_completo", "termo_lgpd_versao")
+    @classmethod
+    def validate_optional_text(cls, value: str | None) -> str | None:
+        return _clean_text(value)
 
 
 class OnibusTerminalSyncRequest(BaseModel):
@@ -961,10 +1153,11 @@ class OnibusTerminalSyncItemResult(BaseModel):
     """Resultado individual de cada item do lote offline."""
 
     chave_idempotencia: UUID
-    tipo: Literal["ABRIR_VIAGEM", "EMBARQUE", "ENCERRAR_VIAGEM"]
+    tipo: OnibusTerminalSyncItemTipo
     status: Literal["PROCESSADO", "JA_PROCESSADO", "RECUSADO"]
     codigo_erro: str | None = None
     mensagem: str | None = None
+    matricula: str | None = None
 
 
 class OnibusTerminalSyncResponse(BaseModel):
