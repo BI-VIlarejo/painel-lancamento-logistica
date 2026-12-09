@@ -1,3 +1,11 @@
+/**
+ * Contratos TypeScript do módulo Controle do Ônibus (Portal RH e Terminal PWA).
+ *
+ * Espelha os schemas Pydantic de `backend/app/modules/onibus/schemas.py`, mantendo
+ * separação entre payloads administrativos (`/onibus/*`) e operacionais do celular
+ * embarcado (`/onibus/terminal/*`).
+ */
+
 export type OnibusSentido = "ENTRADA" | "SAIDA";
 export type OnibusBiometriaSituacao = "PENDENTE" | "CADASTRADA" | "RECUSADA";
 export type OnibusPessoaPapelFiltro = "TODOS" | "PASSAGEIRO" | "MOTORISTA";
@@ -185,9 +193,10 @@ export type OnibusPessoaCsvImportResponse = {
 };
 
 export type OnibusBiometriaUpsertRequest = {
-  vetores: number[][];
+  imagens_base64?: string[];
+  vetores?: number[][];
   versao_modelo: string;
-  qualidade: number[];
+  qualidade?: number[];
   termo_lgpd_versao: string;
 };
 
@@ -196,7 +205,8 @@ export type OnibusBiometriaRecusaRequest = {
 };
 
 export type OnibusBiometriaTesteRequest = {
-  leituras: [number[], number[]];
+  imagens_base64?: [string, string];
+  leituras?: [number[], number[]];
   versao_modelo: string;
 };
 
@@ -279,8 +289,9 @@ export type OnibusTerminalDriverConfirmResponse = {
 export type OnibusTerminalRegisterPassengerRequest = {
   token_motorista: string;
   nome_completo: string;
-  vetores: number[][];
-  qualidade: number[];
+  imagens_base64?: string[];
+  vetores?: number[][];
+  qualidade?: number[];
   versao_modelo: string;
   termo_lgpd_versao?: string;
 };
@@ -312,8 +323,9 @@ export type OnibusTerminalRegisterDriverRequest = {
   nome_completo: string;
   pin?: string | null;
   eh_passageiro?: boolean;
-  vetores: number[][];
-  qualidade: number[];
+  imagens_base64?: string[];
+  vetores?: number[][];
+  qualidade?: number[];
   versao_modelo: string;
   termo_lgpd_versao?: string;
 };
@@ -340,7 +352,8 @@ export type OnibusTerminalOpenTripRequest = {
 };
 
 export type OnibusTerminalBoardRequest = {
-  leituras: [number[], number[]];
+  imagens_base64?: [string, string];
+  leituras?: [number[], number[]];
   versao_modelo: string;
   lat?: string | null;
   lng?: string | null;
@@ -388,14 +401,31 @@ export type OnibusTerminalCloseTripResponse = {
   distancia_km: string | number | null;
 };
 
+export type OnibusTerminalSyncItemTipo =
+  | "ABRIR_VIAGEM"
+  | "EMBARQUE"
+  | "ENCERRAR_VIAGEM"
+  | "CADASTRAR_PASSAGEIRO"
+  | "CADASTRAR_MOTORISTA";
+
 export type OnibusTerminalSyncItem = {
-  tipo: "ABRIR_VIAGEM" | "EMBARQUE" | "ENCERRAR_VIAGEM";
+  tipo: OnibusTerminalSyncItemTipo;
   chave_idempotencia: string;
   capturado_em: string;
+  imagens_base64?: string[] | null;
+  imagens_motorista_base64?: [string, string] | null;
   leituras?: [number[], number[]] | null;
+  leituras_motorista?: [number[], number[]] | null;
+  vetores?: number[][] | null;
+  qualidade?: number[] | null;
   versao_modelo?: string | null;
   matricula_motorista?: string | null;
   pin_motorista?: string | null;
+  nome_completo?: string | null;
+  pin_universal_cadastro?: string | null;
+  pin_novo_motorista?: string | null;
+  eh_passageiro?: boolean | null;
+  termo_lgpd_versao?: string | null;
   id_rota?: number | null;
   sentido?: OnibusSentido | null;
   lat?: string | null;
@@ -411,10 +441,11 @@ export type OnibusTerminalSyncResponse = {
   recusados: number;
   itens: Array<{
     chave_idempotencia: string;
-    tipo: "ABRIR_VIAGEM" | "EMBARQUE" | "ENCERRAR_VIAGEM";
+    tipo: OnibusTerminalSyncItemTipo;
     status: "PROCESSADO" | "JA_PROCESSADO" | "RECUSADO";
     codigo_erro: string | null;
     mensagem: string | null;
+    matricula?: string | null;
   }>;
 };
 

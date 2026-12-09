@@ -249,6 +249,7 @@
 .camera-hud {
   position: absolute;
   inset: 0;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -895,12 +896,18 @@
   font-weight: 900;
 }
 
+.register-success-badge-offline {
+  background: #fef3c7;
+  color: #92400e;
+}
+
 .register-success-card {
   text-align: center;
 }
 
 .register-success-meta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 8px;

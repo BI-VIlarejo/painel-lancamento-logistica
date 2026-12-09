@@ -1,3 +1,10 @@
+/**
+ * Implementação de demonstração (em `sessionStorage`) do módulo Controle do Ônibus.
+ *
+ * Utilizada exclusivamente quando `VITE_DEMO_MODE=true` para permitir navegação,
+ * cadastros, PIN universal, pareamento e métricas sem depender da API real.
+ */
+
 import type {
   OnibusBiometriaRecusaRequest,
   OnibusBiometriaTesteRequest,
@@ -541,6 +548,7 @@ export const onibusDemoApi = {
     const now = nowIso();
     const matricula = `ONB-${String(nextId).padStart(4, "0")}`;
     const hasPin = Boolean(payload.pin && /^[0-9]{6,8}$/.test(payload.pin.trim()));
+    const sampleCount = payload.imagens_base64?.length ?? payload.vetores?.length ?? 3;
     const person: OnibusPessoa = {
       id_pessoa: nextId,
       codigo_pessoa: uuid(),
@@ -553,7 +561,7 @@ export const onibusDemoApi = {
       id_rota_habitual: null,
       nome_rota_habitual: null,
       biometria_situacao: "CADASTRADA",
-      quantidade_templates: payload.vetores.length,
+      quantidade_templates: sampleCount,
       termo_lgpd_versao: payload.termo_lgpd_versao ?? "v1.0",
       termo_lgpd_registrado_em: now,
       ativo: true,
@@ -561,7 +569,9 @@ export const onibusDemoApi = {
       atualizado_em: now,
     };
     state.pessoas = [person, ...state.pessoas];
-    state.templates = { ...(state.templates ?? {}), [nextId]: payload.vetores };
+    if (payload.vetores) {
+      state.templates = { ...(state.templates ?? {}), [nextId]: payload.vetores };
+    }
     writeState(state);
     return {
       id_pessoa: person.id_pessoa,
@@ -823,11 +833,14 @@ export const onibusDemoApi = {
     const item = state.pessoas.find((p) => p.id_pessoa === id);
     if (!item) throw new Error("Colaborador não encontrado.");
     if (!item.ativo) throw new Error("Não é possível cadastrar biometria para pessoa inativa.");
-    const templates = state.templates ?? {};
-    templates[id] = payload.vetores;
-    state.templates = templates;
+    const sampleCount = payload.imagens_base64?.length ?? payload.vetores?.length ?? 3;
+    if (payload.vetores) {
+      const templates = state.templates ?? {};
+      templates[id] = payload.vetores;
+      state.templates = templates;
+    }
     item.biometria_situacao = "CADASTRADA";
-    item.quantidade_templates = payload.vetores.length;
+    item.quantidade_templates = sampleCount;
     item.termo_lgpd_versao = payload.termo_lgpd_versao;
     item.termo_lgpd_registrado_em = nowIso();
     item.atualizado_em = nowIso();
@@ -868,7 +881,30 @@ export const onibusDemoApi = {
     const state = readState();
     const target = state.pessoas.find((p) => p.id_pessoa === id);
     if (!target) throw new Error("Colaborador não encontrado.");
+    if (payload.imagens_base64 && !payload.leituras) {
+      return {
+        reconhecido: true,
+        corresponde_a_pessoa: true,
+        status: "RECONHECIDO",
+        distancia_melhor: 0.142,
+        distancia_segunda: 0.785,
+        nome_reconhecido: target.nome_completo,
+        mensagem: `Reconhecimento confirmado para ${target.nome_completo} (modo demo).`,
+      };
+    }
     const templates = state.templates ?? {};
+    const leituras = payload.leituras;
+    if (!leituras) {
+      return {
+        reconhecido: false,
+        corresponde_a_pessoa: false,
+        status: "NAO_RECONHECIDO",
+        distancia_melhor: null,
+        distancia_segunda: null,
+        nome_reconhecido: null,
+        mensagem: "Nenhuma leitura facial informada.",
+      };
+    }
     const dist = (a: number[], b: number[]) => {
       let sum = 0;
       for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
@@ -887,8 +923,8 @@ export const onibusDemoApi = {
         .sort((a, b) => a.distance - b.distance);
       return ranked;
     };
-    const r1 = scoreReading(payload.leituras[0]);
-    const r2 = scoreReading(payload.leituras[1]);
+    const r1 = scoreReading(leituras[0]);
+    const r2 = scoreReading(leituras[1]);
     const best1 = r1[0];
     const best2 = r2[0];
     if (!best1 || !best2 || best1.distance > 0.5 || best2.distance > 0.5) {
@@ -1021,7 +1057,7 @@ export const onibusDemoApi = {
         pareado: idx === 0 ? true : t.pareado,
         online: idx === 0,
         ultimo_contato_em: idx === 0 ? now : t.ultimo_contato_em,
-        versao_modelo_facial: idx === 0 ? "face-api-1.7.13/faceRecognitionNet" : t.versao_modelo_facial,
+        versao_modelo_facial: idx === 0 ? "ghostfacenet-512d-v1" : t.versao_modelo_facial,
         viagem_aberta_codigo: idx === 0 ? "11111111-1111-4111-8111-111111111101" : null,
       })),
     };

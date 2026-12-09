@@ -1,4 +1,10 @@
-/** Cliente HTTP dedicado do terminal do ônibus (Decisão 1A: X-Terminal-Token sem cookie de usuário). */
+/**
+ * Cliente HTTP dedicado do terminal embarcado no ônibus (`/onibus/terminal/*`).
+ *
+ * Autentica exclusivamente via cabeçalho `X-Terminal-Token` (sem cookie de usuário humano),
+ * diferencia falhas de rede (`TerminalNetworkError`, que acionam fila offline) de
+ * revogação do aparelho (`TerminalAuthRevokedError`, que redireciona para pareamento).
+ */
 
 import { isDemoMode } from "../../shared/api/apiClient";
 import { ApiError, errorFromResponse } from "../../shared/api/apiError";
@@ -146,8 +152,8 @@ export const terminalApi = {
         ],
         configuracao: {
           versao_modelo_facial: FACE_MODEL_VERSION,
-          limiar_facial: 0.5,
-          margem_facial: 0.06,
+          limiar_facial: 0.55,
+          margem_facial: 0.08,
           fechamento_automatico_min: 90,
           aviso_encerramento_min: 75,
           max_tentativas_embarque: 3,
@@ -160,7 +166,10 @@ export const terminalApi = {
     return terminalFetch<OnibusTerminalContext>("/onibus/terminal/contexto");
   },
 
-  async identifyDriverFacial(leituras: [number[], number[]], versaoModelo = FACE_MODEL_VERSION): Promise<OnibusTerminalDriverConfirmResponse> {
+  async identifyDriverFacial(
+    imagensBase64: [string, string],
+    versaoModelo = FACE_MODEL_VERSION,
+  ): Promise<OnibusTerminalDriverConfirmResponse> {
     if (isDemoMode) {
       return {
         reconhecido: true,
@@ -174,7 +183,7 @@ export const terminalApi = {
     }
     return terminalFetch<OnibusTerminalDriverConfirmResponse>("/onibus/terminal/identificar-motorista", {
       method: "POST",
-      body: { leituras, versao_modelo: versaoModelo },
+      body: { imagens_base64: imagensBase64, versao_modelo: versaoModelo },
     });
   },
 
@@ -207,7 +216,7 @@ export const terminalApi = {
         codigo_pessoa: crypto.randomUUID(),
         nome_completo: payload.nome_completo.trim(),
         matricula: "ONB-0099",
-        quantidade_templates: payload.vetores.length,
+        quantidade_templates: payload.imagens_base64?.length ?? payload.vetores?.length ?? 3,
         termo_lgpd_versao: payload.termo_lgpd_versao ?? "v1.0",
       };
     }
@@ -347,7 +356,7 @@ export const terminalApi = {
     return terminalFetch<OnibusTerminalSyncResponse>("/onibus/terminal/sincronizar", {
       method: "POST",
       body: { itens },
-      timeoutMs: 25_000,
+      timeoutMs: 35_000,
     });
   },
 };
