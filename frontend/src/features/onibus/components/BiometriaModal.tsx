@@ -337,6 +337,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
 
   const activePose = GUIDED_ENROLLMENT_POSES[samples.length] ?? null;
   const isCaptureDone = samples.length >= TOTAL_POSES;
+  const isSaveFailed = isCaptureDone && !saving && Boolean(error);
   const isFaceOk = !isCaptureDone && !loadingModelsMsg && (displayedStatus === "OK" || inCooldown);
   const isFaceWarn =
     !isCaptureDone &&
@@ -353,15 +354,17 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
         ? "warn"
         : "neutral";
 
-  const captureStatusMessage = loadingModelsMsg
-    ? loadingModelsMsg
-    : saving
-      ? "Extraindo vetores 512D e salvando..."
-      : isCaptureDone
-        ? `${TOTAL_POSES} poses concluídas! Salvando automaticamente...`
-        : !cameraReady
-          ? "Iniciando câmera..."
-          : displayedMessage;
+  const captureStatusMessage = isSaveFailed
+    ? "Falha ao enviar para o servidor — toque em Salvar ou Refazer."
+    : loadingModelsMsg
+      ? loadingModelsMsg
+      : saving
+        ? "Extraindo vetores 512D e salvando..."
+        : isCaptureDone
+          ? `${TOTAL_POSES} poses concluídas! Salvando automaticamente...`
+          : !cameraReady
+            ? "Iniciando câmera..."
+            : displayedMessage;
 
   const testOvalTone: OvalVisualTone = testResult
     ? testResult.corresponde_a_pessoa
@@ -522,11 +525,13 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                             styles,
                             commonStyles,
                             `bio-hud-pill bio-hud-status${
-                              isFaceOk || isCaptureDone
-                                ? " bio-hud-status-ok"
-                                : isFaceWarn
-                                  ? " bio-hud-status-warn"
-                                  : ""
+                              isSaveFailed
+                                ? " bio-hud-status-warn"
+                                : isFaceOk || isCaptureDone
+                                  ? " bio-hud-status-ok"
+                                  : isFaceWarn
+                                    ? " bio-hud-status-warn"
+                                    : ""
                             }`,
                           )}
                         >
@@ -549,18 +554,22 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                       styles,
                       commonStyles,
                       `bio-guide-card${
-                        isFaceOk || isCaptureDone
-                          ? " bio-guide-card-ok"
-                          : isFaceWarn
-                            ? " bio-guide-card-warn"
-                            : ""
+                        isSaveFailed
+                          ? " bio-guide-card-warn"
+                          : isFaceOk || isCaptureDone
+                            ? " bio-guide-card-ok"
+                            : isFaceWarn
+                              ? " bio-guide-card-warn"
+                              : ""
                       }`,
                     )}
                   >
                     <span className={cx(styles, commonStyles, "bio-step-badge")}>
-                      {isCaptureDone
-                        ? "Pronto para salvar"
-                        : `Pose ${samples.length + 1} de ${TOTAL_POSES}`}
+                      {isSaveFailed
+                        ? "Falha ao salvar"
+                        : isCaptureDone
+                          ? "Pronto para salvar"
+                          : `Pose ${samples.length + 1} de ${TOTAL_POSES}`}
                     </span>
                     <p className={cx(styles, commonStyles, "bio-prompt-title")}>
                       {isCaptureDone
@@ -572,11 +581,13 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                         styles,
                         commonStyles,
                         `bio-quality-msg${
-                          isFaceOk || isCaptureDone
-                            ? " bio-quality-ok"
-                            : isFaceWarn
-                              ? ""
-                              : " bio-quality-neutral"
+                          isSaveFailed
+                            ? ""
+                            : isFaceOk || isCaptureDone
+                              ? " bio-quality-ok"
+                              : isFaceWarn
+                                ? ""
+                                : " bio-quality-neutral"
                         }`,
                       )}
                     >

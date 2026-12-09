@@ -68,7 +68,7 @@ async function terminalFetch<T>(
   if (requireAuth && token) headers.set("X-Terminal-Token", token);
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 12_000);
+  const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000);
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl.replace(/\/$/, "")}${path}`, {

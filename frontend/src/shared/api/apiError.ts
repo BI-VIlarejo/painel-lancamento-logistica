@@ -71,10 +71,18 @@ export function errorFromResponse(status: number, payload: unknown): ApiError {
     401: "Sua sessão expirou. Entre novamente.",
     403: "Você não tem acesso a esta ação ou localidade.",
     404: "O registro não foi encontrado.",
+    405: "Operação não suportada pelo servidor.",
     409: "Este lançamento mudou em outra sessão. Atualize a página e tente novamente.",
+    413: "As imagens enviadas excederam o tamanho aceito pelo servidor. Tente novamente.",
     429: "Muitas tentativas. Aguarde um pouco e tente novamente.",
+    500: "Erro interno ao processar a solicitação. Tente novamente.",
+    502: "O servidor demorou ou falhou ao responder pelo proxy. Tente novamente.",
     503: "O serviço está temporariamente indisponível.",
+    504: "Tempo esgotado no servidor ao processar a solicitação. Tente novamente.",
   };
   const message = typeof detail === "string" ? detail : body?.error?.message ?? body?.message;
-  return new ApiError(message ?? safeMessages[status] ?? "Não foi possível concluir agora.", status);
+  return new ApiError(
+    message ?? safeMessages[status] ?? `Não foi possível concluir agora (HTTP ${status}).`,
+    status,
+  );
 }

@@ -89,6 +89,8 @@ export type TwoFramesCaptureResult = {
 };
 
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
+let activeLandmarkerDelegate: "GPU" | "CPU" | null = null;
+let forceCpuDelegate = false;
 let lastVideoTimestampMs = 0;
 
 // Canvas reutilizável fora da tela para checagem rápida de brilho e nitidez (< 0,4 ms/frame)
@@ -131,14 +133,24 @@ export async function ensureFaceModelsLoaded(
       });
 
       onProgress?.("Inicializando detector facial local...");
+      const tryCreate = async (delegate: "GPU" | "CPU"): Promise<FaceLandmarker> => {
+        const instance = await vision.FaceLandmarker.createFromOptions(fileset, buildOptions(delegate));
+        activeLandmarkerDelegate = delegate;
+        return instance;
+      };
+      if (forceCpuDelegate) {
+        return await tryCreate("CPU");
+      }
       try {
-        return await vision.FaceLandmarker.createFromOptions(fileset, buildOptions("GPU"));
+        return await tryCreate("GPU");
       } catch {
         // Fallback automático para CPU caso WebGL esteja indisponível no aparelho
-        return await vision.FaceLandmarker.createFromOptions(fileset, buildOptions("CPU"));
+        forceCpuDelegate = true;
+        return await tryCreate("CPU");
       }
     })().catch((error: unknown) => {
       landmarkerPromise = null;
+      activeLandmarkerDelegate = null;
       throw error;
     });
   }
@@ -365,7 +377,7 @@ function validatePose(
   yawDeg: number,
   pitchDeg: number,
 ): { ok: boolean; message: string } {
-  if (Math.abs(pitchDeg) > 25) {
+  if (Math.abs(pitchDeg) > 30) {
     return {
       ok: false,
       message: pitchDeg > 0 ? "Levante um pouco o queixo." : "Abaixe um pouco o queixo.",
@@ -426,11 +438,32 @@ export async function analyzeVideoFrame(
     };
   }
 
-  const landmarker = await ensureFaceModelsLoaded();
-  const timestamp = Math.max(Math.round(performance.now()), lastVideoTimestampMs + 1);
+  let landmarker = await ensureFaceModelsLoaded();
+  let timestamp = Math.max(Math.round(performance.now()), lastVideoTimestampMs + 1);
   lastVideoTimestampMs = timestamp;
 
-  const result = landmarker.detectForVideo(video, timestamp);
+  let result: ReturnType<FaceLandmarker["detectForVideo"]>;
+  try {
+    result = landmarker.detectForVideo(video, timestamp);
+  } catch (err: unknown) {
+    if (activeLandmarkerDelegate === "GPU") {
+      // Alguns aparelhos móveis inicializam WebGL mas falham em detectForVideo com vídeo em retrato
+      forceCpuDelegate = true;
+      landmarkerPromise = null;
+      activeLandmarkerDelegate = null;
+      try {
+        landmarker.close();
+      } catch {
+        // Ignora erro ao descartar instância WebGL quebrada
+      }
+      landmarker = await ensureFaceModelsLoaded();
+      timestamp = Math.max(Math.round(performance.now()), lastVideoTimestampMs + 1);
+      lastVideoTimestampMs = timestamp;
+      result = landmarker.detectForVideo(video, timestamp);
+    } else {
+      throw err;
+    }
+  }
   const faces = result.faceLandmarks;
 
   if (!faces || faces.length === 0) {
@@ -594,16 +627,21 @@ export async function analyzeVideoFrame(
 
 /**
  * Captura um frame JPEG limpo (sem espelhamento CSS) em base64 para envio ao GhostFaceNet.
- * Dimensão máxima de 640 px e qualidade 0.85 geram payloads de ~25-45 KB (ideal para 4G
- * e já compatível com o teto de 200 KB das evidências de supervisão).
+ *
+ * Limita o **maior lado** (`max(width, height) <= 512 px`, pois YuNet redimensiona no máximo
+ * para `640 px` e GhostFaceNet alinha para `112×112`) e ajusta a qualidade JPEG em degraus até
+ * caber no teto `maxBase64Chars` (~70 KB binário/frame). Isso evita payloads > 1 MB em câmeras
+ * móveis de retrato (Safari/Android) e mantém sincronizações offline leves mesmo no 4G.
  */
 export function captureFaceJpegBase64(
   video: HTMLVideoElement,
-  maxWidth = 640,
-  quality = 0.85,
+  maxSide = 512,
+  initialQuality = 0.8,
+  maxBase64Chars = 95_000,
 ): string | null {
   if (video.videoWidth === 0 || video.videoHeight === 0) return null;
-  const scale = Math.min(1, maxWidth / video.videoWidth);
+  const longestSide = Math.max(video.videoWidth, video.videoHeight);
+  const scale = Math.min(1, maxSide / longestSide);
   const width = Math.max(1, Math.round(video.videoWidth * scale));
   const height = Math.max(1, Math.round(video.videoHeight * scale));
   const canvas = document.createElement("canvas");
@@ -612,9 +650,19 @@ export function captureFaceJpegBase64(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, width, height);
-  const dataUrl = canvas.toDataURL("image/jpeg", quality);
-  const comma = dataUrl.indexOf(",");
-  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+
+  const qualities = [initialQuality, Math.min(initialQuality, 0.68), 0.56, 0.45];
+  let best = "";
+  for (const q of qualities) {
+    const dataUrl = canvas.toDataURL("image/jpeg", q);
+    const comma = dataUrl.indexOf(",");
+    const raw = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+    best = raw;
+    if (raw.length <= maxBase64Chars) {
+      return raw;
+    }
+  }
+  return best || null;
 }
 
 function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -717,7 +765,7 @@ export async function captureTwoConsecutiveFrames(
       });
 
       if (elapsedHold >= holdDurationMs) {
-        const jpeg = captureFaceJpegBase64(video, 640, 0.84);
+        const jpeg = captureFaceJpegBase64(video, 512, 0.8);
         if (jpeg) {
           frames.push(jpeg);
           holdSince = 0;
@@ -860,7 +908,7 @@ export async function runGuidedEnrollmentLoop(
         });
 
         if (progress >= 1) {
-          const jpeg = captureFaceJpegBase64(video, 640, 0.85);
+          const jpeg = captureFaceJpegBase64(video, 512, 0.8);
           if (jpeg) {
             captured += 1;
             holdSince = 0;
@@ -1075,7 +1123,7 @@ export async function runHandsFreeBoardingLoop(
 
         // Se já capturamos o 1º frame, este 2º frame fecha a leitura dupla
         if (firstFrame !== null) {
-          const secondFrame = captureFaceJpegBase64(video, 640, 0.84);
+          const secondFrame = captureFaceJpegBase64(video, 512, 0.8);
           if (secondFrame) {
             options.onState?.({
               phase: "CONFIRMING",
@@ -1106,7 +1154,7 @@ export async function runHandsFreeBoardingLoop(
         });
 
         if (elapsed >= holdMs) {
-          const frame1 = captureFaceJpegBase64(video, 640, 0.84);
+          const frame1 = captureFaceJpegBase64(video, 512, 0.8);
           if (frame1) {
             firstFrame = frame1;
             holdSince = 0;

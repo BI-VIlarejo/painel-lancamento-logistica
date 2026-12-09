@@ -99,6 +99,7 @@ type DriverPurpose = "OPEN" | "CLOSE" | "REGISTER";
 
 const TOTAL_REGISTER_POSES = GUIDED_ENROLLMENT_POSES.length;
 const SYNC_BATCH_SIZE = 10;
+const MAX_SYNC_BATCH_JSON_CHARS = 480_000;
 
 type DriverAuthState =
   | {
@@ -300,9 +301,22 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setSyncing(true);
     const refusalMessages: string[] = [];
     try {
-      // Envia em lotes ordenados (FIFO) de até 10 itens para respeitar o limite de 10 MB do Nginx
-      for (let offset = 0; offset < queued.length; offset += SYNC_BATCH_SIZE) {
-        const chunk = queued.slice(offset, offset + SYNC_BATCH_SIZE);
+      // Envia em lotes FIFO limitados tanto em quantidade quanto em bytes (~480 KB),
+      // mantendo margem segura mesmo atrás de proxies com teto padrão de 1 MB.
+      let offset = 0;
+      while (offset < queued.length) {
+        const chunk: OnibusTerminalSyncItem[] = [];
+        let approxBytes = 64;
+        while (offset + chunk.length < queued.length && chunk.length < SYNC_BATCH_SIZE) {
+          const nextItem = queued[offset + chunk.length];
+          const itemLen = JSON.stringify(nextItem).length + 2;
+          if (chunk.length > 0 && approxBytes + itemLen > MAX_SYNC_BATCH_JSON_CHARS) {
+            break;
+          }
+          chunk.push(nextItem);
+          approxBytes += itemLen;
+        }
+        offset += chunk.length;
         const response = await terminalApi.syncOffline(chunk);
         const acknowledgedKeys = response.itens.map((item) => item.chave_idempotencia);
         const remaining = await removeOfflineItems(acknowledgedKeys);

@@ -40,7 +40,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 20_000);
+  const timeout = window.setTimeout(() => controller.abort(), 30_000);
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl.replace(/\/$/, "")}${path}`, {
