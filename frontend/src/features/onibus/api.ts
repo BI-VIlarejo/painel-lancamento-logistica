@@ -1,3 +1,10 @@
+/**
+ * Cliente HTTP do Portal RH/Supervisão para o módulo Controle do Ônibus (`/api/v1/onibus`).
+ *
+ * Encaminha automaticamente para `onibusDemoApi` quando `VITE_DEMO_MODE=true`,
+ * além de reunir o parser de importação CSV e formatadores BRT/domínio usados pelas telas.
+ */
+
 import { apiBlob, apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { parseUtcTimestamp } from "../../shared/dateTime";
 import { onibusDemoApi } from "./demoApi";

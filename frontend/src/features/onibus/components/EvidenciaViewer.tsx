@@ -1,3 +1,9 @@
+/**
+ * Componentes de visualização sob demanda de fotos de evidência JPEG (`EvidenciaInlineBox`
+ * e `EvidenciaModal`), buscando o blob descriptografado via API autenticada e revogando
+ * os Object URLs criados ao desmontar para evitar vazamento de memória.
+ */
+
 import { useEffect, useState } from "react";
 import styles from "../pages/OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

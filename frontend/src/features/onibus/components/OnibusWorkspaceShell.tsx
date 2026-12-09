@@ -1,3 +1,10 @@
+/**
+ * Shell de navegação do módulo Controle do Ônibus no Portal RH (`/rh/onibus/*`).
+ *
+ * Organiza as 5 abas primárias (Agora, Pendências, Viagens, Relatórios e Cadastros) e
+ * suas sub-abas respeitando as permissões `canView`, `canManual` e `canAdmin`.
+ */
+
 import { useEffect } from "react";
 import type { ReactNode } from "react";
 import styles from "../pages/OnibusPages.module.css";

@@ -1,3 +1,10 @@
+/**
+ * Página de Métricas Técnicas de Reconhecimento Facial (`/rh/onibus/reconhecimento`).
+ *
+ * Apresenta taxas de acerto em 1ª/3ª tentativa, tempo médio, distribuição de recusas e
+ * registros manuais, candidatos a recadastro facial e log pesquisável de tentativas.
+ */
+
 import { useCallback, useEffect, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

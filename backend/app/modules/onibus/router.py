@@ -1,4 +1,13 @@
-"""Endpoints HTTP do módulo Controle do Ônibus (cadastros administrativos e busca)."""
+"""Endpoints HTTP do módulo Controle do Ônibus (``/api/v1/onibus``).
+
+Agrupa duas superfícies com modelos de autenticação isolados:
+- **Portal RH e Supervisão:** sessão por cookie, validação CSRF nas mutações e
+  permissões ``ONIBUS:VER``, ``ONIBUS:REGISTRAR_MANUAL``, ``ONIBUS:EXPORTAR`` e
+  ``ONIBUS:ADMINISTRAR``;
+- **Terminal Embarcado (``/terminal/*``):** cabeçalho dedicado ``X-Terminal-Token``
+  sem sessão de usuário humano, além de tokens HMAC curtos para ações do motorista e
+  cadastro via PIN universal.
+"""
 
 from __future__ import annotations
 
@@ -48,10 +57,6 @@ from .schemas import (
     OnibusRotaUpdate,
     OnibusSentido,
     OnibusTentativaSituacao,
-    OnibusViagemDetailResponse,
-    OnibusViagemPage,
-    OnibusViagemStatusFiltro,
-    OnibusViagemSummaryItem,
     OnibusTerminalABordoItem,
     OnibusTerminalBoardRequest,
     OnibusTerminalBoardResponse,
@@ -80,6 +85,10 @@ from .schemas import (
     OnibusVeiculoCreate,
     OnibusVeiculoResponse,
     OnibusVeiculoUpdate,
+    OnibusViagemDetailResponse,
+    OnibusViagemPage,
+    OnibusViagemStatusFiltro,
+    OnibusViagemSummaryItem,
 )
 
 router = APIRouter(prefix="/onibus", tags=["Ônibus"])
@@ -91,6 +100,7 @@ _export_access = require_permission(PermissionCode.BUS_EXPORT)
 
 
 def _csv_response(content: str, *, filename: str) -> Response:
+    """Monta resposta HTTP ``text/csv`` em UTF-8 com cabeçalhos de segurança e ``no-store``."""
     return Response(
         content=content.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
@@ -104,6 +114,7 @@ def _csv_response(content: str, *, filename: str) -> Response:
 
 
 def _no_store(response: Response) -> None:
+    """Impede cache em navegador ou proxy para respostas contendo dados operacionais/LGPD."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
 
@@ -572,6 +583,7 @@ def _current_terminal(
     db: DatabaseSession,
     x_terminal_token: str | None = Header(default=None, alias="X-Terminal-Token"),
 ) -> OnibusTerminal:
+    """Dependência FastAPI que autentica o aparelho do ônibus pelo ``X-Terminal-Token``."""
     return terminal_service.authenticate_terminal(db, raw_token=x_terminal_token)
 
 
@@ -672,7 +684,7 @@ def register_terminal_driver(
     response: Response,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalRegisterDriverResponse:
-    """Cadastra novo motorista (nome + biometria + PIN pessoal opcional) autorizado pelo PIN universal."""
+    """Cadastra novo motorista (nome, biometria e PIN opcional) via PIN universal."""
     _no_store(response)
     return terminal_service.register_driver(db, terminal=terminal, payload=payload)
 
@@ -700,7 +712,7 @@ def register_terminal_boarding(
     response: Response,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalBoardResponse:
-    """Registra embarque facial em chamada única (201 novo, 200 já registrado, 422 falha, 409 sem viagem)."""
+    """Registra embarque facial (201 novo, 200 já registrado, 422 falha, 409 sem viagem)."""
     _no_store(response)
     code, result = terminal_service.register_boarding(db, terminal=terminal, payload=payload)
     response.status_code = code
@@ -890,7 +902,9 @@ def export_viagens_csv(
     id_veiculo: int | None = Query(default=None, ge=1),
     id_rota: int | None = Query(default=None, ge=1),
     sentido: OnibusSentido | None = None,
-    status_filtro: OnibusViagemStatusFiltro = Query(default="TODAS", alias="status"),
+    status_filtro: OnibusViagemStatusFiltro = Query(  # noqa: B008
+        default="TODAS", alias="status"
+    ),
     access: AuthorizationContext = Depends(_export_access),  # noqa: B008
 ) -> Response:
     """Exporta histórico de viagens em CSV auditado (sem fotos de evidência)."""
@@ -916,7 +930,9 @@ def list_viagens(
     id_veiculo: int | None = Query(default=None, ge=1),
     id_rota: int | None = Query(default=None, ge=1),
     sentido: OnibusSentido | None = None,
-    status_filtro: OnibusViagemStatusFiltro = Query(default="TODAS", alias="status"),
+    status_filtro: OnibusViagemStatusFiltro = Query(  # noqa: B008
+        default="TODAS", alias="status"
+    ),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     access: AuthorizationContext = Depends(_view_access),  # noqa: B008

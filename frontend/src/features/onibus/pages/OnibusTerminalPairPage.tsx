@@ -1,3 +1,10 @@
+/**
+ * Tela de Pareamento Inicial do Terminal (`/onibus/terminal/parear`).
+ *
+ * Recebe o código temporário de 8 caracteres gerado pelo RH em Cadastros -> Terminais,
+ * troca-o pelo `X-Terminal-Token` persistido em `localStorage` e redireciona ao quiosque.
+ */
+
 import { useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./OnibusTerminal.module.css";

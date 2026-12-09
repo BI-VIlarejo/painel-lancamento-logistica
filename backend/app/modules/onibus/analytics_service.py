@@ -1,9 +1,15 @@
-"""Indicadores gerenciais (4.9), uso por colaborador, métricas técnicas (12.2) e CSV auditado."""
+"""Indicadores gerenciais (4.9), uso por colaborador, métricas técnicas (12.2) e CSV auditado.
+
+Converte intervalos de data em ``America/Sao_Paulo`` para UTC antes de consultar o banco,
+consolida cobertura biométrica e taxa de reconhecimento facial, e aplica sanitização contra
+injeção de fórmulas Excel (CSV Injection) em todas as exportações auditadas.
+"""
 
 from __future__ import annotations
 
 import csv
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -17,12 +23,12 @@ from app.core.exceptions import (
     APIError,
     ConflictError,
     NotFoundError,
-    PermissionDeniedError,
     ServiceUnavailableError,
 )
 from app.modules.access_control.service import AuthorizationContext
 
 from . import management_service, repository, service
+from .models import OnibusPessoa
 from .schemas import (
     OnibusContagemMotivoItem,
     OnibusFalhaRepetidaItem,
@@ -50,26 +56,42 @@ from .schemas import (
 _BUSINESS_TZ = ZoneInfo("America/Sao_Paulo")
 
 
+@dataclass
+class _PersonUsageAcc:
+    """Acumulador tipado de embarques por colaborador para evitar dicts heterogêneos."""
+
+    pessoa: OnibusPessoa
+    total: int
+    faciais: int
+    manuais: int
+    ultima: datetime
+
+
 def _now() -> datetime:
+    """Retorna timestamp UTC atual sem tzinfo."""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _business_today() -> date:
+    """Retorna a data calendário corrente no fuso comercial ``America/Sao_Paulo``."""
     return datetime.now(_BUSINESS_TZ).date()
 
 
 def _to_business_date(dt_utc: datetime) -> date:
+    """Converte um timestamp UTC ingênuo para a data local em ``America/Sao_Paulo``."""
     return dt_utc.replace(tzinfo=UTC).astimezone(_BUSINESS_TZ).date()
 
 
 def _format_brt_datetime(dt_utc: datetime | None) -> str:
+    """Formata timestamp UTC em ``DD/MM/AAAA HH:MM`` (BRT) para colunas de exportação CSV."""
     if dt_utc is None:
         return ""
     local = dt_utc.replace(tzinfo=UTC).astimezone(_BUSINESS_TZ)
     return local.strftime("%d/%m/%Y %H:%M")
 
 
-def _database_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailableError:
+def _database_unavailable(db: Session, _exc: SQLAlchemyError) -> ServiceUnavailableError:
+    """Executa rollback seguro e padroniza falhas de banco de indicadores como HTTP 503."""
     try:
         db.rollback()
     except SQLAlchemyError:
@@ -80,6 +102,7 @@ def _database_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailab
 
 
 def _resolve_period(de: date | None, ate: date | None) -> tuple[date, date, datetime, datetime]:
+    """Resolve janela de análise (padrão 30 dias inclusivos) em datas BRT e limites UTC."""
     today = _business_today()
     resolved_ate = ate or today
     resolved_de = de or (resolved_ate - timedelta(days=29))
@@ -105,6 +128,7 @@ def _csv_row(values: list[object]) -> str:
 
 
 def _pct(part: int, total: int) -> float:
+    """Calcula percentual arredondado em 1 casa decimal com proteção contra divisão por zero."""
     if total <= 0:
         return 0.0
     return round((part / total) * 100.0, 1)
@@ -125,6 +149,7 @@ def _build_pessoas_uso_items(
     busca: str | None,
     ordenacao: OnibusPessoaUsoSort,
 ) -> tuple[list[OnibusPessoaUsoItem], float]:
+    """Agrega embarques (total, faciais e manuais) e média por colaborador no período."""
     rows = repository.list_embarques_in_period(
         db,
         start_utc=start_utc,
@@ -132,48 +157,48 @@ def _build_pessoas_uso_items(
         id_rota=id_rota,
         sentido=sentido,
     )
-    grouped: dict[int, dict[str, object]] = {}
+    grouped: dict[int, _PersonUsageAcc] = {}
     for emb, _viagem, pessoa in rows:
         bucket = grouped.get(pessoa.id_pessoa)
         if bucket is None:
-            bucket = {
-                "pessoa": pessoa,
-                "total": 0,
-                "faciais": 0,
-                "manuais": 0,
-                "ultima": emb.embarque_em,
-            }
+            bucket = _PersonUsageAcc(
+                pessoa=pessoa,
+                total=0,
+                faciais=0,
+                manuais=0,
+                ultima=emb.embarque_em,
+            )
             grouped[pessoa.id_pessoa] = bucket
-        bucket["total"] = int(bucket["total"]) + 1  # type: ignore[arg-type]
+        bucket.total += 1
         if emb.origem == "FACIAL":
-            bucket["faciais"] = int(bucket["faciais"]) + 1  # type: ignore[arg-type]
+            bucket.faciais += 1
         else:
-            bucket["manuais"] = int(bucket["manuais"]) + 1  # type: ignore[arg-type]
-        if emb.embarque_em > bucket["ultima"]:  # type: ignore[operator]
-            bucket["ultima"] = emb.embarque_em
+            bucket.manuais += 1
+        if emb.embarque_em > bucket.ultima:
+            bucket.ultima = emb.embarque_em
 
     query_norm = busca.strip().lower() if busca and busca.strip() else ""
     items: list[OnibusPessoaUsoItem] = []
     for data in grouped.values():
-        pessoa = data["pessoa"]
+        pessoa = data.pessoa
         if query_norm:
             haystack = (
-                f"{pessoa.nome_completo} {pessoa.matricula} {pessoa.setor_trabalho or ''}".lower()  # type: ignore[union-attr]
+                f"{pessoa.nome_completo} {pessoa.matricula} {pessoa.setor_trabalho or ''}".lower()
             )
             if query_norm not in haystack:
                 continue
         items.append(
             OnibusPessoaUsoItem(
-                id_pessoa=pessoa.id_pessoa,  # type: ignore[union-attr]
-                nome_completo=pessoa.nome_completo,  # type: ignore[union-attr]
-                matricula=pessoa.matricula,  # type: ignore[union-attr]
-                setor_trabalho=pessoa.setor_trabalho,  # type: ignore[union-attr]
-                biometria_situacao=pessoa.biometria_situacao,  # type: ignore[union-attr, arg-type]
-                ativo=pessoa.ativo,  # type: ignore[union-attr]
-                total_embarques=int(data["total"]),  # type: ignore[arg-type]
-                embarques_faciais=int(data["faciais"]),  # type: ignore[arg-type]
-                embarques_manuais=int(data["manuais"]),  # type: ignore[arg-type]
-                ultima_viagem_em=data["ultima"],  # type: ignore[arg-type]
+                id_pessoa=pessoa.id_pessoa,
+                nome_completo=pessoa.nome_completo,
+                matricula=pessoa.matricula,
+                setor_trabalho=pessoa.setor_trabalho,
+                biometria_situacao=pessoa.biometria_situacao,  # type: ignore[arg-type]
+                ativo=pessoa.ativo,
+                total_embarques=data.total,
+                embarques_faciais=data.faciais,
+                embarques_manuais=data.manuais,
+                ultima_viagem_em=data.ultima,
             )
         )
 
@@ -235,7 +260,7 @@ def list_pessoas_uso(
             limit=limit,
             offset=offset,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -319,7 +344,7 @@ def list_pessoa_embarques(
             limit=limit,
             offset=offset,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -445,7 +470,7 @@ def get_indicadores(
         for v in closed_viagens:
             rota_closed_trips[v.id_rota].append(v)
 
-        person_usage: dict[int, dict[str, object]] = {}
+        person_usage: dict[int, _PersonUsageAcc] = {}
         distinct_people: set[int] = set()
         total_faciais = 0
         total_manuais = 0
@@ -460,21 +485,21 @@ def get_indicadores(
                 total_manuais += 1
             pb = person_usage.get(pessoa.id_pessoa)
             if pb is None:
-                pb = {
-                    "pessoa": pessoa,
-                    "total": 0,
-                    "faciais": 0,
-                    "manuais": 0,
-                    "ultima": emb.embarque_em,
-                }
+                pb = _PersonUsageAcc(
+                    pessoa=pessoa,
+                    total=0,
+                    faciais=0,
+                    manuais=0,
+                    ultima=emb.embarque_em,
+                )
                 person_usage[pessoa.id_pessoa] = pb
-            pb["total"] = int(pb["total"]) + 1  # type: ignore[arg-type]
+            pb.total += 1
             if emb.origem == "FACIAL":
-                pb["faciais"] = int(pb["faciais"]) + 1  # type: ignore[arg-type]
+                pb.faciais += 1
             else:
-                pb["manuais"] = int(pb["manuais"]) + 1  # type: ignore[arg-type]
-            if emb.embarque_em > pb["ultima"]:  # type: ignore[operator]
-                pb["ultima"] = emb.embarque_em
+                pb.manuais += 1
+            if emb.embarque_em > pb.ultima:
+                pb.ultima = emb.embarque_em
 
         all_days = sorted(set(day_trips.keys()) | set(day_embs.keys()))
         por_dia: list[OnibusIndicadorDiaItem] = []
@@ -533,16 +558,16 @@ def get_indicadores(
 
         por_colaborador = [
             OnibusPessoaUsoItem(
-                id_pessoa=data["pessoa"].id_pessoa,  # type: ignore[union-attr]
-                nome_completo=data["pessoa"].nome_completo,  # type: ignore[union-attr]
-                matricula=data["pessoa"].matricula,  # type: ignore[union-attr]
-                setor_trabalho=data["pessoa"].setor_trabalho,  # type: ignore[union-attr]
-                biometria_situacao=data["pessoa"].biometria_situacao,  # type: ignore[union-attr, arg-type]
-                ativo=data["pessoa"].ativo,  # type: ignore[union-attr]
-                total_embarques=int(data["total"]),  # type: ignore[arg-type]
-                embarques_faciais=int(data["faciais"]),  # type: ignore[arg-type]
-                embarques_manuais=int(data["manuais"]),  # type: ignore[arg-type]
-                ultima_viagem_em=data["ultima"],  # type: ignore[arg-type]
+                id_pessoa=data.pessoa.id_pessoa,
+                nome_completo=data.pessoa.nome_completo,
+                matricula=data.pessoa.matricula,
+                setor_trabalho=data.pessoa.setor_trabalho,
+                biometria_situacao=data.pessoa.biometria_situacao,  # type: ignore[arg-type]
+                ativo=data.pessoa.ativo,
+                total_embarques=data.total,
+                embarques_faciais=data.faciais,
+                embarques_manuais=data.manuais,
+                ultima_viagem_em=data.ultima,
             )
             for data in person_usage.values()
         ]
@@ -599,7 +624,7 @@ def get_indicadores(
             por_colaborador=por_colaborador,
             manuais_sem_biometria=manuais_sem_biometria,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -664,7 +689,7 @@ def get_metricas_reconhecimento(
 
         durations_all = [e.duracao_ms for e in faciais if e.duracao_ms is not None]
         tempo_medio_ms = (
-            int(round(sum(durations_all) / len(durations_all))) if durations_all else None
+            round(sum(durations_all) / len(durations_all)) if durations_all else None
         )
 
         recusas_nao_rec = sum(1 for t in tentativas if t.motivo == "NAO_RECONHECIDO")
@@ -674,7 +699,7 @@ def get_metricas_reconhecimento(
         # Taxa 1ª tentativa: embarques faciais / (embarques faciais + todas as recusas faciais)
         recusas_faciais = recusas_nao_rec + recusas_amb + recusas_div
         taxa_primeira = _pct(len(faciais), len(faciais) + recusas_faciais)
-        # Taxa até 3ª tentativa: embarques faciais / (faciais + pendências geradas que não foram descartadas como falso-alarme)
+        # Taxa até 3ª tentativa: faciais / (faciais + pendências não descartadas como falso-alarme)
         falhas_finais = sum(
             1
             for t in tentativas
@@ -753,7 +778,7 @@ def get_metricas_reconhecimento(
                 recusas=day_recusas[d],
                 ambiguos=day_amb[d],
                 tempo_medio_ms=(
-                    int(round(sum(day_durations[d]) / len(day_durations[d])))
+                    round(sum(day_durations[d]) / len(day_durations[d]))
                     if day_durations[d]
                     else None
                 ),
@@ -795,7 +820,7 @@ def get_metricas_reconhecimento(
                 embarques_manuais=veic_manuais[vid],
                 recusas=veic_recusas[vid],
                 tempo_medio_ms=(
-                    int(round(sum(veic_durations[vid]) / len(veic_durations[vid])))
+                    round(sum(veic_durations[vid]) / len(veic_durations[vid]))
                     if veic_durations[vid]
                     else None
                 ),
@@ -849,9 +874,9 @@ def get_metricas_reconhecimento(
                     viagens=len(t_list),
                     embarques_faciais=f_cnt,
                     embarques_manuais=m_cnt,
-                    tempo_medio_ms=int(round(sum(durs) / len(durs))) if durs else None,
+                    tempo_medio_ms=round(sum(durs) / len(durs)) if durs else None,
                     tempo_total_embarque_medio_seg=(
-                        int(round(sum(trip_spans_sec) / len(trip_spans_sec)))
+                        round(sum(trip_spans_sec) / len(trip_spans_sec))
                         if trip_spans_sec
                         else None
                     ),
@@ -901,7 +926,11 @@ def get_metricas_reconhecimento(
                 )
             )
         falhas_repetidas.sort(
-            key=lambda item: (-item.ocorrencias_falha, -item.viagens_com_falha, item.nome_completo.lower())
+            key=lambda item: (
+                -item.ocorrencias_falha,
+                -item.viagens_com_falha,
+                item.nome_completo.lower(),
+            )
         )
 
         return OnibusMetricasReconhecimentoResponse(
@@ -929,7 +958,7 @@ def get_metricas_reconhecimento(
             por_horario=por_horario,
             falhas_repetidas=falhas_repetidas,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -948,6 +977,7 @@ def _audit_csv_export(
     filtros: dict[str, object],
     total_linhas: int,
 ) -> None:
+    """Registra evento ``EXPORTACAO_CSV`` na trilha de auditoria antes de devolver o arquivo."""
     repository.add_evento(
         db,
         entidade_tipo="EXPORTACAO",
@@ -1168,7 +1198,10 @@ def export_indicadores_csv(
             [
                 "RESUMO",
                 f"{data.periodo_de.isoformat()} a {data.periodo_ate.isoformat()}",
-                f"Cadastrados ativos: {data.cadastrados.total_ativos} ({data.cadastrados.cobertura_percentual}% com biometria)",
+                (
+                    f"Cadastrados ativos: {data.cadastrados.total_ativos} "
+                    f"({data.cadastrados.cobertura_percentual}% com biometria)"
+                ),
                 data.viagens.total_feitas,
                 data.viagens.fechadas_automaticamente,
                 data.embarques.colaboradores_distintos_periodo,

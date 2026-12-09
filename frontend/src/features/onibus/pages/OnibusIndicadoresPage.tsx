@@ -1,3 +1,10 @@
+/**
+ * Página de Indicadores Gerenciais e Uso por Colaborador (`/rh/onibus/indicadores`).
+ *
+ * Exibe cobertura biométrica, alertas de embarques manuais sem biometria, série diária,
+ * desempenho por rota/horário, ranking de viagens por colaborador e exportações CSV.
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

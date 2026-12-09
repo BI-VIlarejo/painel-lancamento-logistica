@@ -1,4 +1,11 @@
-/** Persistência local do terminal (Decisão 1A: token em localStorage) + fila offline em IndexedDB. */
+/**
+ * Persistência local do terminal do ônibus no navegador.
+ *
+ * - `localStorage`: armazena o token opaco do terminal pareado e o cache do último
+ *   contexto operacional (rotas/veículo/viagem aberta) para inicialização offline;
+ * - `IndexedDB` (`vilarejo-onibus-offline`): fila transacional FIFO com `chave_idempotencia`
+ *   para sincronizar aberturas, embarques e encerramentos quando a conexão retornar.
+ */
 
 import type { OnibusTerminalContext, OnibusTerminalSyncItem } from "./types";
 

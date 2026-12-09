@@ -1,3 +1,8 @@
+/**
+ * Página Painel Agora (`/rh/onibus`): acompanhamento ao vivo das viagens em andamento,
+ * KPIs operacionais do dia, contagem de pendências e status online/offline dos terminais.
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

@@ -1,9 +1,13 @@
-"""Regras de gestão (Painel Agora), supervisão (pendências/registro manual) e evidências."""
+"""Regras de gestão (Painel Agora), supervisão (pendências/registro manual) e evidências.
+
+Garante sincronização preguiçosa do estado operacional antes de consultas e mutações
+(encerramento automático de viagens acima de 90 min e vencimento de pendências após 24 h
+do fechamento), além de hidratar consultas em lote para evitar gargalos N+1.
+"""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -15,7 +19,6 @@ from app.core.exceptions import (
     APIError,
     ConflictError,
     NotFoundError,
-    PermissionDeniedError,
     ServiceUnavailableError,
 )
 from app.modules.access_control.service import AuthorizationContext
@@ -54,10 +57,12 @@ _MANUAL_WINDOW_AFTER_CLOSE = timedelta(hours=24)
 
 
 def _now() -> datetime:
+    """Retorna timestamp UTC atual sem tzinfo, padrão adotado nas colunas ``DATETIME``."""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _database_unavailable(db: Session, exc: SQLAlchemyError) -> ServiceUnavailableError:
+def _database_unavailable(db: Session, _exc: SQLAlchemyError) -> ServiceUnavailableError:
+    """Reverte a transação em erro de banco e converte em HTTP 503 padronizado."""
     try:
         db.rollback()
     except SQLAlchemyError:
@@ -105,10 +110,12 @@ def business_period_utc_bounds(
 
 
 def sync_operational_state(db: Session, *, now: datetime) -> None:
+    """Ponto de entrada público para sincronizar viagens expiradas e pendências vencidas."""
     _sync_operational_state(db, now=now)
 
 
 def _is_terminal_online(terminal: OnibusTerminal | None, now: datetime) -> bool:
+    """Considera o terminal online se ativo, pareado e com contato nos últimos 5 minutos."""
     if terminal is None or not terminal.ativo or terminal.pareado_em is None:
         return False
     if terminal.ultimo_contato_em is None:
@@ -266,7 +273,7 @@ def get_painel(
             viagens_abertas=viagem_items,
             terminais=terminal_items,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -283,6 +290,7 @@ def _hydrate_tentativas(
     attempts: list[OnibusTentativa],
     now: datetime,
 ) -> list[OnibusPendenciaItem]:
+    """Hidrata tentativas/pendências em lote (veículos, rotas, candidatas e evidências válidas)."""
     if not attempts:
         return []
 
@@ -340,7 +348,7 @@ def _hydrate_tentativas(
             if viagem is not None and viagem.encerrada_em is not None
             else None
         )
-        expired_24h = bool(deadline is not None and now > deadline)
+        expired_24h = deadline is not None and now > deadline
         already_boarded = (
             boarded_by_viagem.get(viagem.id_viagem, set()) if viagem is not None else set()
         )
@@ -451,7 +459,7 @@ def list_pendencias(
         )
         items = _hydrate_tentativas(db, attempts=attempts, now=now)
         return OnibusPendenciaPage(items=items, total=total, limit=limit, offset=offset)
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -487,7 +495,7 @@ def list_tentativas(
         )
         items = _hydrate_tentativas(db, attempts=attempts, now=now)
         return OnibusPendenciaPage(items=items, total=total, limit=limit, offset=offset)
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -511,13 +519,15 @@ def resolve_pendencia_registrar(
             raise NotFoundError("Pendência de reconhecimento não encontrada.")
         if attempt.situacao == "VENCIDA":
             raise ConflictError(
-                "O prazo de 24 horas após o encerramento da viagem para resolver esta pendência já expirou."
+                "O prazo de 24 horas após o encerramento da viagem para resolver "
+                "esta pendência já expirou."
             )
         if attempt.situacao != "PENDENTE":
             raise ConflictError("Esta pendência já foi resolvida anteriormente.")
         if attempt.id_viagem is None:
             raise ConflictError(
-                "Esta tentativa ocorreu sem viagem aberta. Faça um registro manual avulso na viagem."
+                "Esta tentativa ocorreu sem viagem aberta. Faça um registro manual "
+                "avulso na viagem."
             )
 
         viagem = repository.get_viagem(db, attempt.id_viagem)
@@ -528,7 +538,8 @@ def resolve_pendencia_registrar(
             and now > viagem.encerrada_em + _MANUAL_WINDOW_AFTER_CLOSE
         ):
             raise ConflictError(
-                "O prazo de 24 horas após o encerramento da viagem para resolver esta pendência já expirou."
+                "O prazo de 24 horas após o encerramento da viagem para resolver "
+                "esta pendência já expirou."
             )
 
         pessoa = repository.get_pessoa(db, payload.id_pessoa)
@@ -903,6 +914,7 @@ def _hydrate_viagem_summaries(
     db: Session,
     viagens: list[OnibusViagem],
 ) -> list[OnibusViagemSummaryItem]:
+    """Monta resumos paginados de viagens evitando consultas N+1 por viagem."""
     if not viagens:
         return []
     viagem_ids = [v.id_viagem for v in viagens]
@@ -925,7 +937,8 @@ def _hydrate_viagem_summaries(
         )
         duracao_min: int | None = None
         if viagem.encerrada_em is not None:
-            duracao_min = max(1, int((viagem.encerrada_em - viagem.iniciada_em).total_seconds() // 60))
+            elapsed_min = int((viagem.encerrada_em - viagem.iniciada_em).total_seconds() // 60)
+            duracao_min = max(1, elapsed_min)
 
         items.append(
             OnibusViagemSummaryItem(
@@ -992,7 +1005,7 @@ def list_viagens(
         )
         items = _hydrate_viagem_summaries(db, rows)
         return OnibusViagemPage(items=items, total=total, limit=limit, offset=offset)
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -1124,7 +1137,7 @@ def get_viagem_detail(
             tentativas=tentativas_items,
             eventos=eventos_items,
         )
-    except (APIError, PermissionDeniedError):
+    except APIError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc

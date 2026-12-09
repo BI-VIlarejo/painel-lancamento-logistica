@@ -1,3 +1,10 @@
+/**
+ * Página de Histórico e Detalhe de Viagens (`/rh/onibus/viagens` e `/rh/onibus/viagens/:codigo`).
+ *
+ * Permite filtrar viagens, exportar CSV, abrir/encerrar viagens gerencialmente sem terminal,
+ * lançar registros manuais avulsos e auditar embarques, recusas e eventos da viagem.
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./OnibusPages.module.css";

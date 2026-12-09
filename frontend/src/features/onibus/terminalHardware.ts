@@ -1,4 +1,8 @@
-/** Utilitários de hardware do celular do ônibus: áudio/bipe iOS, WakeLock e GPS. */
+/**
+ * Utilitários de hardware do celular embarcado: áudio WebAudio (compatível com iOS),
+ * Screen Wake Lock (mantém a tela acesa durante embarques), leitura de GPS e sugestão
+ * automática da rota mais próxima do horário atual.
+ */
 
 let sharedAudioCtx: AudioContext | null = null;
 

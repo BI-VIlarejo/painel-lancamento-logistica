@@ -1,3 +1,11 @@
+/**
+ * Página de Pendências da Supervisão (`/rh/onibus/pendencias`, exige `ONIBUS:REGISTRAR_MANUAL`).
+ *
+ * Permite inspecionar fotos de evidência de leituras faciais recusadas (prazo de 24 h
+ * após o fechamento da viagem), confirmar embarque manual vinculando colaborador ou
+ * descartar a tentativa com justificativa auditada.
+ */
+
 import { useCallback, useEffect, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
