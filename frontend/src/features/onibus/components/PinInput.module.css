@@ -1,0 +1,55 @@
+.wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.inputWithToggle {
+  width: 100%;
+  padding-right: 44px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.toggleBtn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #5b6d82;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.toggleBtn:hover:not(:disabled) {
+  background: rgba(32, 51, 81, 0.08);
+  color: var(--brand-navy, #203351);
+}
+
+.toggleBtn:focus-visible {
+  outline: 2px solid var(--brand-blue, #2ba3d5);
+  outline-offset: 1px;
+}
+
+.toggleBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.toggleBtn svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

@@ -1,3 +1,11 @@
+/**
+ * Página de Cadastros Operacionais (`/rh/onibus/cadastros`, exige `ONIBUS:ADMINISTRAR`).
+ *
+ * Gerencia rotas (horários e distância em KM), ônibus (placa e capacidade), terminais
+ * (geração única de código de pareamento e revogação) e o PIN universal de cadastro de
+ * motoristas pelo aplicativo embarcado.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./OnibusPages.module.css";
@@ -5,6 +13,7 @@ import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { formatApiDateTime, formatKm, onibusApi } from "../api";
+import { PinInput, copyTextSafely, generateSecureNumericPin } from "../components/PinInput";
 import type {
   OnibusPairingCodeResponse,
   OnibusRota,
@@ -83,6 +92,9 @@ export function OnibusCadastrosPage() {
   const [universalPinModalOpen, setUniversalPinModalOpen] = useState(false);
   const [universalPinValue, setUniversalPinValue] = useState("");
   const [universalPinConfirm, setUniversalPinConfirm] = useState("");
+  const [universalPinVisible, setUniversalPinVisible] = useState(false);
+  const [savedUniversalPin, setSavedUniversalPin] = useState<string | null>(null);
+  const [copiedUniversalPin, setCopiedUniversalPin] = useState(false);
   const [universalPinError, setUniversalPinError] = useState("");
   const [confirmClearUniversalPin, setConfirmClearUniversalPin] = useState(false);
 
@@ -384,11 +396,41 @@ export function OnibusCadastrosPage() {
     else openTerminalCreate();
   };
 
+  const closeUniversalPinModal = () => {
+    setUniversalPinModalOpen(false);
+    setUniversalPinValue("");
+    setUniversalPinConfirm("");
+    setUniversalPinVisible(false);
+    setSavedUniversalPin(null);
+    setCopiedUniversalPin(false);
+    setUniversalPinError("");
+  };
+
   const openUniversalPinModal = () => {
     setUniversalPinValue("");
     setUniversalPinConfirm("");
+    setUniversalPinVisible(false);
+    setSavedUniversalPin(null);
+    setCopiedUniversalPin(false);
     setUniversalPinError("");
     setUniversalPinModalOpen(true);
+  };
+
+  const handleGenerateUniversalPin = () => {
+    const generated = generateSecureNumericPin(6);
+    setUniversalPinValue(generated);
+    setUniversalPinConfirm(generated);
+    setUniversalPinVisible(true);
+    setUniversalPinError("");
+  };
+
+  const handleCopySavedUniversalPin = async () => {
+    if (!savedUniversalPin) return;
+    const copied = await copyTextSafely(savedUniversalPin);
+    if (copied) {
+      setCopiedUniversalPin(true);
+      window.setTimeout(() => setCopiedUniversalPin(false), 2500);
+    }
   };
 
   const submitUniversalPin = async (event: FormEvent) => {
@@ -407,7 +449,11 @@ export function OnibusCadastrosPage() {
     try {
       const updated = await onibusApi.setUniversalCadastroPin({ pin: cleaned });
       setUniversalPinStatus(updated);
-      setUniversalPinModalOpen(false);
+      setUniversalPinValue("");
+      setUniversalPinConfirm("");
+      setUniversalPinVisible(false);
+      setCopiedUniversalPin(false);
+      setSavedUniversalPin(cleaned);
       setNotice("PIN universal de cadastro de motorista atualizado com sucesso.");
     } catch (error: unknown) {
       setUniversalPinError(messageFromApiError(error));
@@ -1275,70 +1321,110 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
-                onClick={() => setUniversalPinModalOpen(false)}
+                onClick={closeUniversalPinModal}
               >
                 ×
               </button>
             </div>
-            <form
-              className={cx(styles, commonStyles, "modal-body")}
-              onSubmit={(event) => void submitUniversalPin(event)}
-            >
-              {universalPinError && (
-                <div className={cx(styles, commonStyles, "notice notice-error")}>{universalPinError}</div>
-              )}
-              <div className={cx(styles, commonStyles, "info-box")}>
-                Este PIN autoriza cadastrar um novo motorista diretamente pelo aplicativo do ônibus. Por segurança,
-                apenas o hash Argon2 é gravado no servidor; guarde ou compartilhe apenas com quem deve autorizar novos
-                cadastros.
+            {savedUniversalPin ? (
+              <div className={cx(styles, commonStyles, "modal-body")}>
+                <div className={cx(styles, commonStyles, "pairing-code-box")}>
+                  <span className={cx(styles, commonStyles, "pairing-meta")}>PIN universal salvo (exibição única)</span>
+                  <div className={cx(styles, commonStyles, "pairing-code-value")}>{savedUniversalPin}</div>
+                  <span className={cx(styles, commonStyles, "pairing-meta")}>
+                    Autoriza o cadastro de novos motoristas no terminal do ônibus
+                  </span>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    onClick={() => void handleCopySavedUniversalPin()}
+                  >
+                    {copiedUniversalPin ? "PIN copiado" : "Copiar PIN"}
+                  </button>
+                </div>
+                <div className={cx(styles, commonStyles, "info-box")}>
+                  Este PIN é exibido apenas agora e fica salvo somente como hash Argon2 no servidor. Guarde ou compartilhe apenas com quem autoriza cadastros; se precisar trocar ou esquecer, defina um novo PIN aqui.
+                </div>
+                <div className={cx(styles, commonStyles, "modal-actions")}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    onClick={closeUniversalPinModal}
+                  >
+                    Concluir
+                  </button>
+                </div>
               </div>
-              <div className={cx(styles, commonStyles, "field-grid-two")}>
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  PIN universal (6 a 8 dígitos) *
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    maxLength={8}
-                    value={universalPinValue}
-                    onChange={(event) => setUniversalPinValue(event.target.value.replace(/\D/g, ""))}
-                    placeholder="Somente números"
-                  />
-                </label>
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  Confirmar PIN universal *
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    maxLength={8}
-                    value={universalPinConfirm}
-                    onChange={(event) => setUniversalPinConfirm(event.target.value.replace(/\D/g, ""))}
-                    placeholder="Repita o PIN"
-                  />
-                </label>
-              </div>
-              <div className={cx(styles, commonStyles, "modal-actions")}>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "button button-secondary")}
-                  onClick={() => setUniversalPinModalOpen(false)}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className={cx(styles, commonStyles, "button button-primary")}
-                  disabled={saving}
-                >
-                  {saving ? "Salvando..." : "Salvar PIN universal"}
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form
+                className={cx(styles, commonStyles, "modal-body")}
+                onSubmit={(event) => void submitUniversalPin(event)}
+              >
+                {universalPinError && (
+                  <div className={cx(styles, commonStyles, "notice notice-error")}>{universalPinError}</div>
+                )}
+                <div className={cx(styles, commonStyles, "info-box")}>
+                  Este PIN autoriza cadastrar um novo motorista diretamente pelo aplicativo do ônibus. Por segurança,
+                  apenas o hash Argon2 é gravado no servidor; guarde ou compartilhe apenas com quem deve autorizar novos
+                  cadastros.
+                </div>
+                <div className={cx(styles, commonStyles, "field-grid-two")}>
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    PIN universal (6 a 8 dígitos) *
+                    <PinInput
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      maxLength={8}
+                      visible={universalPinVisible}
+                      onToggleVisible={() => setUniversalPinVisible((prev) => !prev)}
+                      value={universalPinValue}
+                      onChange={setUniversalPinValue}
+                      placeholder="Somente números"
+                    />
+                  </label>
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    Confirmar PIN universal *
+                    <PinInput
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      maxLength={8}
+                      visible={universalPinVisible}
+                      onToggleVisible={() => setUniversalPinVisible((prev) => !prev)}
+                      value={universalPinConfirm}
+                      onChange={setUniversalPinConfirm}
+                      placeholder="Repita o PIN"
+                    />
+                  </label>
+                </div>
+                <div className={cx(styles, commonStyles, "modal-actions")}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    style={{ marginRight: "auto" }}
+                    disabled={saving}
+                    onClick={handleGenerateUniversalPin}
+                  >
+                    Gerar PIN (6 dígitos)
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    onClick={closeUniversalPinModal}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    disabled={saving}
+                  >
+                    {saving ? "Salvando..." : "Salvar PIN universal"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

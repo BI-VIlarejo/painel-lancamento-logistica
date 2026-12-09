@@ -1,3 +1,10 @@
+/**
+ * Página de Colaboradores e Motoristas (`/rh/onibus/pessoas`).
+ *
+ * Centraliza o cadastro individual e em lote (CSV com prévia atômica), definição do PIN
+ * pessoal exclusivo para motoristas e acionamento do `BiometriaModal` (LGPD + captura).
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import styles from "./OnibusPages.module.css";
@@ -6,6 +13,7 @@ import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { onibusApi, parsePeopleCsv } from "../api";
 import { BiometriaModal } from "../components/BiometriaModal";
+import { PinInput, copyTextSafely, generateSecureNumericPin } from "../components/PinInput";
 import type {
   OnibusBiometriaSituacao,
   OnibusPessoa,
@@ -75,6 +83,13 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
   const [pinTarget, setPinTarget] = useState<OnibusPessoa | null>(null);
   const [pinValue, setPinValue] = useState("");
   const [pinConfirm, setPinConfirm] = useState("");
+  const [pinVisible, setPinVisible] = useState(false);
+  const [savedPinReveal, setSavedPinReveal] = useState<{
+    nome: string;
+    matricula: string;
+    pin: string;
+  } | null>(null);
+  const [copiedPin, setCopiedPin] = useState(false);
   const [pinError, setPinError] = useState("");
 
   const [toggleTarget, setToggleTarget] = useState<{ pessoa: OnibusPessoa; nextActive: boolean } | null>(null);
@@ -200,11 +215,41 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
     }
   };
 
+  const closePinModal = () => {
+    setPinTarget(null);
+    setPinValue("");
+    setPinConfirm("");
+    setPinVisible(false);
+    setSavedPinReveal(null);
+    setCopiedPin(false);
+    setPinError("");
+  };
+
   const openPinModal = (pessoa: OnibusPessoa) => {
     setPinError("");
     setPinValue("");
     setPinConfirm("");
+    setPinVisible(false);
+    setSavedPinReveal(null);
+    setCopiedPin(false);
     setPinTarget(pessoa);
+  };
+
+  const handleGenerateDriverPin = () => {
+    const generated = generateSecureNumericPin(6);
+    setPinValue(generated);
+    setPinConfirm(generated);
+    setPinVisible(true);
+    setPinError("");
+  };
+
+  const handleCopySavedDriverPin = async () => {
+    if (!savedPinReveal) return;
+    const copied = await copyTextSafely(savedPinReveal.pin);
+    if (copied) {
+      setCopiedPin(true);
+      window.setTimeout(() => setCopiedPin(false), 2500);
+    }
   };
 
   const submitPin = async (event: FormEvent) => {
@@ -225,7 +270,15 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
     try {
       await onibusApi.setDriverPin(pinTarget.id_pessoa, { pin: cleaned });
       setNotice(`PIN do motorista "${pinTarget.nome_completo}" atualizado com sucesso.`);
-      setPinTarget(null);
+      setPinValue("");
+      setPinConfirm("");
+      setPinVisible(false);
+      setCopiedPin(false);
+      setSavedPinReveal({
+        nome: pinTarget.nome_completo,
+        matricula: pinTarget.matricula,
+        pin: cleaned,
+      });
       await loadPeople();
     } catch (error: unknown) {
       setPinError(messageFromApiError(error));
@@ -779,63 +832,103 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
-                onClick={() => setPinTarget(null)}
+                onClick={closePinModal}
               >
                 ×
               </button>
             </div>
-            <form className={cx(styles, commonStyles, "modal-body")} onSubmit={(event) => void submitPin(event)}>
-              {pinError && <div className={cx(styles, commonStyles, "notice notice-error")}>{pinError}</div>}
-              <div className={cx(styles, commonStyles, "info-box")}>
-                Matrícula <strong>{pinTarget.matricula}</strong>. O PIN é usado como alternativa à leitura facial para o motorista abrir ou encerrar a viagem no celular do ônibus e é salvo apenas como hash Argon2.
+            {savedPinReveal ? (
+              <div className={cx(styles, commonStyles, "modal-body")}>
+                <div className={cx(styles, commonStyles, "pairing-code-box")}>
+                  <span className={cx(styles, commonStyles, "pairing-meta")}>PIN salvo (exibição única)</span>
+                  <div className={cx(styles, commonStyles, "pairing-code-value")}>{savedPinReveal.pin}</div>
+                  <span className={cx(styles, commonStyles, "pairing-meta")}>
+                    Motorista: {savedPinReveal.nome} · Matrícula {savedPinReveal.matricula}
+                  </span>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    onClick={() => void handleCopySavedDriverPin()}
+                  >
+                    {copiedPin ? "PIN copiado" : "Copiar PIN"}
+                  </button>
+                </div>
+                <div className={cx(styles, commonStyles, "info-box")}>
+                  Este PIN é exibido apenas agora e fica salvo somente como hash Argon2 no servidor. Repasse ao motorista com segurança; se esquecer depois, basta definir um novo PIN.
+                </div>
+                <div className={cx(styles, commonStyles, "modal-actions")}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    onClick={closePinModal}
+                  >
+                    Concluir
+                  </button>
+                </div>
               </div>
-              <div className={cx(styles, commonStyles, "field-grid-two")}>
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  Novo PIN (6 a 8 dígitos) *
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    maxLength={8}
-                    value={pinValue}
-                    onChange={(event) => setPinValue(event.target.value.replace(/\D/g, ""))}
-                    placeholder="Somente números"
-                  />
-                </label>
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  Confirmar PIN *
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    maxLength={8}
-                    value={pinConfirm}
-                    onChange={(event) => setPinConfirm(event.target.value.replace(/\D/g, ""))}
-                    placeholder="Repita o PIN"
-                  />
-                </label>
-              </div>
-              <div className={cx(styles, commonStyles, "modal-actions")}>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "button button-secondary")}
-                  onClick={() => setPinTarget(null)}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className={cx(styles, commonStyles, "button button-primary")}
-                  disabled={saving}
-                >
-                  {saving ? "Salvando..." : "Salvar PIN"}
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form className={cx(styles, commonStyles, "modal-body")} onSubmit={(event) => void submitPin(event)}>
+                {pinError && <div className={cx(styles, commonStyles, "notice notice-error")}>{pinError}</div>}
+                <div className={cx(styles, commonStyles, "info-box")}>
+                  Matrícula <strong>{pinTarget.matricula}</strong>. O PIN é usado como alternativa à leitura facial para o motorista abrir ou encerrar a viagem no celular do ônibus e é salvo apenas como hash Argon2.
+                </div>
+                <div className={cx(styles, commonStyles, "field-grid-two")}>
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    Novo PIN (6 a 8 dígitos) *
+                    <PinInput
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      maxLength={8}
+                      visible={pinVisible}
+                      onToggleVisible={() => setPinVisible((prev) => !prev)}
+                      value={pinValue}
+                      onChange={setPinValue}
+                      placeholder="Somente números"
+                    />
+                  </label>
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    Confirmar PIN *
+                    <PinInput
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      maxLength={8}
+                      visible={pinVisible}
+                      onToggleVisible={() => setPinVisible((prev) => !prev)}
+                      value={pinConfirm}
+                      onChange={setPinConfirm}
+                      placeholder="Repita o PIN"
+                    />
+                  </label>
+                </div>
+                <div className={cx(styles, commonStyles, "modal-actions")}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    style={{ marginRight: "auto" }}
+                    disabled={saving}
+                    onClick={handleGenerateDriverPin}
+                  >
+                    Gerar PIN (6 dígitos)
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    onClick={closePinModal}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    disabled={saving}
+                  >
+                    {saving ? "Salvando..." : "Salvar PIN"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

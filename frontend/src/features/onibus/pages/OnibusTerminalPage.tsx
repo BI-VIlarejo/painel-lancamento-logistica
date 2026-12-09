@@ -31,6 +31,7 @@ import type {
 } from "../faceEngine";
 import { FaceOvalOverlay } from "../components/FaceOvalOverlay";
 import type { OvalVisualTone } from "../components/FaceOvalOverlay";
+import { PinInput } from "../components/PinInput";
 import {
   terminalApi,
   TerminalAuthRevokedError,
@@ -181,6 +182,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [driverRegisterOfflineMode, setDriverRegisterOfflineMode] = useState(false);
   const [driverPersonalPin, setDriverPersonalPin] = useState("");
   const [driverPersonalPinConfirm, setDriverPersonalPinConfirm] = useState("");
+  const [driverPersonalPinVisible, setDriverPersonalPinVisible] = useState(false);
   const [driverAlsoPassenger, setDriverAlsoPassenger] = useState(false);
   const [registerName, setRegisterName] = useState("");
   const [registerLgpdAccepted, setRegisterLgpdAccepted] = useState(false);
@@ -196,6 +198,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterName("");
     setDriverPersonalPin("");
     setDriverPersonalPinConfirm("");
+    setDriverPersonalPinVisible(false);
     setDriverAlsoPassenger(false);
     setRegisterLgpdAccepted(false);
     setRegisterSamples([]);
@@ -1983,16 +1986,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 PIN numérico
-                <input
-                  className={cx(styles, commonStyles, "kiosk-input")}
-                  type="password"
-                  inputMode="numeric"
+                <PinInput
+                  inputClassName={cx(styles, commonStyles, "kiosk-input")}
                   autoFocus
                   required
                   minLength={6}
                   maxLength={8}
                   value={driverPin}
-                  onChange={(event) => setDriverPin(event.target.value.replace(/\D/g, ""))}
+                  onChange={setDriverPin}
                   placeholder="6 a 8 dígitos"
                 />
               </label>
@@ -2037,16 +2038,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 PIN universal de cadastro
-                <input
-                  className={cx(styles, commonStyles, "kiosk-input")}
-                  type="password"
-                  inputMode="numeric"
+                <PinInput
+                  inputClassName={cx(styles, commonStyles, "kiosk-input")}
                   autoFocus
                   required
                   minLength={6}
                   maxLength={8}
                   value={universalCadastroPin}
-                  onChange={(event) => setUniversalCadastroPin(event.target.value.replace(/\D/g, ""))}
+                  onChange={setUniversalCadastroPin}
                   placeholder="6 a 8 dígitos"
                 />
               </label>
@@ -2401,27 +2400,27 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
                     <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                       PIN pessoal de acesso (opcional)
-                      <input
-                        className={cx(styles, commonStyles, "kiosk-input")}
-                        type="password"
-                        inputMode="numeric"
+                      <PinInput
+                        inputClassName={cx(styles, commonStyles, "kiosk-input")}
                         autoComplete="new-password"
                         maxLength={8}
+                        visible={driverPersonalPinVisible}
+                        onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
                         value={driverPersonalPin}
-                        onChange={(event) => setDriverPersonalPin(event.target.value.replace(/\D/g, ""))}
+                        onChange={setDriverPersonalPin}
                         placeholder="6 a 8 dígitos"
                       />
                     </label>
                     <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                       Confirmar PIN pessoal
-                      <input
-                        className={cx(styles, commonStyles, "kiosk-input")}
-                        type="password"
-                        inputMode="numeric"
+                      <PinInput
+                        inputClassName={cx(styles, commonStyles, "kiosk-input")}
                         autoComplete="new-password"
                         maxLength={8}
+                        visible={driverPersonalPinVisible}
+                        onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
                         value={driverPersonalPinConfirm}
-                        onChange={(event) => setDriverPersonalPinConfirm(event.target.value.replace(/\D/g, ""))}
+                        onChange={setDriverPersonalPinConfirm}
                         placeholder="Repita se informado"
                       />
                     </label>
