@@ -18,7 +18,7 @@ index.html
                     └── cliente HTTP compartilhado
 ```
 
-As rotas da aplicação são `/login`, `/redefinir-senha`, `/entregas`, `/historico`, `/feedback`, `/painel` e `/cadastros`. Um endereço `/entregas/{id}` abre a edição de um rascunho; `/trocar-senha` permite alterar a senha opcionalmente após autenticação. As telas autenticadas são exibidas dentro da estrutura comum do `AppShell`.
+As rotas da aplicação são `/login`, `/redefinir-senha`, `/entregas`, `/historico`, `/feedback`, `/painel` e `/cadastros`. Um endereço `/entregas/{id}` abre a edição de um rascunho; `/trocar-senha` permite alterar a senha opcionalmente após autenticação. As telas autenticadas são exibidas dentro da estrutura comum do `AppShell`, exceto as rotas dedicadas do terminal do ônibus (`/onibus/terminal` e `/onibus/terminal/parear`), que rodam em modo quiosque/PWA sem sessão de usuário humano.
 
 ## Inicialização, autenticação e rotas
 
@@ -94,6 +94,17 @@ A tela fica no grupo **Relacionamento** da barra lateral. O frontend usa `FEEDBA
 
 O menu mostra “Cadastros e acessos” somente para quem tem `CADASTROS:ADMINISTRAR` ou `CONTROLE_ACESSO:ADMINISTRAR`. A criação de conta continua restrita à administração; o login não tem auto cadastro. No formulário de criação, a administração escolhe o perfil e o escopo iniciais; backend grava a conta e a primeira concessão na mesma transação. Perfil define ações e escopo define em quais setores/lojas elas valem. A lista de perfis que cada administrador pode conceder respeita seu nível; somente `DEV` global pode conceder `DEV` ou alterar as definições de perfis e permissões. Os acessos começam sem data final e podem ser revogados pela administração.
 
+## Controle do Ônibus (RH e Terminal PWA)
+
+- `src/features/onibus/components/OnibusWorkspaceShell.tsx` — navegação unificada do módulo no portal RH (abas *Agora*, *Pendências*, *Viagens*, *Relatórios* e *Cadastros*).
+- `src/features/onibus/pages/OnibusAgoraPage.tsx`, `OnibusPendenciasPage.tsx`, `OnibusViagensPage.tsx`, `OnibusIndicadoresPage.tsx`, `OnibusReconhecimentoPage.tsx`, `OnibusPessoasPage.tsx` e `OnibusCadastrosPage.tsx` — telas de acompanhamento em tempo real, supervisão de pendências/evidências, histórico, relatórios e cadastros (incluindo PIN universal de cadastro de motoristas).
+- `src/features/onibus/components/BiometriaModal.tsx`, `FaceOvalOverlay.tsx` e `EvidenciaViewer.tsx` — fluxo de cadastro guiado em 3 poses estilo Gov.br, anel radial SVG, teste/exclusão/recusa LGPD da biometria facial e visualizador de evidências JPEG.
+- `src/features/onibus/pages/OnibusTerminalPairPage.tsx` e `OnibusTerminalPage.tsx` — aplicativo PWA do celular embarcado (pareamento, abertura/encerramento de viagens, embarque contínuo *hands-free* com `Face-Exit Guard`, fila offline `IndexedDB` para embarques e cadastros de passageiros/motoristas).
+- `src/features/onibus/faceEngine.ts`, `terminalApi.ts`, `terminalHardware.ts`, `terminalStorage.ts`, `api.ts`, `demoApi.ts` e `types.ts` — motor MediaPipe Face Landmarker local (`/models/mediapipe`), Quality Gate, cliente autenticado por `X-Terminal-Token`, hardware (áudio, WakeLock e GPS) e fila offline `IndexedDB`.
+- `onibus-terminal.html` e `public/onibus-terminal.webmanifest` — ponto de entrada e manifesto PWA dedicados do terminal do ônibus.
+
+Para a referência técnica completa do módulo (backend, segurança/LGPD, modelo de dados, endpoints e testes), consulte `docs/GUIA_MODULO_ONIBUS.md`.
+
 ## Comunicação com o backend
 
 - `src/shared/api/apiClient.ts` — cliente HTTP compartilhado. Centraliza a URL base, requisições, cookies, token CSRF, timeout e configuração do modo demo. As APIs das funcionalidades usam esse cliente.
@@ -141,6 +152,7 @@ A administração de perfis, recursos e permissões detalhadas continua na API; 
 | Campos ou validação do lançamento | `src/features/deliveries/components/DeliveryForm.tsx` |
 | Histórico, filtros ou CSV | `src/features/deliveries/pages/DeliveryHistoryPage.tsx` e `DeliveryCsvImportDialog.tsx` |
 | Indicadores e visualizações do painel | `src/features/analytics/pages/ManagementDashboardPage.tsx` |
+| Controle do Ônibus (RH, biometria ou terminal PWA) | `src/features/onibus/` e `docs/GUIA_MODULO_ONIBUS.md` |
 | Endpoints ou formato dos dados | O `api.ts` e o `types.ts` da funcionalidade correspondente |
 | Requisições comuns ou tratamento geral de erros | `src/shared/api/` |
 
