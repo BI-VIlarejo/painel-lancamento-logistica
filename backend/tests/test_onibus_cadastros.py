@@ -31,6 +31,7 @@ from app.modules.onibus.crypto import (
     normalize_pairing_code,
 )
 from app.modules.onibus.models import (
+    OnibusConfig,
     OnibusEvento,
     OnibusPessoa,
     OnibusTemplateFacial,
@@ -556,3 +557,68 @@ class OnibusCadastrosRouterTests(TestCase):
         )
         self.assertEqual(r2.status_code, 201, r2.text)
         self.assertEqual(r2.json()["matricula"], "ONB-0002")
+
+    def test_universal_driver_cadastro_pin_lifecycle_and_permissions(self):
+        # Inicialmente não configurado
+        initial = self.client.get("/onibus/config/pin-cadastro-motorista")
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertTrue(initial.json()["disponivel"])
+        self.assertFalse(initial.json()["configurado"])
+
+        # Define PIN universal válido (salvo apenas como Argon2)
+        updated = self.client.put(
+            "/onibus/config/pin-cadastro-motorista",
+            json={"pin": "778899"},
+            headers=self.headers,
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertTrue(updated.json()["configurado"])
+        self.assertEqual(updated.json()["atualizado_por_nome"], "Analista RH Teste")
+
+        cfg = self.db.get(OnibusConfig, 1)
+        assert cfg is not None and cfg.hash_pin_cadastro_motorista is not None
+        self.assertNotEqual(cfg.hash_pin_cadastro_motorista, "778899")
+        self.assertTrue(verify_password("778899", cfg.hash_pin_cadastro_motorista))
+
+        # Sem ONIBUS:ADMINISTRAR não pode alterar nem desativar
+        self.allowed = {"ONIBUS:VER"}
+        self.assertEqual(
+            self.client.put(
+                "/onibus/config/pin-cadastro-motorista",
+                json={"pin": "112233"},
+                headers=self.headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.delete(
+                "/onibus/config/pin-cadastro-motorista",
+                headers=self.headers,
+            ).status_code,
+            403,
+        )
+
+        # Desativar PIN limpa hash e registra auditoria
+        self.allowed = {"ONIBUS:VER", "ONIBUS:ADMINISTRAR"}
+        cleared = self.client.delete(
+            "/onibus/config/pin-cadastro-motorista",
+            headers=self.headers,
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertFalse(cleared.json()["configurado"])
+        self.db.refresh(cfg)
+        self.assertIsNone(cfg.hash_pin_cadastro_motorista)
+
+        evt_types = list(
+            self.db.scalars(
+                select(OnibusEvento.tipo_evento).where(
+                    OnibusEvento.tipo_evento.in_(
+                        ["PIN_UNIVERSAL_CADASTRO_DEFINIDO", "PIN_UNIVERSAL_CADASTRO_DESATIVADO"]
+                    )
+                )
+            ).all()
+        )
+        self.assertEqual(
+            set(evt_types),
+            {"PIN_UNIVERSAL_CADASTRO_DEFINIDO", "PIN_UNIVERSAL_CADASTRO_DESATIVADO"},
+        )

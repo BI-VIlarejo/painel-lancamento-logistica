@@ -29,6 +29,7 @@ OPTIONAL_OPERATIONAL_TABLES = frozenset(
         "op_logistica_onibus_tentativa",
         "op_logistica_onibus_embarque",
         "op_logistica_onibus_evento",
+        "op_logistica_onibus_config",
     }
 )
 

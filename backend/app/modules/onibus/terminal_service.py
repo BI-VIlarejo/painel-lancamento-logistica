@@ -25,18 +25,20 @@ from app.core.exceptions import (
 )
 from app.core.security import hash_password, verify_password
 
-from . import face_matching, repository
+from . import face_matching, repository, service
 from .crypto import (
     CryptoError,
     DriverConfirmationPayload,
     InvalidDriverTokenError,
     create_driver_confirmation_token,
+    create_universal_driver_register_token,
     encrypt_evidence_jpeg,
     encrypt_face_vector,
     generate_terminal_token,
     hash_secret_sha256,
     normalize_pairing_code,
     verify_driver_confirmation_token,
+    verify_universal_driver_register_token,
 )
 from .models import (
     OnibusEmbarque,
@@ -61,6 +63,8 @@ from .schemas import (
     OnibusTerminalOpenTripRequest,
     OnibusTerminalPairRequest,
     OnibusTerminalPairResponse,
+    OnibusTerminalRegisterDriverRequest,
+    OnibusTerminalRegisterDriverResponse,
     OnibusTerminalRegisterPassengerRequest,
     OnibusTerminalRegisterPassengerResponse,
     OnibusTerminalRotaItem,
@@ -68,6 +72,8 @@ from .schemas import (
     OnibusTerminalSyncItemResult,
     OnibusTerminalSyncRequest,
     OnibusTerminalSyncResponse,
+    OnibusTerminalUniversalPinAuthRequest,
+    OnibusTerminalUniversalPinAuthResponse,
     OnibusTerminalViagemAberta,
 )
 
@@ -512,6 +518,29 @@ def _verify_driver_token(terminal: OnibusTerminal, token: str) -> DriverConfirma
         raise AuthenticationError(str(exc)) from exc
 
 
+def _issue_universal_driver_register_token(terminal: OnibusTerminal) -> tuple[str, int]:
+    settings = get_settings()
+    ttl = settings.onibus_driver_token_ttl_seconds
+    token = create_universal_driver_register_token(
+        id_terminal=terminal.id_terminal,
+        signing_key=settings.session_signing_key,
+        ttl_seconds=ttl,
+    )
+    return token, ttl
+
+
+def _verify_universal_driver_register_token(terminal: OnibusTerminal, token: str) -> int:
+    settings = get_settings()
+    try:
+        return verify_universal_driver_register_token(
+            token,
+            expected_terminal_id=terminal.id_terminal,
+            signing_key=settings.session_signing_key,
+        )
+    except InvalidDriverTokenError as exc:
+        raise AuthenticationError(str(exc)) from exc
+
+
 def identify_driver_facial(
     db: Session,
     *,
@@ -714,6 +743,114 @@ def _find_duplicate_face_owner(
     return None
 
 
+def _create_terminal_person_with_biometry(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    nome_completo: str,
+    eh_passageiro: bool,
+    eh_motorista: bool,
+    pin_motorista: str | None,
+    vetores: list[list[float]],
+    qualidade: list[Decimal],
+    versao_modelo: str,
+    termo_lgpd_versao: str,
+    tipo_evento: str,
+    detalhes_evento: dict[str, object],
+) -> tuple[OnibusPessoa, int]:
+    """Valida duplicidade facial/PIN e cria pessoa + templates criptografados pelo terminal."""
+    expected_version = _ensure_model_version(versao_modelo)
+    settings = get_settings()
+    key = settings.onibus_biometria_key_bytes
+
+    if pin_motorista is not None:
+        service.ensure_unique_driver_pin(db, pin_motorista)
+
+    duplicate = _find_duplicate_face_owner(
+        db,
+        vectors=vetores,
+        expected_version=expected_version,
+        threshold=settings.onibus_limiar_facial,
+        biometry_key=key,
+    )
+    if duplicate is not None:
+        raise APIError(
+            status_code=409,
+            code="biometria_duplicada",
+            message=(
+                f"Este rosto já está cadastrado para {duplicate.nome_completo} "
+                f"({duplicate.matricula}). Não é necessário cadastrar novamente."
+            ),
+        )
+
+    now = _now()
+    try:
+        encrypted_blobs = [encrypt_face_vector(vector, key) for vector in vetores]
+    except CryptoError as exc:
+        raise APIError(
+            status_code=422,
+            code="vetor_facial_invalido",
+            message=str(exc),
+        ) from exc
+
+    matricula = repository.generate_next_auto_matricula(db)
+    pessoa = repository.add_pessoa(
+        db,
+        OnibusPessoa(
+            codigo_pessoa=str(uuid4()),
+            nome_completo=nome_completo,
+            matricula=matricula,
+            setor_trabalho=None,
+            eh_passageiro=eh_passageiro,
+            eh_motorista=eh_motorista,
+            hash_pin_motorista=hash_password(pin_motorista) if pin_motorista is not None else None,
+            id_rota_habitual=None,
+            biometria_situacao="CADASTRADA",
+            termo_lgpd_versao=termo_lgpd_versao,
+            termo_lgpd_registrado_em=now,
+            ativo=True,
+            criado_por=terminal.criado_por,
+            criado_em=now,
+            atualizado_em=now,
+        ),
+    )
+    template_rows = [
+        OnibusTemplateFacial(
+            id_pessoa=pessoa.id_pessoa,
+            vetor=blob,
+            versao_modelo=expected_version,
+            qualidade=score,
+            criado_por=terminal.criado_por,
+            criado_em=now,
+        )
+        for blob, score in zip(encrypted_blobs, qualidade, strict=True)
+    ]
+    repository.add_templates(db, template_rows)
+
+    if terminal.versao_modelo_facial != expected_version:
+        terminal.versao_modelo_facial = expected_version
+        terminal.atualizado_em = now
+
+    repository.add_evento(
+        db,
+        entidade_tipo="PESSOA",
+        entidade_id=pessoa.id_pessoa,
+        tipo_evento=tipo_evento,
+        id_usuario_ator=None,
+        id_terminal_ator=terminal.id_terminal,
+        ocorrido_em=now,
+        detalhes={
+            "matricula": matricula,
+            "quantidade_vetores": len(template_rows),
+            "versao_modelo": expected_version,
+            "termo_lgpd_versao": termo_lgpd_versao,
+            **detalhes_evento,
+        },
+    )
+    db.commit()
+    return pessoa, len(template_rows)
+
+
 def register_passenger(
     db: Session,
     *,
@@ -722,108 +859,132 @@ def register_passenger(
 ) -> OnibusTerminalRegisterPassengerResponse:
     """Cadastra passageiro (somente nome + 3 a 5 vetores) sob autorização do motorista."""
     try:
-        expected_version = _ensure_model_version(payload.versao_modelo)
         token_payload = _verify_driver_token(terminal, payload.token_motorista)
         driver = repository.get_pessoa(db, token_payload.id_pessoa_motorista)
         if driver is None or not driver.ativo or not driver.eh_motorista:
             raise ConflictError("Motorista não está ativo ou não possui papel de motorista.")
 
-        settings = get_settings()
-        key = settings.onibus_biometria_key_bytes
-
-        duplicate = _find_duplicate_face_owner(
+        pessoa, template_count = _create_terminal_person_with_biometry(
             db,
-            vectors=payload.vetores,
-            expected_version=expected_version,
-            threshold=settings.onibus_limiar_facial,
-            biometry_key=key,
-        )
-        if duplicate is not None:
-            raise APIError(
-                status_code=409,
-                code="biometria_duplicada",
-                message=(
-                    f"Este rosto já está cadastrado para {duplicate.nome_completo} "
-                    f"({duplicate.matricula}). Não é necessário cadastrar novamente."
-                ),
-            )
-
-        now = _now()
-        try:
-            encrypted_blobs = [encrypt_face_vector(vector, key) for vector in payload.vetores]
-        except CryptoError as exc:
-            raise APIError(
-                status_code=422,
-                code="vetor_facial_invalido",
-                message=str(exc),
-            ) from exc
-
-        matricula = repository.generate_next_auto_matricula(db)
-        pessoa = repository.add_pessoa(
-            db,
-            OnibusPessoa(
-                codigo_pessoa=str(uuid4()),
-                nome_completo=payload.nome_completo,
-                matricula=matricula,
-                setor_trabalho=None,
-                eh_passageiro=True,
-                eh_motorista=False,
-                hash_pin_motorista=None,
-                id_rota_habitual=None,
-                biometria_situacao="CADASTRADA",
-                termo_lgpd_versao=payload.termo_lgpd_versao,
-                termo_lgpd_registrado_em=now,
-                ativo=True,
-                criado_por=terminal.criado_por,
-                criado_em=now,
-                atualizado_em=now,
-            ),
-        )
-        template_rows = [
-            OnibusTemplateFacial(
-                id_pessoa=pessoa.id_pessoa,
-                vetor=blob,
-                versao_modelo=expected_version,
-                qualidade=score,
-                criado_por=terminal.criado_por,
-                criado_em=now,
-            )
-            for blob, score in zip(encrypted_blobs, payload.qualidade, strict=True)
-        ]
-        repository.add_templates(db, template_rows)
-
-        if terminal.versao_modelo_facial != expected_version:
-            terminal.versao_modelo_facial = expected_version
-            terminal.atualizado_em = now
-
-        repository.add_evento(
-            db,
-            entidade_tipo="PESSOA",
-            entidade_id=pessoa.id_pessoa,
+            terminal=terminal,
+            nome_completo=payload.nome_completo,
+            eh_passageiro=True,
+            eh_motorista=False,
+            pin_motorista=None,
+            vetores=payload.vetores,
+            qualidade=payload.qualidade,
+            versao_modelo=payload.versao_modelo,
+            termo_lgpd_versao=payload.termo_lgpd_versao,
             tipo_evento="PESSOA_CADASTRADA_TERMINAL",
-            id_usuario_ator=None,
-            id_terminal_ator=terminal.id_terminal,
-            ocorrido_em=now,
-            detalhes={
+            detalhes_evento={
                 "origem": "TERMINAL_MOTORISTA",
-                "matricula": matricula,
                 "id_pessoa_motorista": driver.id_pessoa,
                 "nome_motorista": driver.nome_completo,
                 "matricula_motorista": driver.matricula,
                 "metodo_autorizacao": token_payload.metodo,
-                "quantidade_vetores": len(template_rows),
-                "versao_modelo": expected_version,
-                "termo_lgpd_versao": payload.termo_lgpd_versao,
             },
         )
-        db.commit()
-
         return OnibusTerminalRegisterPassengerResponse(
             id_pessoa=pessoa.id_pessoa,
             codigo_pessoa=UUID(pessoa.codigo_pessoa),
             nome_completo=pessoa.nome_completo,
             matricula=pessoa.matricula,
-            quantidade_templates=len(template_rows),
+            quantidade_templates=template_count,
+            termo_lgpd_versao=payload.termo_lgpd_versao,
+        )
+    except APIError:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictError("Conflito ao gerar matrícula automática. Tente novamente.") from exc
+    except SQLAlchemyError as exc:
+        raise _db_unavailable(db, exc) from exc
+
+
+def authorize_universal_driver_register(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    payload: OnibusTerminalUniversalPinAuthRequest,
+) -> OnibusTerminalUniversalPinAuthResponse:
+    """Valida o PIN universal configurado pelo RH (com rate limit) para liberar cadastro de motorista."""
+    settings = get_settings()
+    rate_key = _limiter_hash("universal-driver-pin", str(terminal.id_terminal))
+    retry = _pin_limiter.retry_after(
+        rate_key,
+        max_attempts=settings.login_rate_limit_attempts,
+        window_seconds=settings.login_rate_limit_window_seconds,
+    )
+    if retry is not None:
+        raise APIError(
+            status_code=429,
+            code="too_many_requests",
+            message=f"Muitas tentativas de PIN incorreto. Aguarde {retry} segundos.",
+        )
+
+    try:
+        config = repository.get_onibus_config(db)
+        if config is None or not config.hash_pin_cadastro_motorista:
+            raise ConflictError(
+                "O PIN universal de cadastro ainda não foi definido pelo RH em Cadastros → Terminais."
+            )
+
+        if not verify_password(payload.pin, config.hash_pin_cadastro_motorista):
+            _pin_limiter.record_failure(
+                rate_key,
+                window_seconds=settings.login_rate_limit_window_seconds,
+            )
+            raise AuthenticationError("PIN universal de cadastro inválido.")
+
+        _pin_limiter.clear(rate_key)
+        token, ttl = _issue_universal_driver_register_token(terminal)
+        return OnibusTerminalUniversalPinAuthResponse(
+            autorizado=True,
+            token_autorizacao=token,
+            expira_em_segundos=ttl,
+        )
+    except APIError:
+        raise
+    except SQLAlchemyError as exc:
+        raise _db_unavailable(db, exc) from exc
+
+
+def register_driver(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    payload: OnibusTerminalRegisterDriverRequest,
+) -> OnibusTerminalRegisterDriverResponse:
+    """Cadastra novo motorista pelo terminal após autorização por PIN universal."""
+    try:
+        _verify_universal_driver_register_token(terminal, payload.token_autorizacao)
+        pessoa, template_count = _create_terminal_person_with_biometry(
+            db,
+            terminal=terminal,
+            nome_completo=payload.nome_completo,
+            eh_passageiro=payload.eh_passageiro,
+            eh_motorista=True,
+            pin_motorista=payload.pin,
+            vetores=payload.vetores,
+            qualidade=payload.qualidade,
+            versao_modelo=payload.versao_modelo,
+            termo_lgpd_versao=payload.termo_lgpd_versao,
+            tipo_evento="MOTORISTA_CADASTRADO_TERMINAL",
+            detalhes_evento={
+                "origem": "TERMINAL_PIN_UNIVERSAL",
+                "eh_passageiro": payload.eh_passageiro,
+                "possui_pin": payload.pin is not None,
+            },
+        )
+        return OnibusTerminalRegisterDriverResponse(
+            id_pessoa=pessoa.id_pessoa,
+            codigo_pessoa=UUID(pessoa.codigo_pessoa),
+            nome_completo=pessoa.nome_completo,
+            matricula=pessoa.matricula,
+            eh_passageiro=pessoa.eh_passageiro,
+            possui_pin=pessoa.hash_pin_motorista is not None,
+            quantidade_templates=template_count,
             termo_lgpd_versao=payload.termo_lgpd_versao,
         )
     except APIError:

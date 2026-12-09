@@ -294,6 +294,41 @@ export type OnibusTerminalRegisterPassengerResponse = {
   termo_lgpd_versao: string;
 };
 
+export type OnibusUniversalCadastroPinStatus = {
+  disponivel: boolean;
+  configurado: boolean;
+  atualizado_em: string | null;
+  atualizado_por_nome: string | null;
+};
+
+export type OnibusTerminalUniversalPinAuthResponse = {
+  autorizado: boolean;
+  token_autorizacao: string;
+  expira_em_segundos: number;
+};
+
+export type OnibusTerminalRegisterDriverRequest = {
+  token_autorizacao: string;
+  nome_completo: string;
+  pin?: string | null;
+  eh_passageiro?: boolean;
+  vetores: number[][];
+  qualidade: number[];
+  versao_modelo: string;
+  termo_lgpd_versao?: string;
+};
+
+export type OnibusTerminalRegisterDriverResponse = {
+  id_pessoa: number;
+  codigo_pessoa: string;
+  nome_completo: string;
+  matricula: string;
+  eh_passageiro: boolean;
+  possui_pin: boolean;
+  quantidade_templates: number;
+  termo_lgpd_versao: string;
+};
+
 export type OnibusTerminalOpenTripRequest = {
   token_motorista: string;
   id_rota: number;

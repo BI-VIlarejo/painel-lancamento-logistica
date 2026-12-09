@@ -40,6 +40,7 @@ import type {
   OnibusTerminal,
   OnibusTerminalCreate,
   OnibusTerminalUpdate,
+  OnibusUniversalCadastroPinStatus,
   OnibusVeiculo,
   OnibusVeiculoCreate,
   OnibusVeiculoUpdate,
@@ -103,6 +104,23 @@ export const onibusApi = {
     if (isDemoMode) return onibusDemoApi.generatePairingCode(id);
     return apiRequest<OnibusPairingCodeResponse>(`/onibus/terminais/${id}/codigo-pareamento`, {
       method: "POST",
+    });
+  },
+  getUniversalCadastroPinStatus(): Promise<OnibusUniversalCadastroPinStatus> {
+    if (isDemoMode) return onibusDemoApi.getUniversalCadastroPinStatus();
+    return apiRequest<OnibusUniversalCadastroPinStatus>("/onibus/config/pin-cadastro-motorista");
+  },
+  setUniversalCadastroPin(payload: OnibusPessoaPinInput): Promise<OnibusUniversalCadastroPinStatus> {
+    if (isDemoMode) return onibusDemoApi.setUniversalCadastroPin(payload);
+    return apiRequest<OnibusUniversalCadastroPinStatus>("/onibus/config/pin-cadastro-motorista", {
+      method: "PUT",
+      body: payload,
+    });
+  },
+  clearUniversalCadastroPin(): Promise<OnibusUniversalCadastroPinStatus> {
+    if (isDemoMode) return onibusDemoApi.clearUniversalCadastroPin();
+    return apiRequest<OnibusUniversalCadastroPinStatus>("/onibus/config/pin-cadastro-motorista", {
+      method: "DELETE",
     });
   },
 

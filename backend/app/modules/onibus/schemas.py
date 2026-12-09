@@ -55,6 +55,13 @@ def _normalize_matricula(value: str) -> str:
     return cleaned
 
 
+def _validate_pin_digits(value: str, label: str = "O PIN") -> str:
+    cleaned = value.strip()
+    if not _PIN_RE.match(cleaned):
+        raise ValueError(f"{label} deve conter de 6 a 8 dígitos numéricos.")
+    return cleaned
+
+
 # ---------------------------------------------------------------------------
 # Veículos (Ônibus)
 # ---------------------------------------------------------------------------
@@ -361,10 +368,16 @@ class OnibusPessoaPinInput(BaseModel):
     @field_validator("pin")
     @classmethod
     def validate_pin(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not _PIN_RE.match(cleaned):
-            raise ValueError("O PIN do motorista deve conter de 6 a 8 dígitos numéricos.")
-        return cleaned
+        return _validate_pin_digits(value, "O PIN do motorista")
+
+
+class OnibusUniversalCadastroPinStatusResponse(BaseModel):
+    """Estado de configuração do PIN universal de cadastro de motoristas no terminal."""
+
+    disponivel: bool = True
+    configurado: bool
+    atualizado_em: datetime | None = None
+    atualizado_por_nome: str | None = None
 
 
 class OnibusPessoaResponse(BaseModel):
@@ -684,10 +697,7 @@ class OnibusTerminalDriverPinRequest(BaseModel):
     @field_validator("pin")
     @classmethod
     def validate_pin(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not _PIN_RE.match(cleaned):
-            raise ValueError("O PIN deve conter de 6 a 8 dígitos numéricos.")
-        return cleaned
+        return _validate_pin_digits(value, "O PIN")
 
 
 class OnibusTerminalDriverConfirmResponse(BaseModel):
@@ -702,12 +712,32 @@ class OnibusTerminalDriverConfirmResponse(BaseModel):
     motivo: str | None = None
 
 
-class OnibusTerminalRegisterPassengerRequest(BaseModel):
-    """Cadastro rápido de passageiro (nome + biometria) feito pelo motorista no terminal."""
+class OnibusTerminalUniversalPinAuthRequest(BaseModel):
+    """Autorização por PIN universal configurado pelo RH para cadastrar motorista no terminal."""
 
     model_config = ConfigDict(extra="forbid")
 
-    token_motorista: str = Field(min_length=10, max_length=400)
+    pin: str = Field(min_length=6, max_length=8)
+
+    @field_validator("pin")
+    @classmethod
+    def validate_pin(cls, value: str) -> str:
+        return _validate_pin_digits(value, "O PIN universal")
+
+
+class OnibusTerminalUniversalPinAuthResponse(BaseModel):
+    """Token HMAC curto permitindo concluir o cadastro de um motorista no terminal."""
+
+    autorizado: bool
+    token_autorizacao: str
+    expira_em_segundos: int
+
+
+class _OnibusTerminalBiometryRegisterBase(BaseModel):
+    """Campos comuns para cadastro biométrico pelo aplicativo do terminal."""
+
+    model_config = ConfigDict(extra="forbid")
+
     nome_completo: str = Field(min_length=2, max_length=160)
     vetores: list[list[float]] = Field(min_length=3, max_length=5)
     qualidade: list[Decimal] = Field(min_length=3, max_length=5)
@@ -743,10 +773,16 @@ class OnibusTerminalRegisterPassengerRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def validate_matching_lengths(self) -> OnibusTerminalRegisterPassengerRequest:
+    def validate_matching_lengths(self) -> _OnibusTerminalBiometryRegisterBase:
         if len(self.vetores) != len(self.qualidade):
             raise ValueError("A lista de qualidade deve ter o mesmo tamanho da lista de vetores.")
         return self
+
+
+class OnibusTerminalRegisterPassengerRequest(_OnibusTerminalBiometryRegisterBase):
+    """Cadastro rápido de passageiro (nome + biometria) feito pelo motorista no terminal."""
+
+    token_motorista: str = Field(min_length=10, max_length=400)
 
 
 class OnibusTerminalRegisterPassengerResponse(BaseModel):
@@ -756,6 +792,37 @@ class OnibusTerminalRegisterPassengerResponse(BaseModel):
     codigo_pessoa: UUID
     nome_completo: str
     matricula: str
+    quantidade_templates: int
+    termo_lgpd_versao: str
+
+
+class OnibusTerminalRegisterDriverRequest(_OnibusTerminalBiometryRegisterBase):
+    """Cadastro de novo motorista pelo aplicativo com autorização por PIN universal."""
+
+    token_autorizacao: str = Field(min_length=10, max_length=400)
+    pin: str | None = Field(default=None, max_length=8)
+    eh_passageiro: bool = False
+
+    @field_validator("pin")
+    @classmethod
+    def validate_optional_pin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return _validate_pin_digits(cleaned, "O PIN pessoal do motorista")
+
+
+class OnibusTerminalRegisterDriverResponse(BaseModel):
+    """Confirmação do motorista cadastrado pelo aplicativo do terminal."""
+
+    id_pessoa: int
+    codigo_pessoa: UUID
+    nome_completo: str
+    matricula: str
+    eh_passageiro: bool
+    possui_pin: bool
     quantidade_templates: int
     termo_lgpd_versao: str
 

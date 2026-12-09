@@ -29,6 +29,7 @@ from app.modules.catalogs.models import Setor
 from app.modules.onibus import terminal_service
 from app.modules.onibus.crypto import (
     create_driver_confirmation_token,
+    create_universal_driver_register_token,
     decrypt_evidence_jpeg,
 )
 from app.modules.onibus.models import (
@@ -734,3 +735,148 @@ class OnibusTerminalFlowTests(TestCase):
         self.assertEqual(sync_resp.status_code, 200, sync_resp.text)
         self.assertEqual(sync_resp.json()["processados"], 1)
         self.assertEqual(sync_resp.json()["itens"][0]["status"], "PROCESSADO")
+
+    def test_terminal_register_driver_via_universal_pin_and_login(self):
+        term_headers = self._pair()
+
+        # Antes de o RH configurar o PIN universal -> 409
+        not_configured = self.client.post(
+            "/onibus/terminal/cadastro-motorista/autorizar",
+            json={"pin": "998877"},
+            headers=term_headers,
+        )
+        self.assertEqual(not_configured.status_code, 409)
+
+        # RH define PIN universal
+        cfg_resp = self.client.put(
+            "/onibus/config/pin-cadastro-motorista",
+            json={"pin": "998877"},
+            headers=self.rh_headers,
+        )
+        self.assertEqual(cfg_resp.status_code, 200, cfg_resp.text)
+
+        # PIN universal errado -> 401
+        wrong_pin = self.client.post(
+            "/onibus/terminal/cadastro-motorista/autorizar",
+            json={"pin": "111222"},
+            headers=term_headers,
+        )
+        self.assertEqual(wrong_pin.status_code, 401)
+
+        # PIN universal correto -> devolve token_autorizacao
+        auth_resp = self.client.post(
+            "/onibus/terminal/cadastro-motorista/autorizar",
+            json={"pin": "998877"},
+            headers=term_headers,
+        )
+        self.assertEqual(auth_resp.status_code, 200, auth_resp.text)
+        auth_token = auth_resp.json()["token_autorizacao"]
+        self.assertTrue(auth_resp.json()["autorizado"])
+
+        # Token comum de motorista não substitui token de autorização universal (domínio separado)
+        driver_token = create_driver_confirmation_token(
+            id_terminal=self.terminal["id_terminal"],
+            id_pessoa_motorista=self.driver["id_pessoa"],
+            metodo="PIN",
+            signing_key=self.settings.session_signing_key,
+            ttl_seconds=120,
+        )
+        wrong_token = self.client.post(
+            "/onibus/terminal/motoristas",
+            json={
+                "token_autorizacao": driver_token,
+                "nome_completo": "Token Trocado",
+                "vetores": [_vec(12.1), _vec(12.11), _vec(12.12)],
+                "qualidade": ["0.92", "0.94", "0.91"],
+                "versao_modelo": MODEL_VERSION,
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(wrong_token.status_code, 401)
+
+        # Rejeita PIN pessoal já usado por outro motorista ativo (482910)
+        dup_pin = self.client.post(
+            "/onibus/terminal/motoristas",
+            json={
+                "token_autorizacao": auth_token,
+                "nome_completo": "Motorista Novo Teste",
+                "pin": "482910",
+                "vetores": [_vec(12.1), _vec(12.11), _vec(12.12)],
+                "qualidade": ["0.92", "0.94", "0.91"],
+                "versao_modelo": MODEL_VERSION,
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(dup_pin.status_code, 409)
+
+        # Cadastra motorista novo com PIN pessoal exclusivo + 3 amostras faciais
+        created = self.client.post(
+            "/onibus/terminal/motoristas",
+            json={
+                "token_autorizacao": auth_token,
+                "nome_completo": "Roberto Novo Motorista",
+                "pin": "556677",
+                "eh_passageiro": False,
+                "vetores": [_vec(12.1), _vec(12.11), _vec(12.12)],
+                "qualidade": ["0.92", "0.94", "0.91"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        body = created.json()
+        self.assertEqual(body["nome_completo"], "Roberto Novo Motorista")
+        self.assertTrue(body["matricula"].startswith("ONB-"))
+        self.assertTrue(body["possui_pin"])
+        self.assertFalse(body["eh_passageiro"])
+        self.assertEqual(body["quantidade_templates"], 3)
+
+        # Novo motorista já autentica por rosto e por PIN pessoal e consegue abrir viagem
+        face_login = self.client.post(
+            "/onibus/terminal/identificar-motorista",
+            json={"leituras": [_vec(12.105), _vec(12.115)], "versao_modelo": MODEL_VERSION},
+            headers=term_headers,
+        )
+        self.assertEqual(face_login.status_code, 200, face_login.text)
+        self.assertTrue(face_login.json()["reconhecido"])
+        self.assertEqual(face_login.json()["id_pessoa"], body["id_pessoa"])
+
+        pin_login = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            json={"pin": "556677"},
+            headers=term_headers,
+        )
+        self.assertEqual(pin_login.status_code, 200, pin_login.text)
+        self.assertTrue(pin_login.json()["reconhecido"])
+        self.assertEqual(pin_login.json()["id_pessoa"], body["id_pessoa"])
+
+        # Token expirado é rejeitado
+        expired_token = create_universal_driver_register_token(
+            id_terminal=self.terminal["id_terminal"],
+            signing_key=self.settings.session_signing_key,
+            ttl_seconds=-10,
+        )
+        expired_resp = self.client.post(
+            "/onibus/terminal/motoristas",
+            json={
+                "token_autorizacao": expired_token,
+                "nome_completo": "Token Expirado",
+                "vetores": [_vec(15.1), _vec(15.11), _vec(15.12)],
+                "qualidade": ["0.90", "0.91", "0.92"],
+                "versao_modelo": MODEL_VERSION,
+            },
+            headers=term_headers,
+        )
+        self.assertEqual(expired_resp.status_code, 401)
+
+        # Auditoria gravou evento do terminal
+        evt = self.db.scalar(
+            select(OnibusEvento).where(
+                OnibusEvento.tipo_evento == "MOTORISTA_CADASTRADO_TERMINAL",
+                OnibusEvento.entidade_id == body["id_pessoa"],
+            )
+        )
+        assert evt is not None
+        self.assertEqual(evt.detalhes["origem"], "TERMINAL_PIN_UNIVERSAL")
+        self.assertEqual(evt.detalhes["possui_pin"], True)

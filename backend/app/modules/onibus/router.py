@@ -65,13 +65,18 @@ from .schemas import (
     OnibusTerminalOpenTripRequest,
     OnibusTerminalPairRequest,
     OnibusTerminalPairResponse,
+    OnibusTerminalRegisterDriverRequest,
+    OnibusTerminalRegisterDriverResponse,
     OnibusTerminalRegisterPassengerRequest,
     OnibusTerminalRegisterPassengerResponse,
     OnibusTerminalResponse,
     OnibusTerminalSyncRequest,
     OnibusTerminalSyncResponse,
+    OnibusTerminalUniversalPinAuthRequest,
+    OnibusTerminalUniversalPinAuthResponse,
     OnibusTerminalUpdate,
     OnibusTerminalViagemAberta,
+    OnibusUniversalCadastroPinStatusResponse,
     OnibusVeiculoCreate,
     OnibusVeiculoResponse,
     OnibusVeiculoUpdate,
@@ -261,6 +266,51 @@ def generate_terminal_pairing_code(
     """Gera código temporário de pareamento (uso único, 15 min) exibido uma única vez."""
     _no_store(response)
     return service.generate_terminal_pairing_code(db, id_terminal=id_terminal, access=access)
+
+
+@router.get(
+    "/config/pin-cadastro-motorista",
+    response_model=OnibusUniversalCadastroPinStatusResponse,
+)
+def get_universal_driver_register_pin_status(
+    db: DatabaseSession,
+    response: Response,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Informa se o PIN universal de cadastro de motoristas no aplicativo está configurado."""
+    _no_store(response)
+    return service.get_universal_cadastro_pin_status(db, access=access)
+
+
+@router.put(
+    "/config/pin-cadastro-motorista",
+    response_model=OnibusUniversalCadastroPinStatusResponse,
+)
+def set_universal_driver_register_pin(
+    payload: OnibusPessoaPinInput,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Define ou altera o PIN universal usado no aplicativo para cadastrar novos motoristas."""
+    _no_store(response)
+    return service.set_universal_cadastro_pin(db, payload=payload, access=access)
+
+
+@router.delete(
+    "/config/pin-cadastro-motorista",
+    response_model=OnibusUniversalCadastroPinStatusResponse,
+)
+def clear_universal_driver_register_pin(
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Desativa o PIN universal de cadastro de motoristas no aplicativo."""
+    _no_store(response)
+    return service.clear_universal_cadastro_pin(db, access=access)
 
 
 # ---------------------------------------------------------------------------
@@ -590,6 +640,41 @@ def register_terminal_passenger(
     """Cadastra novo passageiro (nome + biometria) autorizado pelo motorista no terminal."""
     _no_store(response)
     return terminal_service.register_passenger(db, terminal=terminal, payload=payload)
+
+
+@router.post(
+    "/terminal/cadastro-motorista/autorizar",
+    response_model=OnibusTerminalUniversalPinAuthResponse,
+)
+def authorize_terminal_driver_register(
+    payload: OnibusTerminalUniversalPinAuthRequest,
+    db: DatabaseSession,
+    response: Response,
+    terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
+) -> OnibusTerminalUniversalPinAuthResponse:
+    """Valida o PIN universal do RH (com rate limit) para liberar cadastro de motorista no app."""
+    _no_store(response)
+    return terminal_service.authorize_universal_driver_register(
+        db,
+        terminal=terminal,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/terminal/motoristas",
+    response_model=OnibusTerminalRegisterDriverResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_terminal_driver(
+    payload: OnibusTerminalRegisterDriverRequest,
+    db: DatabaseSession,
+    response: Response,
+    terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
+) -> OnibusTerminalRegisterDriverResponse:
+    """Cadastra novo motorista (nome + biometria + PIN pessoal opcional) autorizado pelo PIN universal."""
+    _no_store(response)
+    return terminal_service.register_driver(db, terminal=terminal, payload=payload)
 
 
 @router.post(

@@ -10,6 +10,7 @@ import type {
   OnibusRota,
   OnibusSentido,
   OnibusTerminal,
+  OnibusUniversalCadastroPinStatus,
   OnibusVeiculo,
 } from "../types";
 
@@ -78,18 +79,27 @@ export function OnibusCadastrosPage() {
   const [pairingResult, setPairingResult] = useState<OnibusPairingCodeResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const [universalPinStatus, setUniversalPinStatus] = useState<OnibusUniversalCadastroPinStatus | null>(null);
+  const [universalPinModalOpen, setUniversalPinModalOpen] = useState(false);
+  const [universalPinValue, setUniversalPinValue] = useState("");
+  const [universalPinConfirm, setUniversalPinConfirm] = useState("");
+  const [universalPinError, setUniversalPinError] = useState("");
+  const [confirmClearUniversalPin, setConfirmClearUniversalPin] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError("");
     try {
-      const [busList, routeList, terminalList] = await Promise.all([
+      const [busList, routeList, terminalList, pinConfig] = await Promise.all([
         onibusApi.listVeiculos(),
         onibusApi.listRotas(),
         onibusApi.listTerminais(),
+        onibusApi.getUniversalCadastroPinStatus().catch(() => null),
       ]);
       setVeiculos(busList);
       setRotas(routeList);
       setTerminais(terminalList);
+      setUniversalPinStatus(pinConfig);
       if (!didAutoPickTabRef.current) {
         didAutoPickTabRef.current = true;
         if (!busList.some((item) => item.ativo)) {
@@ -374,6 +384,53 @@ export function OnibusCadastrosPage() {
     else openTerminalCreate();
   };
 
+  const openUniversalPinModal = () => {
+    setUniversalPinValue("");
+    setUniversalPinConfirm("");
+    setUniversalPinError("");
+    setUniversalPinModalOpen(true);
+  };
+
+  const submitUniversalPin = async (event: FormEvent) => {
+    event.preventDefault();
+    setUniversalPinError("");
+    const cleaned = universalPinValue.trim();
+    if (!/^[0-9]{6,8}$/.test(cleaned)) {
+      setUniversalPinError("O PIN universal deve conter de 6 a 8 dígitos numéricos (apenas números).");
+      return;
+    }
+    if (cleaned !== universalPinConfirm.trim()) {
+      setUniversalPinError("A confirmação do PIN universal não confere.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await onibusApi.setUniversalCadastroPin({ pin: cleaned });
+      setUniversalPinStatus(updated);
+      setUniversalPinModalOpen(false);
+      setNotice("PIN universal de cadastro de motorista atualizado com sucesso.");
+    } catch (error: unknown) {
+      setUniversalPinError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmClearUniversalPin = async () => {
+    setSaving(true);
+    setLoadError("");
+    try {
+      const updated = await onibusApi.clearUniversalCadastroPin();
+      setUniversalPinStatus(updated);
+      setConfirmClearUniversalPin(false);
+      setNotice("PIN universal desativado. Novos cadastros de motorista pelo terminal exigem configurar outro PIN.");
+    } catch (error: unknown) {
+      setLoadError(messageFromApiError(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className={cx(styles, commonStyles, "portal-page page-stack onibus-page")}>
       <header className={cx(styles, commonStyles, "page-heading-row page-header")}>
@@ -499,6 +556,79 @@ export function OnibusCadastrosPage() {
             </button>
           </div>
         </div>
+
+        {tab === "terminais" && universalPinStatus && (
+          <div style={{ padding: "14px 20px", borderBottom: "1px solid #edf0ed" }}>
+            <div
+              className={cx(
+                styles,
+                commonStyles,
+                `bio-guide-card ${
+                  universalPinStatus.disponivel && universalPinStatus.configurado
+                    ? "bio-guide-card-ok"
+                    : "bio-guide-card-warn"
+                }`,
+              )}
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+              }}
+            >
+              <div style={{ flex: "1 1 280px", minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "4px" }}>
+                  <strong style={{ color: "var(--brand-navy)", fontSize: "14px" }}>
+                    PIN universal para cadastrar motorista no celular
+                  </strong>
+                  {!universalPinStatus.disponivel ? (
+                    <span className={cx(styles, commonStyles, "tag tag-warning")}>Banco pendente</span>
+                  ) : universalPinStatus.configurado ? (
+                    <span className={cx(styles, commonStyles, "tag tag-active")}>Ativo</span>
+                  ) : (
+                    <span className={cx(styles, commonStyles, "tag tag-warning")}>Não definido</span>
+                  )}
+                </div>
+                <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>
+                  {!universalPinStatus.disponivel
+                    ? "A tabela de configuração ainda não foi criada no banco de dados. Aplique a migration antes de definir o PIN universal."
+                    : universalPinStatus.configurado
+                      ? `Autoriza cadastrar novos motoristas diretamente no terminal.${
+                          universalPinStatus.atualizado_em
+                            ? ` Atualizado em ${formatApiDateTime(universalPinStatus.atualizado_em)}${
+                                universalPinStatus.atualizado_por_nome ? ` por ${universalPinStatus.atualizado_por_nome}` : ""
+                              }.`
+                            : ""
+                        }`
+                      : "Defina um PIN numérico de 6 a 8 dígitos para liberar o cadastro de novos motoristas pelo aparelho do ônibus."}
+                </p>
+              </div>
+              {universalPinStatus.disponivel && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    disabled={saving}
+                    onClick={openUniversalPinModal}
+                  >
+                    {universalPinStatus.configurado ? "Alterar PIN universal" : "Definir PIN universal"}
+                  </button>
+                  {universalPinStatus.configurado && (
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      disabled={saving}
+                      onClick={() => setConfirmClearUniversalPin(true)}
+                    >
+                      Desativar
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className={cx(styles, commonStyles, "filter-bar")}>
           <div className={cx(styles, commonStyles, "filter-group")}>
@@ -1118,6 +1248,144 @@ export function OnibusCadastrosPage() {
                   onClick={() => void confirmToggle()}
                 >
                   {saving ? "Processando..." : toggleTarget.nextActive ? "Reativar" : "Confirmar"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Definir/Alterar PIN Universal de Cadastro de Motorista */}
+      {universalPinModalOpen && (
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="universal-pin-modal-title"
+        >
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CADASTRO NO TERMINAL</p>
+                <h2 id="universal-pin-modal-title">
+                  {universalPinStatus?.configurado ? "Alterar PIN universal" : "Definir PIN universal"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setUniversalPinModalOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <form
+              className={cx(styles, commonStyles, "modal-body")}
+              onSubmit={(event) => void submitUniversalPin(event)}
+            >
+              {universalPinError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")}>{universalPinError}</div>
+              )}
+              <div className={cx(styles, commonStyles, "info-box")}>
+                Este PIN autoriza cadastrar um novo motorista diretamente pelo aplicativo do ônibus. Por segurança,
+                apenas o hash Argon2 é gravado no servidor; guarde ou compartilhe apenas com quem deve autorizar novos
+                cadastros.
+              </div>
+              <div className={cx(styles, commonStyles, "field-grid-two")}>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  PIN universal (6 a 8 dígitos) *
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    maxLength={8}
+                    value={universalPinValue}
+                    onChange={(event) => setUniversalPinValue(event.target.value.replace(/\D/g, ""))}
+                    placeholder="Somente números"
+                  />
+                </label>
+                <label className={cx(styles, commonStyles, "form-field")}>
+                  Confirmar PIN universal *
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    maxLength={8}
+                    value={universalPinConfirm}
+                    onChange={(event) => setUniversalPinConfirm(event.target.value.replace(/\D/g, ""))}
+                    placeholder="Repita o PIN"
+                  />
+                </label>
+              </div>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setUniversalPinModalOpen(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  disabled={saving}
+                >
+                  {saving ? "Salvando..." : "Salvar PIN universal"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Desativação do PIN Universal */}
+      {confirmClearUniversalPin && (
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-universal-pin-modal-title"
+        >
+          <div className={cx(styles, commonStyles, "modal-card")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>CONFIRMAÇÃO</p>
+                <h2 id="clear-universal-pin-modal-title">Desativar PIN universal</h2>
+              </div>
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "modal-close")}
+                aria-label="Fechar"
+                onClick={() => setConfirmClearUniversalPin(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className={cx(styles, commonStyles, "modal-body")}>
+              <div className={cx(styles, commonStyles, "warning-box")}>
+                Ao desativar o PIN universal, nenhum aparelho conseguirá cadastrar novos motoristas até que um novo PIN
+                seja configurado pelo RH. Motoristas já cadastrados continuam entrando normalmente.
+              </div>
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={() => setConfirmClearUniversalPin(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-danger")}
+                  disabled={saving}
+                  onClick={() => void handleConfirmClearUniversalPin()}
+                >
+                  {saving ? "Desativando..." : "Desativar PIN universal"}
                 </button>
               </div>
             </div>

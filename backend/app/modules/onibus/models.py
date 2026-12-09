@@ -546,3 +546,21 @@ class OnibusEvento(Base):
     )
     ocorrido_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     detalhes: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+
+
+class OnibusConfig(Base):
+    """Configuração singleton (id_config=1) do módulo Controle do Ônibus."""
+
+    __tablename__ = "op_logistica_onibus_config"
+    __table_args__ = (
+        CheckConstraint("id_config = 1", name="ck_op_log_onibus_cfg_singleton"),
+    )
+
+    id_config: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    hash_pin_cadastro_motorista: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    atualizado_por: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_cfg_usr"),
+        nullable=True,
+    )

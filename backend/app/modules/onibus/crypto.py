@@ -30,6 +30,7 @@ _VECTOR_STRUCT = struct.Struct(f"<{FACE_VECTOR_DIMENSIONS}f")
 _AAD_FACE_TEMPLATE = b"onibus:template-facial:v1"
 _AAD_EVIDENCE_JPEG = b"onibus:evidencia-jpeg:v1"
 _DRIVER_TOKEN_DOMAIN = b"onibus:driver-confirm:v1:"
+_UNIVERSAL_REGISTER_TOKEN_DOMAIN = b"onibus:universal-driver-reg:v1:"
 
 # Alfabeto sem caracteres ambíguos (0/O/1/I) para facilitar digitação do pareamento no ônibus.
 PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -243,3 +244,79 @@ def verify_driver_confirmation_token(
         metodo=metodo,
         expira_em_ts=exp,
     )
+
+
+def create_universal_driver_register_token(
+    *,
+    id_terminal: int,
+    signing_key: bytes,
+    ttl_seconds: int = 300,
+    now_ts: int | None = None,
+) -> str:
+    """Cria token HMAC temporário autorizando o cadastro de motorista em um terminal."""
+    issued_at = int(time.time()) if now_ts is None else int(now_ts)
+    expira_em_ts = issued_at + ttl_seconds
+    payload_bytes = json.dumps(
+        {
+            "v": 1,
+            "tid": id_terminal,
+            "scope": "REGISTER_DRIVER",
+            "exp": expira_em_ts,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    payload_b64 = _b64url_encode(payload_bytes)
+    sig = hmac_new(
+        signing_key,
+        _UNIVERSAL_REGISTER_TOKEN_DOMAIN + payload_b64.encode("ascii"),
+        sha256,
+    ).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def verify_universal_driver_register_token(
+    token: str | None,
+    *,
+    expected_terminal_id: int,
+    signing_key: bytes,
+    now_ts: int | None = None,
+) -> int:
+    """Valida token HMAC temporário do PIN universal de cadastro de motorista."""
+    if not token or "." not in token:
+        raise InvalidDriverTokenError("Autorização de cadastro de motorista ausente ou inválida.")
+    parts = token.split(".")
+    if len(parts) != 2:
+        raise InvalidDriverTokenError("Formato de token de cadastro de motorista inválido.")
+    payload_b64, supplied_sig_b64 = parts
+
+    expected_sig_b64 = _b64url_encode(
+        hmac_new(
+            signing_key,
+            _UNIVERSAL_REGISTER_TOKEN_DOMAIN + payload_b64.encode("ascii"),
+            sha256,
+        ).digest()
+    )
+    if not compare_digest(expected_sig_b64, supplied_sig_b64):
+        raise InvalidDriverTokenError("Assinatura da autorização de cadastro inválida.")
+
+    try:
+        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        version = data["v"]
+        tid = int(data["tid"])
+        scope = data["scope"]
+        exp = int(data["exp"])
+    except Exception as exc:
+        raise InvalidDriverTokenError("Conteúdo da autorização de cadastro inválido.") from exc
+
+    if version != 1 or scope != "REGISTER_DRIVER":
+        raise InvalidDriverTokenError("Escopo da autorização de cadastro inválido.")
+    if tid != expected_terminal_id:
+        raise InvalidDriverTokenError("Autorização pertence a outro terminal.")
+
+    current_ts = int(time.time()) if now_ts is None else int(now_ts)
+    if current_ts > exp:
+        raise InvalidDriverTokenError(
+            "O tempo para cadastrar o motorista expirou. Informe o PIN universal novamente."
+        )
+    return exp

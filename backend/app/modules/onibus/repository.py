@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import Usuario
 from app.modules.catalogs.models import Setor
 
 from .models import (
+    OnibusConfig,
     OnibusEmbarque,
     OnibusEvento,
     OnibusEvidencia,
@@ -1187,3 +1188,46 @@ def list_tentativas_in_period(
     if id_veiculo is not None:
         statement = statement.where(OnibusTentativa.id_veiculo == id_veiculo)
     return list(db.scalars(statement.order_by(OnibusTentativa.ocorrida_em.asc())).all())
+
+
+# ---------------------------------------------------------------------------
+# Configuração Singleton (PIN universal de cadastro no aplicativo)
+# ---------------------------------------------------------------------------
+
+
+def is_onibus_config_table_available(db: Session) -> bool:
+    """Confirma se a migration da tabela op_logistica_onibus_config já foi aplicada."""
+    return inspect(db.get_bind()).has_table(OnibusConfig.__tablename__)
+
+
+def get_onibus_config(db: Session) -> OnibusConfig | None:
+    """Lê a linha singleton (id_config=1) de configuração do módulo ônibus."""
+    if not is_onibus_config_table_available(db):
+        return None
+    return db.get(OnibusConfig, 1)
+
+
+def get_or_create_onibus_config(
+    db: Session,
+    *,
+    now: datetime,
+) -> OnibusConfig:
+    """Obtém ou inicializa a linha singleton (id_config=1) de configuração do módulo ônibus."""
+    config = db.get(OnibusConfig, 1)
+    if config is None:
+        config = OnibusConfig(
+            id_config=1,
+            hash_pin_cadastro_motorista=None,
+            atualizado_em=now,
+            atualizado_por=None,
+        )
+        db.add(config)
+        db.flush()
+    return config
+
+
+def get_usuario_nome_by_id(db: Session, id_usuario: int | None) -> str | None:
+    if id_usuario is None:
+        return None
+    user = db.get(Usuario, id_usuario)
+    return user.nome_completo if user is not None else None

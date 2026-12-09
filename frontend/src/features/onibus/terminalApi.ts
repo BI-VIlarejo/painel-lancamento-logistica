@@ -4,6 +4,7 @@ import { isDemoMode } from "../../shared/api/apiClient";
 import { ApiError, errorFromResponse } from "../../shared/api/apiError";
 import { FACE_MODEL_VERSION } from "./faceEngine";
 import { clearTerminalToken, getTerminalToken } from "./terminalStorage";
+import { onibusDemoApi } from "./demoApi";
 import type {
   OnibusTerminalABordoItem,
   OnibusTerminalBoardRequest,
@@ -14,10 +15,13 @@ import type {
   OnibusTerminalDriverConfirmResponse,
   OnibusTerminalOpenTripRequest,
   OnibusTerminalPairResponse,
+  OnibusTerminalRegisterDriverRequest,
+  OnibusTerminalRegisterDriverResponse,
   OnibusTerminalRegisterPassengerRequest,
   OnibusTerminalRegisterPassengerResponse,
   OnibusTerminalSyncItem,
   OnibusTerminalSyncResponse,
+  OnibusTerminalUniversalPinAuthResponse,
   OnibusTerminalViagemAberta,
 } from "./types";
 
@@ -208,6 +212,33 @@ export const terminalApi = {
       };
     }
     return terminalFetch<OnibusTerminalRegisterPassengerResponse>("/onibus/terminal/passageiros", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  async authorizeUniversalDriverRegister(pin: string): Promise<OnibusTerminalUniversalPinAuthResponse> {
+    if (isDemoMode) {
+      try {
+        return await onibusDemoApi.authorizeDemoUniversalDriverPin(pin);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Falha na validação do PIN universal.";
+        throw new ApiError(msg, msg.includes("configurado") ? 409 : 401);
+      }
+    }
+    return terminalFetch<OnibusTerminalUniversalPinAuthResponse>("/onibus/terminal/cadastro-motorista/autorizar", {
+      method: "POST",
+      body: { pin },
+    });
+  },
+
+  async registerDriver(
+    payload: OnibusTerminalRegisterDriverRequest,
+  ): Promise<OnibusTerminalRegisterDriverResponse> {
+    if (isDemoMode) {
+      return onibusDemoApi.registerDemoDriver(payload);
+    }
+    return terminalFetch<OnibusTerminalRegisterDriverResponse>("/onibus/terminal/motoristas", {
       method: "POST",
       body: payload,
     });

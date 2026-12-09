@@ -37,7 +37,11 @@ import type {
   OnibusTentativaListFilters,
   OnibusTerminal,
   OnibusTerminalCreate,
+  OnibusTerminalRegisterDriverRequest,
+  OnibusTerminalRegisterDriverResponse,
+  OnibusTerminalUniversalPinAuthResponse,
   OnibusTerminalUpdate,
+  OnibusUniversalCadastroPinStatus,
   OnibusVeiculo,
   OnibusVeiculoCreate,
   OnibusVeiculoUpdate,
@@ -56,6 +60,9 @@ type DemoOnibusState = {
   terminais: OnibusTerminal[];
   pessoas: OnibusPessoa[];
   templates?: Record<number, number[][]>;
+  universalCadastroPin?: string | null;
+  universalCadastroPinAtualizadoEm?: string | null;
+  universalCadastroPinAtualizadoPor?: string | null;
 };
 
 const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 120));
@@ -157,6 +164,9 @@ function initialState(): DemoOnibusState {
         atualizado_em: created,
       },
     ],
+    universalCadastroPin: "123456",
+    universalCadastroPinAtualizadoEm: created,
+    universalCadastroPinAtualizadoPor: "RH Demo",
     pessoas: [
       {
         id_pessoa: 1,
@@ -454,6 +464,114 @@ export const onibusDemoApi = {
       apelido: item.apelido,
       codigo_pareamento: code,
       expira_em: expires,
+    };
+  },
+
+  async getUniversalCadastroPinStatus(): Promise<OnibusUniversalCadastroPinStatus> {
+    await pause();
+    const state = readState();
+    const configured = Boolean(state.universalCadastroPin);
+    return {
+      disponivel: true,
+      configurado: configured,
+      atualizado_em: state.universalCadastroPinAtualizadoEm ?? null,
+      atualizado_por_nome: state.universalCadastroPinAtualizadoPor ?? null,
+    };
+  },
+
+  async setUniversalCadastroPin(payload: OnibusPessoaPinInput): Promise<OnibusUniversalCadastroPinStatus> {
+    await pause();
+    const cleaned = payload.pin.trim();
+    if (!/^[0-9]{6,8}$/.test(cleaned)) {
+      throw new Error("O PIN universal deve conter de 6 a 8 dígitos numéricos.");
+    }
+    const state = readState();
+    const now = nowIso();
+    state.universalCadastroPin = cleaned;
+    state.universalCadastroPinAtualizadoEm = now;
+    state.universalCadastroPinAtualizadoPor = "Usuário Demo (RH)";
+    writeState(state);
+    return {
+      disponivel: true,
+      configurado: true,
+      atualizado_em: now,
+      atualizado_por_nome: "Usuário Demo (RH)",
+    };
+  },
+
+  async clearUniversalCadastroPin(): Promise<OnibusUniversalCadastroPinStatus> {
+    await pause();
+    const state = readState();
+    const now = nowIso();
+    state.universalCadastroPin = null;
+    state.universalCadastroPinAtualizadoEm = now;
+    state.universalCadastroPinAtualizadoPor = "Usuário Demo (RH)";
+    writeState(state);
+    return {
+      disponivel: true,
+      configurado: false,
+      atualizado_em: now,
+      atualizado_por_nome: "Usuário Demo (RH)",
+    };
+  },
+
+  async authorizeDemoUniversalDriverPin(pin: string): Promise<OnibusTerminalUniversalPinAuthResponse> {
+    await pause();
+    const state = readState();
+    const configuredPin = state.universalCadastroPin;
+    if (!configuredPin) {
+      throw new Error("PIN universal de cadastro de motorista ainda não foi configurado pelo RH.");
+    }
+    if (pin.trim() !== configuredPin) {
+      throw new Error("PIN universal de cadastro incorreto.");
+    }
+    return {
+      autorizado: true,
+      token_autorizacao: "demo-universal-driver-reg-token",
+      expira_em_segundos: 300,
+    };
+  },
+
+  async registerDemoDriver(
+    payload: OnibusTerminalRegisterDriverRequest,
+  ): Promise<OnibusTerminalRegisterDriverResponse> {
+    await pause();
+    const state = readState();
+    const nextId = state.pessoas.reduce((max, item) => Math.max(max, item.id_pessoa), 0) + 1;
+    const now = nowIso();
+    const matricula = `ONB-${String(nextId).padStart(4, "0")}`;
+    const hasPin = Boolean(payload.pin && /^[0-9]{6,8}$/.test(payload.pin.trim()));
+    const person: OnibusPessoa = {
+      id_pessoa: nextId,
+      codigo_pessoa: uuid(),
+      nome_completo: payload.nome_completo.trim(),
+      matricula,
+      setor_trabalho: null,
+      eh_passageiro: Boolean(payload.eh_passageiro),
+      eh_motorista: true,
+      possui_pin: hasPin,
+      id_rota_habitual: null,
+      nome_rota_habitual: null,
+      biometria_situacao: "CADASTRADA",
+      quantidade_templates: payload.vetores.length,
+      termo_lgpd_versao: payload.termo_lgpd_versao ?? "v1.0",
+      termo_lgpd_registrado_em: now,
+      ativo: true,
+      criado_em: now,
+      atualizado_em: now,
+    };
+    state.pessoas = [person, ...state.pessoas];
+    state.templates = { ...(state.templates ?? {}), [nextId]: payload.vetores };
+    writeState(state);
+    return {
+      id_pessoa: person.id_pessoa,
+      codigo_pessoa: person.codigo_pessoa,
+      nome_completo: person.nome_completo,
+      matricula: person.matricula,
+      eh_passageiro: person.eh_passageiro,
+      possui_pin: person.possui_pin,
+      quantidade_templates: person.quantidade_templates,
+      termo_lgpd_versao: person.termo_lgpd_versao ?? "v1.0",
     };
   },
 

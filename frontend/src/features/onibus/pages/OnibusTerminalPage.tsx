@@ -41,7 +41,6 @@ import type {
   OnibusTerminalABordoItem,
   OnibusTerminalCloseTripResponse,
   OnibusTerminalContext,
-  OnibusTerminalRegisterPassengerResponse,
   OnibusTerminalSyncItem,
 } from "../types";
 
@@ -55,6 +54,7 @@ type TerminalScreen =
   | "SEM_VIAGEM"
   | "IDENTIFICANDO_MOTORISTA"
   | "MOTORISTA_PIN"
+  | "CADASTRO_MOTORISTA_PIN"
   | "ESCOLHER_ROTA"
   | "AGUARDANDO_PASSAGEIRO"
   | "LENDO"
@@ -64,6 +64,17 @@ type TerminalScreen =
   | "CADASTRAR_PASSAGEIRO_FORM"
   | "CADASTRAR_PASSAGEIRO_CAPTURA"
   | "CADASTRAR_PASSAGEIRO_SUCESSO";
+
+type RegisterMode = "PASSAGEIRO" | "MOTORISTA";
+
+type RegisteredPersonSummary = {
+  mode: RegisterMode;
+  nome_completo: string;
+  matricula: string;
+  quantidade_templates: number;
+  eh_passageiro?: boolean;
+  possui_pin?: boolean;
+};
 
 type DriverPurpose = "OPEN" | "CLOSE" | "REGISTER";
 
@@ -141,13 +152,31 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
 
   const [registerReturnScreen, setRegisterReturnScreen] = useState<"SEM_VIAGEM" | "MENU_MOTORISTA">("SEM_VIAGEM");
+  const [registerMode, setRegisterMode] = useState<RegisterMode>("PASSAGEIRO");
+  const [universalCadastroPin, setUniversalCadastroPin] = useState("");
+  const [driverRegisterAuthToken, setDriverRegisterAuthToken] = useState("");
+  const [driverPersonalPin, setDriverPersonalPin] = useState("");
+  const [driverPersonalPinConfirm, setDriverPersonalPinConfirm] = useState("");
+  const [driverAlsoPassenger, setDriverAlsoPassenger] = useState(false);
   const [registerName, setRegisterName] = useState("");
   const [registerLgpdAccepted, setRegisterLgpdAccepted] = useState(false);
   const [registerSamples, setRegisterSamples] = useState<RegisterSample[]>([]);
   const [registerLiveQuality, setRegisterLiveQuality] = useState<FaceFrameAnalysis | null>(null);
   const [registerCapturing, setRegisterCapturing] = useState(false);
   const [registerCaptureKey, setRegisterCaptureKey] = useState(0);
-  const [registeredPassenger, setRegisteredPassenger] = useState<OnibusTerminalRegisterPassengerResponse | null>(null);
+  const [registeredPerson, setRegisteredPerson] = useState<RegisteredPersonSummary | null>(null);
+
+  const resetRegistrationFormFields = () => {
+    setRegisterName("");
+    setDriverPersonalPin("");
+    setDriverPersonalPinConfirm("");
+    setDriverAlsoPassenger(false);
+    setRegisterLgpdAccepted(false);
+    setRegisterSamples([]);
+    setRegisterLiveQuality(null);
+    setRegisteredPerson(null);
+    setFlowError("");
+  };
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -453,12 +482,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setScreen(registerReturnScreen);
         return;
       }
-      setRegisterName("");
-      setRegisterLgpdAccepted(false);
-      setRegisterSamples([]);
-      setRegisterLiveQuality(null);
-      setRegisteredPassenger(null);
-      setFlowError("");
+      setRegisterMode("PASSAGEIRO");
+      setDriverRegisterAuthToken("");
+      resetRegistrationFormFields();
       setScreen("CADASTRAR_PASSAGEIRO_FORM");
       return;
     }
@@ -640,9 +666,66 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setFlowError("Cadastro de passageiro exige conexão com a internet.");
       return;
     }
+    setRegisterMode("PASSAGEIRO");
+    setDriverRegisterAuthToken("");
     setRegisterReturnScreen(fromScreen);
     setFlowError("");
     void startDriverFaceScan("REGISTER", fromScreen);
+  };
+
+  const startDriverRegistrationFlow = () => {
+    unlockTerminalAudio();
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setFlowError("Cadastro de motorista exige conexão com a internet.");
+      return;
+    }
+    setRegisterMode("MOTORISTA");
+    setRegisterReturnScreen("SEM_VIAGEM");
+    setUniversalCadastroPin("");
+    setDriverRegisterAuthToken("");
+    resetRegistrationFormFields();
+    setScreen("CADASTRO_MOTORISTA_PIN");
+  };
+
+  const submitUniversalCadastroPin = async (event: FormEvent) => {
+    event.preventDefault();
+    unlockTerminalAudio();
+    setFlowError("");
+    const cleanedPin = universalCadastroPin.trim();
+    if (!/^[0-9]{6,8}$/.test(cleanedPin)) {
+      setFlowError("Informe o PIN universal numérico de 6 a 8 dígitos.");
+      return;
+    }
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setFlowError("Cadastro de motorista exige conexão com a internet.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const auth = await terminalApi.authorizeUniversalDriverRegister(cleanedPin);
+      playTerminalBeep("success");
+      setDriverRegisterAuthToken(auth.token_autorizacao);
+      setRegisterMode("MOTORISTA");
+      resetRegistrationFormFields();
+      setScreen("CADASTRAR_PASSAGEIRO_FORM");
+    } catch (err: unknown) {
+      if (err instanceof TerminalAuthRevokedError) {
+        clearTerminalToken();
+        onNavigate("/onibus/terminal/parear");
+        return;
+      }
+      if (err instanceof TerminalNetworkError) {
+        setIsOnline(false);
+        setFlowError("Sem conexão com o servidor. Tente novamente quando voltar o sinal.");
+        return;
+      }
+      playTerminalBeep("error");
+      setFlowError(messageFromApiError(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAdvanceRegisterToCapture = async (event: FormEvent) => {
@@ -651,8 +734,26 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setFlowError("");
     const cleanedName = registerName.trim();
     if (cleanedName.length < 2) {
-      setFlowError("Informe o nome completo do passageiro.");
+      setFlowError(
+        registerMode === "MOTORISTA"
+          ? "Informe o nome completo do motorista."
+          : "Informe o nome completo do passageiro.",
+      );
       return;
+    }
+    if (registerMode === "MOTORISTA") {
+      const personalPin = driverPersonalPin.trim();
+      const personalConfirm = driverPersonalPinConfirm.trim();
+      if (personalPin || personalConfirm) {
+        if (!/^[0-9]{6,8}$/.test(personalPin)) {
+          setFlowError("O PIN pessoal do motorista deve conter de 6 a 8 dígitos numéricos.");
+          return;
+        }
+        if (personalPin !== personalConfirm) {
+          setFlowError("A confirmação do PIN pessoal não confere.");
+          return;
+        }
+      }
     }
     if (!registerLgpdAccepted) {
       setFlowError("Confirme a ciência do termo LGPD antes de capturar o rosto.");
@@ -679,35 +780,73 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterCaptureKey((prev) => prev + 1);
   };
 
-  const handleSaveRegisteredPassenger = async (samplesOverride?: RegisterSample[]) => {
+  const handleSaveRegisteredPerson = async (samplesOverride?: RegisterSample[]) => {
     const samplesToSave = samplesOverride ?? registerSamples;
     if (samplesToSave.length < 3) {
       setFlowError("Aguarde pelo menos 3 amostras automáticas (recomendado 5) antes de salvar.");
       return;
     }
-    if (!driverAuth || driverAuth.mode !== "ONLINE") {
+    if (registerMode === "PASSAGEIRO" && (!driverAuth || driverAuth.mode !== "ONLINE")) {
       setFlowError("Identifique o motorista novamente para salvar o passageiro.");
       setScreen(registerReturnScreen);
       return;
     }
+    if (registerMode === "MOTORISTA" && !driverRegisterAuthToken) {
+      setFlowError("Informe o PIN universal novamente para autorizar o cadastro do motorista.");
+      setScreen("CADASTRO_MOTORISTA_PIN");
+      return;
+    }
     if (!navigator.onLine) {
       setIsOnline(false);
-      setFlowError("Sem internet. Conecte-se para salvar o cadastro do passageiro.");
+      setFlowError(
+        registerMode === "MOTORISTA"
+          ? "Sem internet. Conecte-se para salvar o cadastro do motorista."
+          : "Sem internet. Conecte-se para salvar o cadastro do passageiro.",
+      );
       return;
     }
     setBusy(true);
     setFlowError("");
     try {
-      const created = await terminalApi.registerPassenger({
-        token_motorista: driverAuth.token,
-        nome_completo: registerName.trim(),
-        vetores: samplesToSave.map((s) => s.descriptor),
-        qualidade: samplesToSave.map((s) => s.score),
-        versao_modelo: FACE_MODEL_VERSION,
-        termo_lgpd_versao: "v1.0",
-      });
+      const vetores = samplesToSave.map((s) => s.descriptor);
+      const qualidade = samplesToSave.map((s) => s.score);
+      if (registerMode === "MOTORISTA") {
+        const created = await terminalApi.registerDriver({
+          token_autorizacao: driverRegisterAuthToken,
+          nome_completo: registerName.trim(),
+          pin: driverPersonalPin.trim() || null,
+          eh_passageiro: driverAlsoPassenger,
+          vetores,
+          qualidade,
+          versao_modelo: FACE_MODEL_VERSION,
+          termo_lgpd_versao: "v1.0",
+        });
+        setRegisteredPerson({
+          mode: "MOTORISTA",
+          nome_completo: created.nome_completo,
+          matricula: created.matricula,
+          quantidade_templates: created.quantidade_templates,
+          eh_passageiro: created.eh_passageiro,
+          possui_pin: created.possui_pin,
+        });
+      } else {
+        if (!driverAuth || driverAuth.mode !== "ONLINE") return;
+        const created = await terminalApi.registerPassenger({
+          token_motorista: driverAuth.token,
+          nome_completo: registerName.trim(),
+          vetores,
+          qualidade,
+          versao_modelo: FACE_MODEL_VERSION,
+          termo_lgpd_versao: "v1.0",
+        });
+        setRegisteredPerson({
+          mode: "PASSAGEIRO",
+          nome_completo: created.nome_completo,
+          matricula: created.matricula,
+          quantidade_templates: created.quantidade_templates,
+        });
+      }
       playTerminalBeep("success");
-      setRegisteredPassenger(created);
       if (!context?.viagem_aberta) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
@@ -726,12 +865,18 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       }
       if (err instanceof ApiError && err.status === 401) {
         playTerminalBeep("error");
-        setFlowError("A confirmação do motorista expirou. Identifique-se novamente para cadastrar.");
         if (!context?.viagem_aberta) {
           stopCameraStream(streamRef.current, videoRef.current);
           streamRef.current = null;
         }
-        setScreen(registerReturnScreen);
+        if (registerMode === "MOTORISTA") {
+          setDriverRegisterAuthToken("");
+          setFlowError("A autorização do PIN universal expirou. Informe o PIN universal novamente.");
+          setScreen("CADASTRO_MOTORISTA_PIN");
+        } else {
+          setFlowError("A confirmação do motorista expirou. Identifique-se novamente para cadastrar.");
+          setScreen(registerReturnScreen);
+        }
         return;
       }
       playTerminalBeep("error");
@@ -1144,7 +1289,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       return;
     }
     registerAutoSaveRef.current = true;
-    void handleSaveRegisteredPassenger(registerSamples);
+    void handleSaveRegisteredPerson(registerSamples);
   });
 
   const registerFaceOk = !registerDone && !modelsLoadingMsg && registerLiveQuality?.status === "OK";
@@ -1163,13 +1308,17 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     : modelsLoadingMsg
       ? modelsLoadingMsg
       : busy
-        ? "Salvando passageiro..."
+        ? registerMode === "MOTORISTA"
+          ? "Salvando motorista..."
+          : "Salvando passageiro..."
         : registerCapturing
           ? `Capturando foto ${Math.min(registerSamples.length + 1, 5)}/5...`
           : registerDone
             ? "5/5 fotos capturadas! Finalizando cadastro..."
             : !registerLiveQuality
-              ? "Encaixe o rosto do passageiro no oval"
+              ? registerMode === "MOTORISTA"
+                ? "Encaixe o rosto do motorista no oval"
+                : "Encaixe o rosto do passageiro no oval"
               : registerLiveQuality.status === "OK"
                 ? `Captura automática em andamento (${registerSamples.length}/5)...`
                 : registerLiveQuality.message;
@@ -1328,7 +1477,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                           disabled={busy}
                           onClick={() => {
                             registerAutoSaveRef.current = true;
-                            void handleSaveRegisteredPassenger();
+                            void handleSaveRegisteredPerson();
                           }}
                         >
                           {busy
@@ -1487,6 +1636,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   >
                     Cadastrar novo passageiro (motorista)
                   </button>
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                    style={{ flex: "0 0 auto" }}
+                    onClick={startDriverRegistrationFlow}
+                  >
+                    Cadastrar motorista
+                  </button>
                 </div>
               </>
             )}
@@ -1544,6 +1701,56 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   disabled={busy}
                 >
                   {busy ? "Validando..." : "Confirmar PIN"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {screen === "CADASTRO_MOTORISTA_PIN" && (
+          <div className={cx(styles, commonStyles, "flow-panel")}>
+            <form
+              className={cx(styles, commonStyles, "flow-card")}
+              onSubmit={(event) => void submitUniversalCadastroPin(event)}
+            >
+              <h2>Autorizar cadastro de motorista</h2>
+              <p>Informe o PIN universal definido pelo RH para liberar o cadastro de um novo motorista.</p>
+              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+
+              <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                PIN universal de cadastro
+                <input
+                  className={cx(styles, commonStyles, "kiosk-input")}
+                  type="password"
+                  inputMode="numeric"
+                  autoFocus
+                  required
+                  minLength={6}
+                  maxLength={8}
+                  value={universalCadastroPin}
+                  onChange={(event) => setUniversalCadastroPin(event.target.value.replace(/\D/g, ""))}
+                  placeholder="6 a 8 dígitos"
+                />
+              </label>
+
+              <div className={cx(styles, commonStyles, "kiosk-actions-row")}>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
+                  onClick={() => {
+                    setFlowError("");
+                    setUniversalCadastroPin("");
+                    setScreen("SEM_VIAGEM");
+                  }}
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  className={cx(styles, commonStyles, "kiosk-btn-primary")}
+                  disabled={busy}
+                >
+                  {busy ? "Validando..." : "Autorizar cadastro"}
                 </button>
               </div>
             </form>
@@ -1829,16 +2036,26 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               onSubmit={(event) => void handleAdvanceRegisterToCapture(event)}
             >
               <div>
-                <h2>Cadastrar novo passageiro</h2>
+                <h2>
+                  {registerMode === "MOTORISTA" ? "Cadastrar novo motorista" : "Cadastrar novo passageiro"}
+                </h2>
                 <p>
-                  Motorista: <strong>{driverAuth?.nome ?? "Autorizado"}</strong> · Informe apenas o nome completo e capture a biometria (matrícula automática).
+                  {registerMode === "MOTORISTA" ? (
+                    <>
+                      Autorizado pelo PIN universal · Informe o nome completo, um PIN pessoal opcional e capture a biometria (matrícula automática).
+                    </>
+                  ) : (
+                    <>
+                      Motorista: <strong>{driverAuth?.nome ?? "Autorizado"}</strong> · Informe apenas o nome completo e capture a biometria (matrícula automática).
+                    </>
+                  )}
                 </p>
               </div>
 
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
-                Nome completo do passageiro *
+                {registerMode === "MOTORISTA" ? "Nome completo do motorista *" : "Nome completo do passageiro *"}
                 <input
                   className={cx(styles, commonStyles, "kiosk-input")}
                   type="text"
@@ -1848,9 +2065,51 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   maxLength={160}
                   value={registerName}
                   onChange={(event) => setRegisterName(event.target.value)}
-                  placeholder="Ex.: Maria Souza"
+                  placeholder={registerMode === "MOTORISTA" ? "Ex.: João da Silva" : "Ex.: Maria Souza"}
                 />
               </label>
+
+              {registerMode === "MOTORISTA" && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                      PIN pessoal de acesso (opcional)
+                      <input
+                        className={cx(styles, commonStyles, "kiosk-input")}
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="new-password"
+                        maxLength={8}
+                        value={driverPersonalPin}
+                        onChange={(event) => setDriverPersonalPin(event.target.value.replace(/\D/g, ""))}
+                        placeholder="6 a 8 dígitos"
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                      Confirmar PIN pessoal
+                      <input
+                        className={cx(styles, commonStyles, "kiosk-input")}
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="new-password"
+                        maxLength={8}
+                        value={driverPersonalPinConfirm}
+                        onChange={(event) => setDriverPersonalPinConfirm(event.target.value.replace(/\D/g, ""))}
+                        placeholder="Repita se informado"
+                      />
+                    </label>
+                  </div>
+
+                  <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
+                    <input
+                      type="checkbox"
+                      checked={driverAlsoPassenger}
+                      onChange={(event) => setDriverAlsoPassenger(event.target.checked)}
+                    />
+                    <span>Também embarca como passageiro em outras viagens</span>
+                  </label>
+                </>
+              )}
 
               <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
                 <input
@@ -1859,7 +2118,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   onChange={(event) => setRegisterLgpdAccepted(event.target.checked)}
                 />
                 <span>
-                  O passageiro está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados.
+                  {registerMode === "MOTORISTA"
+                    ? "O motorista está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados."
+                    : "O passageiro está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados."}
                 </span>
               </label>
 
@@ -1873,7 +2134,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       stopCameraStream(streamRef.current, videoRef.current);
                       streamRef.current = null;
                     }
-                    setScreen(openTrip ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM");
+                    setScreen(
+                      registerMode === "MOTORISTA"
+                        ? "SEM_VIAGEM"
+                        : openTrip
+                          ? "AGUARDANDO_PASSAGEIRO"
+                          : "SEM_VIAGEM",
+                    );
                   }}
                 >
                   Cancelar
@@ -1889,21 +2156,44 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           </div>
         )}
 
-        {screen === "CADASTRAR_PASSAGEIRO_SUCESSO" && registeredPassenger && (
+        {screen === "CADASTRAR_PASSAGEIRO_SUCESSO" && registeredPerson && (
           <div className={cx(styles, commonStyles, "flow-panel")}>
             <div className={cx(styles, commonStyles, "flow-card register-success-card")}>
               <div className={cx(styles, commonStyles, "register-success-badge")} aria-hidden="true">
                 ✓
               </div>
               <div>
-                <h2>Passageiro cadastrado!</h2>
+                <h2>
+                  {registeredPerson.mode === "MOTORISTA" ? "Motorista cadastrado!" : "Passageiro cadastrado!"}
+                </h2>
                 <p>
-                  <strong>{registeredPassenger.nome_completo}</strong> já está pronto para embarcar por reconhecimento facial.
+                  {registeredPerson.mode === "MOTORISTA" ? (
+                    <>
+                      <strong>{registeredPerson.nome_completo}</strong> já pode iniciar viagens por reconhecimento facial
+                      {registeredPerson.possui_pin ? " ou PIN pessoal." : "."}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{registeredPerson.nome_completo}</strong> já está pronto para embarcar por reconhecimento facial.
+                    </>
+                  )}
                 </p>
                 <div className={cx(styles, commonStyles, "register-success-meta")}>
-                  <span>Matrícula {registeredPassenger.matricula}</span>
+                  <span>Matrícula {registeredPerson.matricula}</span>
                   <span>·</span>
-                  <span>{registeredPassenger.quantidade_templates} amostras</span>
+                  <span>{registeredPerson.quantidade_templates} amostras</span>
+                  {registeredPerson.mode === "MOTORISTA" && (
+                    <>
+                      <span>·</span>
+                      <span>{registeredPerson.possui_pin ? "PIN pessoal ativo" : "Somente biometria facial"}</span>
+                      {registeredPerson.eh_passageiro && (
+                        <>
+                          <span>·</span>
+                          <span>Também passageiro</span>
+                        </>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1912,28 +2202,35 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-primary")}
                   onClick={() => {
-                    setRegisterName("");
-                    setRegisterLgpdAccepted(false);
-                    setRegisterSamples([]);
-                    setRegisterLiveQuality(null);
-                    setRegisteredPassenger(null);
-                    setFlowError("");
+                    resetRegistrationFormFields();
                     setScreen("CADASTRAR_PASSAGEIRO_FORM");
                   }}
                 >
-                  Cadastrar outro passageiro
+                  {registeredPerson.mode === "MOTORISTA"
+                    ? "Cadastrar outro motorista"
+                    : "Cadastrar outro passageiro"}
                 </button>
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                   style={{ flex: "0 0 auto" }}
                   onClick={() => {
-                    setRegisteredPassenger(null);
+                    setRegisteredPerson(null);
                     setFlowError("");
-                    setScreen(openTrip ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM");
+                    setScreen(
+                      registeredPerson.mode === "MOTORISTA"
+                        ? "SEM_VIAGEM"
+                        : openTrip
+                          ? "AGUARDANDO_PASSAGEIRO"
+                          : "SEM_VIAGEM",
+                    );
                   }}
                 >
-                  {openTrip ? "Voltar aos embarques" : "Voltar ao início"}
+                  {registeredPerson.mode === "MOTORISTA"
+                    ? "Voltar ao início"
+                    : openTrip
+                      ? "Voltar aos embarques"
+                      : "Voltar ao início"}
                 </button>
               </div>
             </div>

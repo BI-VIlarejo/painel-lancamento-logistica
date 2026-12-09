@@ -58,6 +58,7 @@ from .schemas import (
     OnibusTerminalCreate,
     OnibusTerminalResponse,
     OnibusTerminalUpdate,
+    OnibusUniversalCadastroPinStatusResponse,
     OnibusVeiculoCreate,
     OnibusVeiculoResponse,
     OnibusVeiculoUpdate,
@@ -635,6 +636,109 @@ def generate_terminal_pairing_code(
         raise _database_unavailable(db, exc) from exc
 
 
+def get_universal_cadastro_pin_status(
+    db: Session,
+    *,
+    access: AuthorizationContext,
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Informa se existe PIN universal ativo para cadastrar motoristas pelo aplicativo."""
+    try:
+        _require_onibus_scope(db, access)
+        if not repository.is_onibus_config_table_available(db):
+            return OnibusUniversalCadastroPinStatusResponse(
+                disponivel=False,
+                configurado=False,
+            )
+        config = repository.get_onibus_config(db)
+        if config is None or not config.hash_pin_cadastro_motorista:
+            return OnibusUniversalCadastroPinStatusResponse(
+                disponivel=True,
+                configurado=False,
+                atualizado_em=config.atualizado_em if config else None,
+                atualizado_por_nome=(
+                    repository.get_usuario_nome_by_id(db, config.atualizado_por)
+                    if config is not None
+                    else None
+                ),
+            )
+        return OnibusUniversalCadastroPinStatusResponse(
+            disponivel=True,
+            configurado=True,
+            atualizado_em=config.atualizado_em,
+            atualizado_por_nome=repository.get_usuario_nome_by_id(db, config.atualizado_por),
+        )
+    except (ConflictError, NotFoundError, PermissionDeniedError):
+        raise
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(db, exc) from exc
+
+
+def _update_universal_cadastro_pin(
+    db: Session,
+    *,
+    raw_pin: str | None,
+    access: AuthorizationContext,
+) -> OnibusUniversalCadastroPinStatusResponse:
+    try:
+        _require_onibus_scope(db, access)
+        if not repository.is_onibus_config_table_available(db):
+            raise ServiceUnavailableError(
+                "A tabela de configuração do PIN universal ainda não foi criada no banco. "
+                "Aplique a migration pendente antes de definir o PIN."
+            )
+        now = _now()
+        config = repository.get_or_create_onibus_config(db, now=now)
+        config.hash_pin_cadastro_motorista = (
+            hash_password(raw_pin) if raw_pin is not None else None
+        )
+        config.atualizado_em = now
+        config.atualizado_por = access.id_usuario
+        repository.add_evento(
+            db,
+            entidade_tipo="TERMINAL",
+            entidade_id=None,
+            tipo_evento=(
+                "PIN_UNIVERSAL_CADASTRO_DEFINIDO"
+                if raw_pin is not None
+                else "PIN_UNIVERSAL_CADASTRO_DESATIVADO"
+            ),
+            id_usuario_ator=access.id_usuario,
+            ocorrido_em=now,
+            detalhes={"configurado": raw_pin is not None},
+        )
+        db.commit()
+        return OnibusUniversalCadastroPinStatusResponse(
+            disponivel=True,
+            configurado=raw_pin is not None,
+            atualizado_em=config.atualizado_em,
+            atualizado_por_nome=repository.get_usuario_nome_by_id(db, config.atualizado_por),
+        )
+    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+        db.rollback()
+        raise
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(db, exc) from exc
+
+
+def set_universal_cadastro_pin(
+    db: Session,
+    *,
+    payload: OnibusPessoaPinInput,
+    access: AuthorizationContext,
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Define ou altera o PIN universal (hash Argon2) usado no aplicativo para cadastrar motoristas."""
+    return _update_universal_cadastro_pin(db, raw_pin=payload.pin, access=access)
+
+
+def clear_universal_cadastro_pin(
+    db: Session,
+    *,
+    access: AuthorizationContext,
+) -> OnibusUniversalCadastroPinStatusResponse:
+    """Desativa temporariamente o PIN universal de cadastro de motoristas no aplicativo."""
+    return _update_universal_cadastro_pin(db, raw_pin=None, access=access)
+
+
 # ---------------------------------------------------------------------------
 # Pessoas (Colaboradores e Motoristas)
 # ---------------------------------------------------------------------------
@@ -932,6 +1036,24 @@ def update_pessoa(
         raise _database_unavailable(db, exc) from exc
 
 
+def ensure_unique_driver_pin(
+    db: Session,
+    pin: str,
+    *,
+    exclude_person_id: int | None = None,
+) -> None:
+    """Garante que nenhum outro motorista ativo já utilize o mesmo PIN numérico."""
+    for existing in repository.list_active_drivers_with_pin(db):
+        if (
+            (exclude_person_id is None or existing.id_pessoa != exclude_person_id)
+            and existing.hash_pin_motorista
+            and verify_password(pin, existing.hash_pin_motorista)
+        ):
+            raise ConflictError(
+                "Este PIN já está cadastrado para outro motorista ativo. Escolha outro PIN."
+            )
+
+
 def set_driver_pin(
     db: Session,
     *,
@@ -950,15 +1072,7 @@ def set_driver_pin(
         if not pessoa.eh_motorista:
             raise ConflictError("Apenas pessoas marcadas como motorista podem ter PIN.")
 
-        for existing in repository.list_active_drivers_with_pin(db):
-            if (
-                existing.id_pessoa != pessoa.id_pessoa
-                and existing.hash_pin_motorista
-                and verify_password(payload.pin, existing.hash_pin_motorista)
-            ):
-                raise ConflictError(
-                    "Este PIN já está cadastrado para outro motorista ativo. Escolha outro PIN."
-                )
+        ensure_unique_driver_pin(db, payload.pin, exclude_person_id=pessoa.id_pessoa)
 
         now = _now()
         pessoa.hash_pin_motorista = hash_password(payload.pin)
