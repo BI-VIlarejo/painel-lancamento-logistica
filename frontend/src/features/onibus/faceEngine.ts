@@ -74,6 +74,7 @@ export type FaceFrameAnalysis = {
   yawDeg: number | null;
   pitchDeg: number | null;
   noseAnchor: NoseAnchor | null;
+  faceBox: NormalizedBox | null;
   faceCount: number;
 };
 
@@ -93,10 +94,13 @@ let activeLandmarkerDelegate: "GPU" | "CPU" | null = null;
 let forceCpuDelegate = false;
 let lastVideoTimestampMs = 0;
 
-// Canvas reutilizável fora da tela para checagem rápida de brilho e nitidez (< 0,4 ms/frame)
+// Canvas reutilizáveis fora da tela (evita vazamento de memória de canvas no iOS Safari)
 let qualityCanvas: HTMLCanvasElement | null = null;
 let qualityCtx: CanvasRenderingContext2D | null = null;
 const QUALITY_CROP_SIZE = 96;
+
+let captureCanvas: HTMLCanvasElement | null = null;
+let captureCtx: CanvasRenderingContext2D | null = null;
 
 function getQualityCanvasContext(): CanvasRenderingContext2D | null {
   if (qualityCtx) return qualityCtx;
@@ -106,6 +110,26 @@ function getQualityCanvasContext(): CanvasRenderingContext2D | null {
   qualityCanvas.height = QUALITY_CROP_SIZE;
   qualityCtx = qualityCanvas.getContext("2d", { willReadFrequently: true });
   return qualityCtx;
+}
+
+function getCaptureCanvas(
+  width: number,
+  height: number,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === "undefined") return null;
+  if (!captureCanvas) {
+    captureCanvas = document.createElement("canvas");
+  }
+  if (captureCanvas.width !== width || captureCanvas.height !== height) {
+    captureCanvas.width = width;
+    captureCanvas.height = height;
+    captureCtx = null;
+  }
+  if (!captureCtx) {
+    captureCtx = captureCanvas.getContext("2d");
+  }
+  if (!captureCtx) return null;
+  return { canvas: captureCanvas, ctx: captureCtx };
 }
 
 export async function ensureFaceModelsLoaded(
@@ -157,42 +181,19 @@ export async function ensureFaceModelsLoaded(
   return landmarkerPromise;
 }
 
-export async function startFrontCamera(video: HTMLVideoElement): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Este navegador não oferece acesso à câmera. Use Chrome ou Safari em HTTPS.");
+export async function attachStreamAndWaitReady(
+  video: HTMLVideoElement,
+  stream: MediaStream,
+): Promise<void> {
+  if (video.srcObject !== stream) {
+    video.srcObject = stream;
   }
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "user" },
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-      },
-      audio: false,
-    });
-  } catch (error: unknown) {
-    const name = error instanceof DOMException ? error.name : "";
-    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-      throw new Error(
-        "Permissão da câmera negada. Libere o acesso à câmera nas configurações do navegador.",
-      );
-    }
-    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-      throw new Error("Nenhuma câmera frontal encontrada neste dispositivo.");
-    }
-    throw new Error(
-      "Não foi possível iniciar a câmera. Verifique se outro aplicativo está usando a câmera.",
-    );
-  }
-
-  video.srcObject = stream;
   video.muted = true;
   video.playsInline = true;
   await video.play();
 
   await new Promise<void>((resolve, reject) => {
-    if (video.videoWidth > 0 && video.videoHeight > 0) {
+    if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2) {
       resolve();
       return;
     }
@@ -216,6 +217,45 @@ export async function startFrontCamera(video: HTMLVideoElement): Promise<MediaSt
     video.addEventListener("loadedmetadata", onReady);
     video.addEventListener("playing", onReady);
   });
+}
+
+export async function startFrontCamera(video: HTMLVideoElement): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Este navegador não oferece acesso à câmera. Use Chrome ou Safari em HTTPS.");
+  }
+  const isPortraitViewport =
+    typeof window !== "undefined" && window.innerHeight > window.innerWidth;
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "user" },
+        width: { ideal: isPortraitViewport ? 480 : 640 },
+        height: { ideal: isPortraitViewport ? 640 : 480 },
+      },
+      audio: false,
+    });
+  } catch (error: unknown) {
+    const name = error instanceof DOMException ? error.name : "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      throw new Error(
+        "Permissão da câmera negada. Libere o acesso à câmera nas configurações do navegador.",
+      );
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      throw new Error("Nenhuma câmera frontal encontrada neste dispositivo.");
+    }
+    throw new Error(
+      "Não foi possível iniciar a câmera. Verifique se outro aplicativo está usando a câmera.",
+    );
+  }
+
+  try {
+    await attachStreamAndWaitReady(video, stream);
+  } catch (err) {
+    stopCameraStream(stream, video);
+    throw err;
+  }
 
   return stream;
 }
@@ -232,7 +272,7 @@ export function stopCameraStream(
   }
 }
 
-type NormalizedBox = {
+export type NormalizedBox = {
   minX: number;
   minY: number;
   maxX: number;
@@ -295,8 +335,16 @@ function getVisibleVideoRegion(video: HTMLVideoElement): {
  * Convenção de sinal:
  * - `yawDeg > 0`: pessoa virou para a PRÓPRIA esquerda (esquerda na prévia espelhada);
  * - `yawDeg < 0`: pessoa virou para a PRÓPRIA direita (direita na prévia espelhada).
+ *
+ * Corrige `dy` pela razão `videoHeight / videoWidth` porque o MediaPipe normaliza `x` e `z`
+ * pela largura da imagem, enquanto `y` é normalizado pela altura — sem esse fator, celulares
+ * em retrato 9:16 distorcem o `pitchDeg` em ~1,78×.
  */
-function computeHeadPose(landmarks: NormalizedLandmark[]): { yawDeg: number; pitchDeg: number } {
+function computeHeadPose(
+  landmarks: NormalizedLandmark[],
+  videoWidth: number,
+  videoHeight: number,
+): { yawDeg: number; pitchDeg: number } {
   const nose = landmarks[1];
   const rightCheek = landmarks[234];
   const leftCheek = landmarks[454];
@@ -315,7 +363,8 @@ function computeHeadPose(landmarks: NormalizedLandmark[]): { yawDeg: number; pit
   const yawFromNose = (Math.asin(noseRatio) * 180) / Math.PI;
   const yawDeg = 0.55 * yawFromZ + 0.45 * yawFromNose;
 
-  const dy = Math.max(chin.y - forehead.y, 1e-4);
+  const aspectY = videoHeight / Math.max(videoWidth, 1);
+  const dy = Math.max((chin.y - forehead.y) * aspectY, 1e-4);
   const pitchDz = chin.z - forehead.z;
   const pitchDeg = (Math.atan2(pitchDz, dy) * 180) / Math.PI;
 
@@ -402,7 +451,7 @@ function validatePose(
     if (yawDeg < 9) {
       return { ok: false, message: "Vire o rosto levemente para a esquerda." };
     }
-    if (yawDeg > 36) {
+    if (yawDeg > 26) {
       return { ok: false, message: "Vire menos — mantenha os dois olhos visíveis." };
     }
     return { ok: true, message: "Ótimo! Mantenha a posição..." };
@@ -412,7 +461,7 @@ function validatePose(
   if (yawDeg > -9) {
     return { ok: false, message: "Vire o rosto levemente para a direita." };
   }
-  if (yawDeg < -36) {
+  if (yawDeg < -26) {
     return { ok: false, message: "Vire menos — mantenha os dois olhos visíveis." };
   }
   return { ok: true, message: "Ótimo! Mantenha a posição..." };
@@ -434,6 +483,7 @@ export async function analyzeVideoFrame(
       yawDeg: null,
       pitchDeg: null,
       noseAnchor: null,
+      faceBox: null,
       faceCount: 0,
     };
   }
@@ -474,6 +524,7 @@ export async function analyzeVideoFrame(
       yawDeg: null,
       pitchDeg: null,
       noseAnchor: null,
+      faceBox: null,
       faceCount: 0,
     };
   }
@@ -491,6 +542,7 @@ export async function analyzeVideoFrame(
       yawDeg: null,
       pitchDeg: null,
       noseAnchor: null,
+      faceBox: null,
       faceCount: ranked.length,
     };
   }
@@ -514,7 +566,7 @@ export async function analyzeVideoFrame(
   const noseAnchor: NoseAnchor | null = nose
     ? { x: nose.x, y: nose.y, faceWidth: Math.max(box.width, 0.05) }
     : null;
-  const { yawDeg, pitchDeg } = computeHeadPose(landmarks);
+  const { yawDeg, pitchDeg } = computeHeadPose(landmarks, video.videoWidth, video.videoHeight);
 
   if (screenHeightRatio < 0.22 || rawHeightPx < 86) {
     return {
@@ -524,16 +576,14 @@ export async function analyzeVideoFrame(
       yawDeg,
       pitchDeg,
       noseAnchor,
+      faceBox: box,
       faceCount: ranked.length,
     };
   }
 
-  const clippedEdge =
-    box.minX < visible.x0 + 0.015 ||
-    box.maxX > visible.x1 - 0.015 ||
-    box.minY < visible.y0 + 0.015 ||
-    box.maxY > visible.y1 - 0.015;
-  if (screenHeightRatio > 0.76 || screenWidthRatio > 0.84 || clippedEdge) {
+  const clippedRawFrame =
+    box.minX < 0.015 || box.maxX > 0.985 || box.minY < 0.015 || box.maxY > 0.985;
+  if (screenHeightRatio > 0.78 || screenWidthRatio > 0.88 || clippedRawFrame) {
     return {
       status: "ROSTO_PERTO",
       message: "Afaste um pouco o rosto da câmera.",
@@ -541,6 +591,7 @@ export async function analyzeVideoFrame(
       yawDeg,
       pitchDeg,
       noseAnchor,
+      faceBox: box,
       faceCount: ranked.length,
     };
   }
@@ -553,6 +604,7 @@ export async function analyzeVideoFrame(
       yawDeg,
       pitchDeg,
       noseAnchor,
+      faceBox: box,
       faceCount: ranked.length,
     };
   }
@@ -569,6 +621,7 @@ export async function analyzeVideoFrame(
           yawDeg,
           pitchDeg,
           noseAnchor,
+          faceBox: box,
           faceCount: ranked.length,
         };
       }
@@ -580,6 +633,7 @@ export async function analyzeVideoFrame(
           yawDeg,
           pitchDeg,
           noseAnchor,
+          faceBox: box,
           faceCount: ranked.length,
         };
       }
@@ -591,6 +645,7 @@ export async function analyzeVideoFrame(
           yawDeg,
           pitchDeg,
           noseAnchor,
+          faceBox: box,
           faceCount: ranked.length,
         };
       }
@@ -610,6 +665,7 @@ export async function analyzeVideoFrame(
       yawDeg,
       pitchDeg,
       noseAnchor,
+      faceBox: box,
       faceCount: ranked.length,
     };
   }
@@ -621,6 +677,7 @@ export async function analyzeVideoFrame(
     yawDeg,
     pitchDeg,
     noseAnchor,
+    faceBox: box,
     faceCount: ranked.length,
   };
 }
@@ -628,41 +685,88 @@ export async function analyzeVideoFrame(
 /**
  * Captura um frame JPEG limpo (sem espelhamento CSS) em base64 para envio ao GhostFaceNet.
  *
- * Limita o **maior lado** (`max(width, height) <= 512 px`, pois YuNet redimensiona no máximo
- * para `640 px` e GhostFaceNet alinha para `112×112`) e ajusta a qualidade JPEG em degraus até
- * caber no teto `maxBase64Chars` (~70 KB binário/frame). Isso evita payloads > 1 MB em câmeras
- * móveis de retrato (Safari/Android) e mantém sincronizações offline leves mesmo no 4G.
+ * Estratégia híbrida de recorte:
+ * - Quando `faceBox` é informado (cadastro biométrico guiado): aplica **ROI centrada no rosto**
+ *   (quadrado de `2,5×` o lado do rosto com margem ampla para YuNet + alinhamento 112×112),
+ *   garantindo que o rosto sempre chegue grande (~200+ px) mesmo em câmeras móveis retrato;
+ * - Quando `faceBox` é omitido (embarque, motorista, teste 1:N): recorta exatamente a **região
+ *   visível** do visor (`getVisibleVideoRegion`), preservando rosto + ombros para a foto de
+ *   evidência da supervisão e eliminando pixels invisíveis cortados pelo `object-fit: cover`.
+ *
+ * Reutiliza um único `<canvas>` (evita vazamento de memória no iOS Safari) e ajusta a qualidade
+ * JPEG em degraus até caber no teto `maxBase64Chars` (~70 KB binário/frame).
  */
 export function captureFaceJpegBase64(
   video: HTMLVideoElement,
   maxSide = 512,
   initialQuality = 0.8,
   maxBase64Chars = 95_000,
+  faceBox?: NormalizedBox | null,
 ): string | null {
-  if (video.videoWidth === 0 || video.videoHeight === 0) return null;
-  const longestSide = Math.max(video.videoWidth, video.videoHeight);
-  const scale = Math.min(1, maxSide / longestSide);
-  const width = Math.max(1, Math.round(video.videoWidth * scale));
-  const height = Math.max(1, Math.round(video.videoHeight * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  ctx.drawImage(video, 0, 0, width, height);
+  if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
 
-  const qualities = [initialQuality, Math.min(initialQuality, 0.68), 0.56, 0.45];
-  let best = "";
-  for (const q of qualities) {
-    const dataUrl = canvas.toDataURL("image/jpeg", q);
-    const comma = dataUrl.indexOf(",");
-    const raw = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-    best = raw;
-    if (raw.length <= maxBase64Chars) {
-      return raw;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+
+  let sx = 0;
+  let sy = 0;
+  let sw = vw;
+  let sh = vh;
+
+  if (faceBox && faceBox.width > 0.04 && faceBox.height > 0.04) {
+    // ROI centrada no rosto com folga de 2,5× para manter contexto completo de cabeça e queixo
+    const faceW = faceBox.width * vw;
+    const faceH = faceBox.height * vh;
+    const desiredSide = Math.max(faceW, faceH) * 2.5;
+    const cropSide = Math.max(160, Math.min(desiredSide, vw, vh));
+    const cx = ((faceBox.minX + faceBox.maxX) / 2) * vw;
+    const cy = ((faceBox.minY + faceBox.maxY) / 2) * vh;
+    sx = Math.max(0, Math.min(vw - cropSide, Math.round(cx - cropSide / 2)));
+    sy = Math.max(0, Math.min(vh - cropSide, Math.round(cy - cropSide / 2)));
+    sw = Math.max(64, Math.min(vw - sx, Math.round(cropSide)));
+    sh = Math.max(64, Math.min(vh - sy, Math.round(cropSide)));
+  } else {
+    // Viewport Crop (WYSIWYG): captura exatamente o recorte visível na tela
+    const visible = getVisibleVideoRegion(video);
+    const visSw = Math.round((visible.x1 - visible.x0) * vw);
+    const visSh = Math.round((visible.y1 - visible.y0) * vh);
+    if (visSw >= 160 && visSh >= 160) {
+      sx = Math.max(0, Math.round(visible.x0 * vw));
+      sy = Math.max(0, Math.round(visible.y0 * vh));
+      sw = Math.min(vw - sx, visSw);
+      sh = Math.min(vh - sy, visSh);
     }
   }
-  return best || null;
+
+  const encodeAtMaxSide = (targetMaxSide: number): string | null => {
+    const longestSide = Math.max(sw, sh);
+    const scale = Math.min(1, targetMaxSide / longestSide);
+    const width = Math.max(64, Math.round(sw * scale));
+    const height = Math.max(64, Math.round(sh * scale));
+    const surface = getCaptureCanvas(width, height);
+    if (!surface) return null;
+    surface.ctx.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+
+    const qualities = [initialQuality, Math.min(initialQuality, 0.68), 0.56, 0.45];
+    let best = "";
+    for (const q of qualities) {
+      const dataUrl = surface.canvas.toDataURL("image/jpeg", q);
+      const comma = dataUrl.indexOf(",");
+      const raw = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+      best = raw;
+      if (raw.length <= maxBase64Chars) {
+        return raw;
+      }
+    }
+    return best || null;
+  };
+
+  const firstAttempt = encodeAtMaxSide(maxSide);
+  if (firstAttempt && firstAttempt.length <= maxBase64Chars) {
+    return firstAttempt;
+  }
+  const fallbackAttempt = maxSide > 384 ? encodeAtMaxSide(384) : null;
+  return fallbackAttempt || firstAttempt;
 }
 
 function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -908,7 +1012,7 @@ export async function runGuidedEnrollmentLoop(
         });
 
         if (progress >= 1) {
-          const jpeg = captureFaceJpegBase64(video, 512, 0.8);
+          const jpeg = captureFaceJpegBase64(video, 512, 0.8, 95_000, analysis.faceBox);
           if (jpeg) {
             captured += 1;
             holdSince = 0;

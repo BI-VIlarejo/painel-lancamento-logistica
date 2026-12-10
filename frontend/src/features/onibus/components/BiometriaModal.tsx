@@ -10,9 +10,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "../pages/OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
-import { messageFromApiError } from "../../../shared/api/apiError";
+import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import { onibusApi } from "../api";
 import {
+  attachStreamAndWaitReady,
   captureTwoConsecutiveFrames,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
@@ -45,6 +46,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const [cameraReady, setCameraReady] = useState(false);
   const [loadingModelsMsg, setLoadingModelsMsg] = useState("");
   const [error, setError] = useState("");
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [displayedStatus, setDisplayedStatus] = useState<FaceQualityStatus>("SEM_ROSTO");
@@ -63,12 +65,23 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
   const samplesRef = useRef<GuidedEnrollmentSample[]>([]);
   const autoSaveTriggeredRef = useRef(false);
+  const onUpdatedRef = useRef(onUpdated);
 
   samplesRef.current = samples;
+  onUpdatedRef.current = onUpdated;
+
+  const setBannerError = useCallback((message: string, status: number | null = null) => {
+    setError(message);
+    setErrorStatus(status);
+    if (message) {
+      modalBodyRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
 
   const shutdownCamera = useCallback(() => {
     testAbortRef.current?.abort();
@@ -92,7 +105,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     }
 
     let cancelled = false;
-    setError("");
+    setBannerError("");
 
     const startCameraTask = async () => {
       const video = videoRef.current;
@@ -100,18 +113,29 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       if (streamRef.current) {
         const hasLive = streamRef.current.getVideoTracks().some((t) => t.readyState === "live");
         if (hasLive) {
-          if (video.srcObject !== streamRef.current) {
-            video.srcObject = streamRef.current;
-            video.muted = true;
-            video.playsInline = true;
-            await video.play().catch(() => undefined);
+          const needsAttach =
+            video.srcObject !== streamRef.current || video.videoWidth === 0 || video.paused;
+          if (needsAttach) {
+            if (!cancelled) setCameraReady(false);
+            try {
+              await attachStreamAndWaitReady(video, streamRef.current);
+              if (!cancelled) setCameraReady(true);
+              return;
+            } catch {
+              // No iOS Safari, reaproveitar stream após troca de <video> pode falhar; reabre limpo
+              stopCameraStream(streamRef.current, video);
+              streamRef.current = null;
+            }
+          } else {
+            if (!cancelled) setCameraReady(true);
+            return;
           }
-          if (!cancelled) setCameraReady(true);
-          return;
+        } else {
+          stopCameraStream(streamRef.current, video);
+          streamRef.current = null;
         }
-        stopCameraStream(streamRef.current, video);
-        streamRef.current = null;
       }
+      if (!cancelled) setCameraReady(false);
       const stream = await startFrontCamera(video);
       if (cancelled) {
         stopCameraStream(stream, video);
@@ -132,14 +156,16 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     void Promise.all([startCameraTask(), loadModelsTask()]).catch((err: unknown) => {
       if (!cancelled) {
         setLoadingModelsMsg("");
-        setError(err instanceof Error ? err.message : "Erro ao iniciar câmera ou modelos faciais.");
+        setBannerError(
+          err instanceof Error ? err.message : "Erro ao iniciar câmera ou modelos faciais.",
+        );
       }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [step, shutdownCamera]);
+  }, [step, shutdownCamera, setBannerError]);
 
   // Loop guiado estilo Gov.br: 3 poses com validação real de ângulo + trava de 500 ms + respiro
   useEffect(() => {
@@ -166,13 +192,15 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       },
       onSampleCaptured: (sample) => {
         if (controller.signal.aborted) return;
-        setError("");
+        setBannerError("");
         setFlashKey((prev) => prev + 1);
         setSamples((prev) => (prev.length >= TOTAL_POSES ? prev : [...prev, sample]));
       },
     }).catch((err: unknown) => {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : "Não foi possível capturar a pose facial.");
+        setBannerError(
+          err instanceof Error ? err.message : "Não foi possível capturar a pose facial.",
+        );
       }
     });
 
@@ -181,16 +209,16 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       setHoldProgress(0);
       setInCooldown(false);
     };
-  }, [step, cameraReady, loadingModelsMsg, saving, captureSessionKey]);
+  }, [step, cameraReady, loadingModelsMsg, saving, captureSessionKey, setBannerError]);
 
   const handleStartCapture = () => {
-    setError("");
+    setBannerError("");
     if (lgpdVersion.trim().length < 2) {
-      setError("Informe a versão do termo LGPD (ex.: v1.0).");
+      setBannerError("Informe a versão do termo LGPD (ex.: v1.0).");
       return;
     }
     if (!lgpdAccepted) {
-      setError("Confirme a ciência/assinatura do termo LGPD antes de capturar o rosto.");
+      setBannerError("Confirme a ciência/assinatura do termo LGPD antes de capturar o rosto.");
       return;
     }
     autoSaveTriggeredRef.current = false;
@@ -211,7 +239,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     setDisplayedMessage("Encaixe o rosto dentro do oval.");
     setHoldProgress(0);
     setInCooldown(false);
-    setError("");
+    setBannerError("");
     setCaptureSessionKey((prev) => prev + 1);
   };
 
@@ -219,11 +247,11 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
     async (samplesOverride?: GuidedEnrollmentSample[]) => {
       const list = samplesOverride ?? samplesRef.current;
       if (list.length < TOTAL_POSES) {
-        setError(`Aguarde concluir as ${TOTAL_POSES} poses guiadas antes de salvar.`);
+        setBannerError(`Aguarde concluir as ${TOTAL_POSES} poses guiadas antes de salvar.`);
         return;
       }
       setSaving(true);
-      setError("");
+      setBannerError("");
       try {
         const updated = await onibusApi.upsertBiometria(pessoa.id_pessoa, {
           imagens_base64: list.map((s) => s.imageBase64),
@@ -231,19 +259,23 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
           versao_modelo: FACE_MODEL_VERSION,
           termo_lgpd_versao: lgpdVersion.trim(),
         });
-        onUpdated(
+        onUpdatedRef.current(
           updated,
           `Biometria de "${updated.nome_completo}" salva (${list.length} poses · GhostFaceNet 512D).`,
         );
         setTestResult(null);
         setStep("TEST");
       } catch (err: unknown) {
-        setError(messageFromApiError(err));
+        const status = err instanceof ApiError ? err.status : null;
+        const baseMsg = messageFromApiError(err);
+        const displayMsg =
+          status && !baseMsg.includes(`HTTP ${status}`) ? `${baseMsg} (HTTP ${status})` : baseMsg;
+        setBannerError(displayMsg, status);
       } finally {
         setSaving(false);
       }
     },
-    [lgpdVersion, onUpdated, pessoa.id_pessoa],
+    [lgpdVersion, pessoa.id_pessoa, setBannerError],
   );
 
   // Salva automaticamente ao completar as 3 poses guiadas sem exigir clique adicional
@@ -258,7 +290,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const handleRunTest = async () => {
     if (!videoRef.current || !cameraReady) return;
     setTesting(true);
-    setError("");
+    setBannerError("");
     setTestResult(null);
     setTestProgress("Olhe de frente para a câmera...");
     setTestHoldProgress(0);
@@ -285,7 +317,8 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       setTestResult(result);
     } catch (err: unknown) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
-        setError(messageFromApiError(err));
+        const status = err instanceof ApiError ? err.status : null;
+        setBannerError(messageFromApiError(err), status);
       }
     } finally {
       setTesting(false);
@@ -296,9 +329,9 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   };
 
   const handleRefuse = async () => {
-    setError("");
+    setBannerError("");
     if (lgpdVersion.trim().length < 2) {
-      setError("Informe a versão do termo LGPD para registrar a recusa.");
+      setBannerError("Informe a versão do termo LGPD para registrar a recusa.");
       return;
     }
     setSaving(true);
@@ -306,14 +339,14 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
       const updated = await onibusApi.refuseBiometria(pessoa.id_pessoa, {
         termo_lgpd_versao: lgpdVersion.trim(),
       });
-      onUpdated(
+      onUpdatedRef.current(
         updated,
         `Recusa de biometria registrada para "${updated.nome_completo}". O embarque será registrado manualmente pela supervisão.`,
       );
       shutdownCamera();
       onClose();
     } catch (err: unknown) {
-      setError(messageFromApiError(err));
+      setBannerError(messageFromApiError(err), err instanceof ApiError ? err.status : null);
     } finally {
       setSaving(false);
     }
@@ -321,15 +354,18 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
 
   const handleDeleteBiometry = async () => {
     setSaving(true);
-    setError("");
+    setBannerError("");
     try {
       const updated = await onibusApi.deleteBiometria(pessoa.id_pessoa);
-      onUpdated(updated, `Vetores biométricos de "${updated.nome_completo}" excluídos fisicamente.`);
+      onUpdatedRef.current(
+        updated,
+        `Vetores biométricos de "${updated.nome_completo}" excluídos fisicamente.`,
+      );
       setConfirmDelete(false);
       shutdownCamera();
       onClose();
     } catch (err: unknown) {
-      setError(messageFromApiError(err));
+      setBannerError(messageFromApiError(err), err instanceof ApiError ? err.status : null);
     } finally {
       setSaving(false);
     }
@@ -338,6 +374,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const activePose = GUIDED_ENROLLMENT_POSES[samples.length] ?? null;
   const isCaptureDone = samples.length >= TOTAL_POSES;
   const isSaveFailed = isCaptureDone && !saving && Boolean(error);
+  const isFaceValidationRejection = isSaveFailed && errorStatus === 422;
   const isFaceOk = !isCaptureDone && !loadingModelsMsg && (displayedStatus === "OK" || inCooldown);
   const isFaceWarn =
     !isCaptureDone &&
@@ -355,7 +392,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
         : "neutral";
 
   const captureStatusMessage = isSaveFailed
-    ? "Falha ao enviar para o servidor — toque em Salvar ou Refazer."
+    ? error
     : loadingModelsMsg
       ? loadingModelsMsg
       : saving
@@ -406,8 +443,12 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
           </button>
         </div>
 
-        <div className={cx(styles, commonStyles, "modal-body")}>
-          {error && <div className={cx(styles, commonStyles, "notice notice-error")}>{error}</div>}
+        <div ref={modalBodyRef} className={cx(styles, commonStyles, "modal-body")}>
+          {error && (
+            <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+              {error}
+            </div>
+          )}
 
           {step === "LGPD" && (
             <>
@@ -526,7 +567,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                             commonStyles,
                             `bio-hud-pill bio-hud-status${
                               isSaveFailed
-                                ? " bio-hud-status-warn"
+                                ? " bio-hud-status-error"
                                 : isFaceOk || isCaptureDone
                                   ? " bio-hud-status-ok"
                                   : isFaceWarn
@@ -555,7 +596,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                       commonStyles,
                       `bio-guide-card${
                         isSaveFailed
-                          ? " bio-guide-card-warn"
+                          ? " bio-guide-card-error"
                           : isFaceOk || isCaptureDone
                             ? " bio-guide-card-ok"
                             : isFaceWarn
@@ -565,16 +606,22 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                     )}
                   >
                     <span className={cx(styles, commonStyles, "bio-step-badge")}>
-                      {isSaveFailed
-                        ? "Falha ao salvar"
-                        : isCaptureDone
-                          ? "Pronto para salvar"
-                          : `Pose ${samples.length + 1} de ${TOTAL_POSES}`}
+                      {isFaceValidationRejection
+                        ? "Ajuste a captura"
+                        : isSaveFailed
+                          ? "Falha ao salvar"
+                          : isCaptureDone
+                            ? "Pronto para salvar"
+                            : `Pose ${samples.length + 1} de ${TOTAL_POSES}`}
                     </span>
                     <p className={cx(styles, commonStyles, "bio-prompt-title")}>
-                      {isCaptureDone
-                        ? "3 poses capturadas!"
-                        : activePose?.shortLabel ?? "Olhe de frente"}
+                      {isFaceValidationRejection
+                        ? "Refaça as 3 poses"
+                        : isSaveFailed
+                          ? "Não foi possível salvar agora"
+                          : isCaptureDone
+                            ? "3 poses capturadas!"
+                            : activePose?.shortLabel ?? "Olhe de frente"}
                     </p>
                     <p
                       className={cx(
@@ -582,7 +629,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                         commonStyles,
                         `bio-quality-msg${
                           isSaveFailed
-                            ? ""
+                            ? " bio-quality-error"
                             : isFaceOk || isCaptureDone
                               ? " bio-quality-ok"
                               : isFaceWarn
@@ -667,17 +714,32 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                 >
                   Voltar
                 </button>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "button button-primary")}
-                  disabled={saving || samples.length < TOTAL_POSES}
-                  onClick={() => {
-                    autoSaveTriggeredRef.current = true;
-                    void handleSaveBiometry();
-                  }}
-                >
-                  {saving ? "Processando e salvando..." : "Salvar biometria e testar"}
-                </button>
+                {isFaceValidationRejection ? (
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    disabled={saving}
+                    onClick={handleRestartCapture}
+                  >
+                    Refazer captura (3 poses)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-primary")}
+                    disabled={saving || samples.length < TOTAL_POSES}
+                    onClick={() => {
+                      autoSaveTriggeredRef.current = true;
+                      void handleSaveBiometry();
+                    }}
+                  >
+                    {saving
+                      ? "Processando e salvando..."
+                      : isSaveFailed
+                        ? "Tentar enviar novamente"
+                        : "Salvar biometria e testar"}
+                  </button>
+                )}
               </div>
             </>
           )}

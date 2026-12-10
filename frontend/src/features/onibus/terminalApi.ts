@@ -8,6 +8,7 @@
 
 import { isDemoMode } from "../../shared/api/apiClient";
 import { ApiError, errorFromResponse } from "../../shared/api/apiError";
+import { generateUuid } from "../../shared/uuid";
 import { FACE_MODEL_VERSION } from "./faceEngine";
 import { clearTerminalToken, getTerminalToken } from "./terminalStorage";
 import { onibusDemoApi } from "./demoApi";
@@ -121,9 +122,9 @@ export const terminalApi = {
         throw new ApiError("Código de pareamento inválido (em modo demo use qualquer código de 8 caracteres, ex.: DEMO-1234).", 401);
       }
       return {
-        token_terminal: `demo-terminal-token-${crypto.randomUUID()}`,
+        token_terminal: `demo-terminal-token-${generateUuid()}`,
         id_terminal: 1,
-        codigo_terminal: crypto.randomUUID(),
+        codigo_terminal: generateUuid(),
         apelido: "Celular Ônibus 01 (Demo)",
         id_veiculo: 1,
         nome_veiculo: "Ônibus 01 · Frota Vilarejo",
@@ -213,7 +214,7 @@ export const terminalApi = {
     if (isDemoMode) {
       return {
         id_pessoa: Math.floor(200 + Math.random() * 800),
-        codigo_pessoa: crypto.randomUUID(),
+        codigo_pessoa: generateUuid(),
         nome_completo: payload.nome_completo.trim(),
         matricula: "ONB-0099",
         quantidade_templates: payload.imagens_base64?.length ?? payload.vetores?.length ?? 3,
@@ -259,7 +260,7 @@ export const terminalApi = {
       demoABordo = [];
       demoTrip = {
         id_viagem: 1,
-        codigo_viagem: crypto.randomUUID(),
+        codigo_viagem: generateUuid(),
         id_rota: payload.id_rota,
         nome_rota: payload.id_rota === 3 ? "Empresa → Centro · 18:00" : "Centro → Empresa · 08:00",
         sentido: payload.sentido,
@@ -284,7 +285,7 @@ export const terminalApi = {
       const nowIso = new Date().toISOString();
       const idx = demoABordo.length + 1;
       const item: OnibusTerminalABordoItem = {
-        codigo_embarque: crypto.randomUUID(),
+        codigo_embarque: generateUuid(),
         id_pessoa: 100 + idx,
         nome_completo: `Colaborador Demo ${idx}`,
         matricula: `COL-${100 + idx}`,
@@ -323,7 +324,7 @@ export const terminalApi = {
       demoTrip = null;
       demoABordo = [];
       return {
-        codigo_viagem: crypto.randomUUID(),
+        codigo_viagem: generateUuid(),
         iniciada_em: started,
         encerrada_em: now.toISOString(),
         duracao_minutos: 25,

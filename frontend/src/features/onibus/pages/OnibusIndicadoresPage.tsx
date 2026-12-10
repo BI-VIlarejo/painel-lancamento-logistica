@@ -69,17 +69,37 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
   const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
 
   useEffect(() => {
-    void Promise.all([
-      onibusApi.listRotas(),
-      onibusApi.listPessoas({ papel: "PASSAGEIRO", limit: 100 }),
-    ])
-      .then(([routeList, peoplePage]) => {
+    let cancelled = false;
+    const loadFilterOptions = async () => {
+      try {
+        const [routeList, firstPage] = await Promise.all([
+          onibusApi.listRotas(),
+          onibusApi.listPessoas({ papel: "PASSAGEIRO", limit: 100, offset: 0 }),
+        ]);
+        if (cancelled) return;
         setRotas(routeList);
-        setPassageiros(peoplePage.items);
-      })
-      .catch(() => {
+        const allPassengers = [...firstPage.items];
+        const maxToLoad = Math.min(firstPage.total, 500);
+        for (let nextOffset = allPassengers.length; nextOffset < maxToLoad; nextOffset += 100) {
+          const nextPage = await onibusApi.listPessoas({
+            papel: "PASSAGEIRO",
+            limit: 100,
+            offset: nextOffset,
+          });
+          if (cancelled || nextPage.items.length === 0) break;
+          allPassengers.push(...nextPage.items);
+        }
+        if (!cancelled) {
+          setPassageiros(allPassengers);
+        }
+      } catch {
         // Filtros auxiliares opcionais.
-      });
+      }
+    };
+    void loadFilterOptions();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadIndicadores = useCallback(async () => {

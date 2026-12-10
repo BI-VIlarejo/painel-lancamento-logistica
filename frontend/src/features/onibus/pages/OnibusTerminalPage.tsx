@@ -13,7 +13,9 @@ import styles from "./OnibusTerminal.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
+import { generateUuid } from "../../../shared/uuid";
 import {
+  attachStreamAndWaitReady,
   captureTwoConsecutiveFrames,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
@@ -221,6 +223,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const syncingRef = useRef(false);
   const registerSamplesRef = useRef<GuidedEnrollmentSample[]>([]);
   const registerAutoSaveRef = useRef(false);
+  const saveRegisteredPersonRef = useRef<
+    ((samplesOverride?: GuidedEnrollmentSample[]) => Promise<void>) | null
+  >(null);
   const autoExpiredTripRef = useRef<string | null>(null);
   const screenRef = useRef<TerminalScreen>("CARREGANDO");
   const awaitingFaceExitRef = useRef(false);
@@ -238,8 +243,17 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     if (!video) throw new Error("Elemento de vídeo indisponível.");
     const currentStream = streamRef.current;
     const hasLiveTrack = Boolean(currentStream?.getVideoTracks().some((t) => t.readyState === "live"));
-    if (hasLiveTrack && video.srcObject) {
-      return video;
+    if (hasLiveTrack && currentStream) {
+      if (video.srcObject === currentStream && video.videoWidth > 0 && !video.paused) {
+        return video;
+      }
+      try {
+        await attachStreamAndWaitReady(video, currentStream);
+        return video;
+      } catch {
+        stopCameraStream(currentStream, video);
+        streamRef.current = null;
+      }
     }
     const stream = await startFrontCamera(video);
     streamRef.current = stream;
@@ -584,7 +598,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       // Encerramento offline
       const item: OnibusTerminalSyncItem = {
         tipo: "ENCERRAR_VIAGEM",
-        chave_idempotencia: crypto.randomUUID(),
+        chave_idempotencia: generateUuid(),
         capturado_em: new Date().toISOString(),
         imagens_base64: auth.imagensMotorista ?? null,
         versao_modelo: auth.imagensMotorista ? FACE_MODEL_VERSION : null,
@@ -891,7 +905,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
     const enqueueOfflineRegistration = async () => {
       setIsOnline(false);
-      const key = crypto.randomUUID();
+      const key = generateUuid();
       const capturedIso = new Date().toISOString();
       if (registerMode === "MOTORISTA") {
         const pinUniversal = universalCadastroPin.trim();
@@ -1126,7 +1140,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         gps = recent;
       }
 
-      const key = crypto.randomUUID();
+      const key = generateUuid();
       if (driverAuth.mode === "ONLINE" && navigator.onLine) {
         try {
           const trip = await terminalApi.openTrip({
@@ -1230,7 +1244,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       const attemptNumber = consecutiveBoardFailsRef.current + 1;
       const isFinalAttempt = attemptNumber >= 3;
       const gps = getFreshBoardingGps();
-      const key = crypto.randomUUID();
+      const key = generateUuid();
       const capturedIso = new Date().toISOString();
 
       const enqueueOfflineBoarding = async () => {
@@ -1561,14 +1575,16 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const registerDone = registerSamples.length >= TOTAL_REGISTER_POSES;
   const activeRegisterPose = GUIDED_ENROLLMENT_POSES[registerSamples.length] ?? null;
 
+  saveRegisteredPersonRef.current = handleSaveRegisteredPerson;
+
   // Salva automaticamente assim que as 3 poses guiadas forem capturadas sem exigir novo clique
   useEffect(() => {
     if (!isRegisterCapture || !registerDone || busy || registerAutoSaveRef.current) {
       return;
     }
     registerAutoSaveRef.current = true;
-    void handleSaveRegisteredPerson(registerSamples);
-  });
+    void saveRegisteredPersonRef.current?.(registerSamples);
+  }, [isRegisterCapture, registerDone, busy, registerSamples]);
 
   const registerFaceOk =
     !registerDone && !modelsLoadingMsg && (registerDisplayedStatus === "OK" || registerInCooldown);

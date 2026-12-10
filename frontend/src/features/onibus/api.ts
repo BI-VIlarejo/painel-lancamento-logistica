@@ -7,6 +7,7 @@
 
 import { apiBlob, apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { parseUtcTimestamp } from "../../shared/dateTime";
+import { generateUuid } from "../../shared/uuid";
 import { onibusDemoApi } from "./demoApi";
 import type {
   OnibusBiometriaRecusaRequest,
@@ -241,7 +242,7 @@ export const onibusApi = {
     return apiRequest<OnibusRegistroManualResponse>(`/onibus/viagens/${codigoViagem}/registros-manuais`, {
       method: "POST",
       body: payload,
-      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? crypto.randomUUID(),
+      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? generateUuid(),
     });
   },
 
@@ -274,7 +275,7 @@ export const onibusApi = {
     return apiRequest<OnibusViagemSummaryItem>("/onibus/viagens", {
       method: "POST",
       body: payload,
-      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? crypto.randomUUID(),
+      idempotencyKey: idempotencyKey ?? payload.chave_idempotencia ?? generateUuid(),
     });
   },
 

@@ -5,6 +5,7 @@
  * cadastros, PIN universal, pareamento e métricas sem depender da API real.
  */
 
+import { generateUuid } from "../../shared/uuid";
 import type {
   OnibusBiometriaRecusaRequest,
   OnibusBiometriaTesteRequest,
@@ -73,7 +74,7 @@ type DemoOnibusState = {
 };
 
 const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 120));
-const uuid = () => crypto.randomUUID();
+const uuid = () => generateUuid();
 const nowIso = () => new Date().toISOString();
 
 function cleanPlate(value?: string | null): string | null {

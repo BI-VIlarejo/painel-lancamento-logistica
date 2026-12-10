@@ -24,13 +24,52 @@ type ApiRequestOptions = Omit<RequestInit, "body"> & {
 
 const writeMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+async function tryRefreshCsrfToken(): Promise<boolean> {
+  if (!apiBaseUrl || isDemoMode) return false;
+  try {
+    const res = await fetch(`${apiBaseUrl.replace(/\/$/, "")}/auth/csrf`, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { csrf_token?: string };
+    if (typeof data?.csrf_token === "string" && data.csrf_token.length > 0) {
+      csrfToken = data.csrf_token;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isCsrfFailurePayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const body = payload as { detail?: unknown; message?: unknown; error?: { message?: unknown } };
+  const raw =
+    typeof body.error?.message === "string"
+      ? body.error.message
+      : typeof body.detail === "string"
+        ? body.detail
+        : typeof body.message === "string"
+          ? body.message
+          : "";
+  return raw.toLowerCase().includes("csrf");
+}
+
+async function executeApiRequest<T>(
+  path: string,
+  options: ApiRequestOptions,
+  allowCsrfRetry: boolean,
+): Promise<T> {
   if (!apiBaseUrl) {
     throw new Error("Configure VITE_API_BASE_URL para conectar o Portal à API.");
   }
 
   const { body, idempotencyKey, ...requestOptions } = options;
   const method = (requestOptions.method ?? "GET").toUpperCase();
+  const isAuthBypassPath = path.endsWith("/auth/login") || path.endsWith("/auth/logout");
   const headers = new Headers(requestOptions.headers);
   headers.set("Accept", "application/json");
   if (body !== undefined) headers.set("Content-Type", "application/json");
@@ -68,6 +107,20 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     } catch {
       payload = null;
     }
+    // Se a aba ficou suspensa (ex.: iOS Safari) e o token CSRF dessincronizou, renova 1x e repete
+    if (
+      response.status === 403 &&
+      allowCsrfRetry &&
+      writeMethods.has(method) &&
+      !isAuthBypassPath &&
+      !requestOptions.signal?.aborted &&
+      isCsrfFailurePayload(payload)
+    ) {
+      const refreshed = await tryRefreshCsrfToken();
+      if (refreshed) {
+        return executeApiRequest<T>(path, options, false);
+      }
+    }
     if (response.status === 401) {
       clearCsrfToken();
       clearRequestCache();
@@ -81,6 +134,10 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  return executeApiRequest<T>(path, options, true);
 }
 
 export async function apiBlob(path: string, accept = "text/csv"): Promise<Blob> {

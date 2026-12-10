@@ -11,6 +11,7 @@ import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
+import { generateUuid } from "../../../shared/uuid";
 import { LoadingState } from "../../../shared/components/LoadingState";
 import {
   brDatetimeLocalToIsoUtc,
@@ -106,7 +107,7 @@ function TripDetailView({
   const [manualMotivoTexto, setManualMotivoTexto] = useState("");
   const [manualSaving, setManualSaving] = useState(false);
   const [manualError, setManualError] = useState("");
-  const manualKeyRef = useRef<string>(crypto.randomUUID());
+  const manualKeyRef = useRef<string>(generateUuid());
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
@@ -155,7 +156,7 @@ function TripDetailView({
 
   const openManualModal = () => {
     if (!detail) return;
-    manualKeyRef.current = crypto.randomUUID();
+    manualKeyRef.current = generateUuid();
     setManualPerson(null);
     setManualSearch("");
     setManualResults([]);
@@ -954,7 +955,7 @@ function TripListView({
   const [openMotivo, setOpenMotivo] = useState("");
   const [openSaving, setOpenSaving] = useState(false);
   const [openError, setOpenError] = useState("");
-  const openKeyRef = useRef<string>(crypto.randomUUID());
+  const openKeyRef = useRef<string>(generateUuid());
 
   useEffect(() => {
     void Promise.all([
@@ -1033,7 +1034,7 @@ function TripListView({
   const openGestaoModal = () => {
     const activeBuses = veiculos.filter((v) => v.ativo);
     const activeRoutes = rotas.filter((r) => r.ativo);
-    openKeyRef.current = crypto.randomUUID();
+    openKeyRef.current = generateUuid();
     setOpenVeiculoId(activeBuses[0] ? String(activeBuses[0].id_veiculo) : "");
     setOpenRotaId(activeRoutes[0] ? String(activeRoutes[0].id_rota) : "");
     setOpenSentido(activeRoutes[0]?.sentido_padrao ?? "ENTRADA");

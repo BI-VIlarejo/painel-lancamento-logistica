@@ -387,6 +387,15 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
     }
   };
 
+  const handleBiometryUpdated = useCallback(
+    (updated: OnibusPessoa, message: string) => {
+      setBiometryTarget(updated);
+      setNotice(message);
+      void loadPeople();
+    },
+    [loadPeople],
+  );
+
   const showingStart = total === 0 ? 0 : offset + 1;
   const showingEnd = Math.min(offset + items.length, total);
 
@@ -991,11 +1000,7 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
         <BiometriaModal
           pessoa={biometryTarget}
           onClose={() => setBiometryTarget(null)}
-          onUpdated={(updated, message) => {
-            setBiometryTarget(updated);
-            setNotice(message);
-            void loadPeople();
-          }}
+          onUpdated={handleBiometryUpdated}
         />
       )}
 
