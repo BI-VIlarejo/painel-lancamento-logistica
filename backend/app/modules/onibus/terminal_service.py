@@ -20,6 +20,7 @@ from math import ceil
 from threading import Lock
 from time import monotonic
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -88,6 +89,7 @@ from .schemas import (
 )
 
 MAX_EVIDENCE_JPEG_BYTES = 200_000
+_BUSINESS_TZ = ZoneInfo("America/Sao_Paulo")
 _DUMMY_PIN_HASH = hash_password("000000")
 _PIN_RE = re.compile(r"^[0-9]{6,8}$")
 
@@ -163,6 +165,11 @@ def _to_naive_utc(dt: datetime) -> datetime:
     return to_naive_utc(dt)
 
 
+def _format_brt_hhmm(dt_utc: datetime) -> str:
+    """Formata timestamp UTC ingênuo em ``HH:MM`` no fuso comercial ``America/Sao_Paulo``."""
+    return dt_utc.replace(tzinfo=UTC).astimezone(_BUSINESS_TZ).strftime("%H:%M")
+
+
 def _limiter_hash(*parts: str) -> str:
     """Gera chave SHA-256 canônica para isolamento de buckets no rate limiter."""
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
@@ -228,14 +235,8 @@ def _prepare_evidence_jpeg_from_image(image_b64: str) -> str | None:
     return None
 
 
-def _decode_and_store_evidence(
-    db: Session,
-    *,
-    terminal: OnibusTerminal,
-    evidencia_jpeg: str | None,
-    capturada_em: datetime,
-) -> int | None:
-    """Valida JPEG (magic bytes + limite 200 KB), criptografa em AES-GCM e expira em 15 dias."""
+def _decode_evidence_jpeg_bytes(evidencia_jpeg: str | None) -> bytes | None:
+    """Valida e decodifica foto JPEG em base64 (magic bytes + limite 200 KB) sem gravar no banco."""
     if not evidencia_jpeg:
         return None
     raw_b64 = evidencia_jpeg.strip()
@@ -262,7 +263,19 @@ def _decode_and_store_evidence(
             code="evidencia_invalida",
             message="Foto de evidência deve ser uma imagem JPEG válida.",
         )
+    return raw_bytes
 
+
+def _store_evidence_bytes(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    raw_bytes: bytes | None,
+    capturada_em: datetime,
+) -> int | None:
+    """Criptografa JPEG já validado em AES-GCM e persiste em ``op_logistica_onibus_evidencia``."""
+    if not raw_bytes:
+        return None
     settings = get_settings()
     try:
         encrypted = encrypt_evidence_jpeg(raw_bytes, settings.onibus_biometria_key_bytes)
@@ -285,6 +298,23 @@ def _decode_and_store_evidence(
         ),
     )
     return evidencia.id_evidencia
+
+
+def _decode_and_store_evidence(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    evidencia_jpeg: str | None,
+    capturada_em: datetime,
+) -> int | None:
+    """Valida JPEG (magic bytes + limite 200 KB), criptografa em AES-GCM e expira em 15 dias."""
+    raw_bytes = _decode_evidence_jpeg_bytes(evidencia_jpeg)
+    return _store_evidence_bytes(
+        db,
+        terminal=terminal,
+        raw_bytes=raw_bytes,
+        capturada_em=capturada_em,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1131,14 +1161,14 @@ def open_trip(
             driver_name = opened_by.nome_completo if opened_by else "outro motorista"
             raise ConflictError(
                 f"Este ônibus já possui viagem aberta por {driver_name} às "
-                f"{open_bus_trip.iniciada_em.strftime('%H:%M')}."
+                f"{_format_brt_hhmm(open_bus_trip.iniciada_em)}."
             )
 
         open_driver_trip = repository.get_open_viagem_by_motorista(db, driver.id_pessoa)
         if open_driver_trip is not None:
             raise ConflictError(
                 f"O motorista {driver.nome_completo} já possui viagem aberta iniciada às "
-                f"{open_driver_trip.iniciada_em.strftime('%H:%M')}."
+                f"{_format_brt_hhmm(open_driver_trip.iniciada_em)}."
             )
 
         viagem = repository.add_viagem(
@@ -1383,22 +1413,47 @@ def register_boarding(
             )
 
         expected_version = _ensure_model_version(payload.versao_modelo)
-        readings = service.resolve_reading_vectors(
-            imagens_base64=payload.imagens_base64,
-            leituras=payload.leituras,
-        )
         evidence_b64 = payload.evidencia_jpeg
         if evidence_b64 is None and payload.imagens_base64:
             evidence_b64 = _prepare_evidence_jpeg_from_image(payload.imagens_base64[0])
+        # Valida o JPEG antes do matching, mas só persiste no banco se houver tentativa ou novo embarque
+        # (evita fotos órfãs em leituras duplicadas JA_REGISTRADO).
+        evidence_bytes = _decode_evidence_jpeg_bytes(evidence_b64)
+
+        try:
+            readings = service.resolve_reading_vectors(
+                imagens_base64=payload.imagens_base64,
+                leituras=payload.leituras,
+            )
+        except APIError as exc:
+            if exc.code == "extracao_facial_falhou":
+                id_evidencia_falha = _store_evidence_bytes(
+                    db,
+                    terminal=terminal,
+                    raw_bytes=evidence_bytes,
+                    capturada_em=now,
+                )
+                repository.add_tentativa(
+                    db,
+                    OnibusTentativa(
+                        ocorrida_em=now,
+                        id_terminal=terminal.id_terminal,
+                        id_veiculo=terminal.id_veiculo,
+                        id_viagem=viagem.id_viagem,
+                        motivo="NAO_RECONHECIDO",
+                        id_evidencia=id_evidencia_falha,
+                        duracao_ms=payload.duracao_ms,
+                        latitude=payload.lat,
+                        longitude=payload.lng,
+                        precisao_m=payload.precisao_m,
+                        situacao="PENDENTE" if payload.gerar_pendencia else "DESCARTADA",
+                    ),
+                )
+                # Garante que a 3ª falha por extração (ex.: borrão/contraluz) chegue à supervisão
+                db.commit()
+            raise
 
         settings = get_settings()
-        id_evidencia = _decode_and_store_evidence(
-            db,
-            terminal=terminal,
-            evidencia_jpeg=evidence_b64,
-            capturada_em=now,
-        )
-
         candidates = face_matching.load_active_candidates(
             db,
             role="PASSAGEIRO",
@@ -1413,6 +1468,12 @@ def register_boarding(
         )
 
         if match.status != "RECONHECIDO" or match.pessoa is None:
+            id_evidencia_recusa = _store_evidence_bytes(
+                db,
+                terminal=terminal,
+                raw_bytes=evidence_bytes,
+                capturada_em=now,
+            )
             repository.add_tentativa(
                 db,
                 OnibusTentativa(
@@ -1437,7 +1498,7 @@ def register_boarding(
                     id_pessoa_candidata_2=(
                         match.candidata_2.id_pessoa if match.candidata_2 is not None else None
                     ),
-                    id_evidencia=id_evidencia,
+                    id_evidencia=id_evidencia_recusa,
                     duracao_ms=payload.duracao_ms,
                     latitude=payload.lat,
                     longitude=payload.lng,
@@ -1461,7 +1522,7 @@ def register_boarding(
                 message=messages[match.status],
             )
 
-        # Já registrado nesta mesma viagem -> 200 idempotente (não grava de novo)
+        # Já registrado nesta mesma viagem -> 200 idempotente (sem gravar evidência órfã)
         already = repository.get_embarque_by_viagem_pessoa(
             db,
             id_viagem=viagem.id_viagem,
@@ -1481,6 +1542,13 @@ def register_boarding(
                     a_bordo_count=a_bordo,
                 ),
             )
+
+        id_evidencia = _store_evidence_bytes(
+            db,
+            terminal=terminal,
+            raw_bytes=evidence_bytes,
+            capturada_em=now,
+        )
 
         closed_prev = _close_previous_open_boarding_if_any(
             db,
@@ -2105,12 +2173,7 @@ def sync_offline_batch(
                     evidence_b64 = _prepare_evidence_jpeg_from_image(item.imagens_base64[0])
 
                 try:
-                    id_evidencia = _decode_and_store_evidence(
-                        db,
-                        terminal=terminal,
-                        evidencia_jpeg=evidence_b64,
-                        capturada_em=captured,
-                    )
+                    evidence_bytes = _decode_evidence_jpeg_bytes(evidence_b64)
                 except APIError as exc:
                     db.rollback()
                     recusados += 1
@@ -2131,6 +2194,12 @@ def sync_offline_batch(
                         leituras=item.leituras,
                     )
                 except APIError as exc:
+                    id_evidencia_falha = _store_evidence_bytes(
+                        db,
+                        terminal=terminal,
+                        raw_bytes=evidence_bytes,
+                        capturada_em=captured,
+                    )
                     repository.add_tentativa(
                         db,
                         OnibusTentativa(
@@ -2139,7 +2208,7 @@ def sync_offline_batch(
                             id_veiculo=terminal.id_veiculo,
                             id_viagem=viagem.id_viagem,
                             motivo="NAO_RECONHECIDO",
-                            id_evidencia=id_evidencia,
+                            id_evidencia=id_evidencia_falha,
                             duracao_ms=item.duracao_ms,
                             latitude=item.lat,
                             longitude=item.lng,
@@ -2176,6 +2245,12 @@ def sync_offline_batch(
                     margin=settings.onibus_margem_facial,
                 )
                 if match.status != "RECONHECIDO" or match.pessoa is None:
+                    id_evidencia_recusa = _store_evidence_bytes(
+                        db,
+                        terminal=terminal,
+                        raw_bytes=evidence_bytes,
+                        capturada_em=captured,
+                    )
                     repository.add_tentativa(
                         db,
                         OnibusTentativa(
@@ -2204,7 +2279,7 @@ def sync_offline_batch(
                                 if match.candidata_2 is not None
                                 else None
                             ),
-                            id_evidencia=id_evidencia,
+                            id_evidencia=id_evidencia_recusa,
                             duracao_ms=item.duracao_ms,
                             latitude=item.lat,
                             longitude=item.lng,
@@ -2234,7 +2309,6 @@ def sync_offline_batch(
                     id_pessoa=match.pessoa.id_pessoa,
                 )
                 if already is not None:
-                    db.commit()
                     ja_processados += 1
                     results.append(
                         OnibusTerminalSyncItemResult(
@@ -2244,6 +2318,13 @@ def sync_offline_batch(
                         )
                     )
                     continue
+
+                id_evidencia = _store_evidence_bytes(
+                    db,
+                    terminal=terminal,
+                    raw_bytes=evidence_bytes,
+                    capturada_em=captured,
+                )
 
                 embarque_time = max(captured, viagem.iniciada_em)
                 saida_em = viagem.encerrada_em

@@ -700,3 +700,146 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
                 "too_many_requests",
             ],
         )
+
+    def test_online_boarding_extraction_failure_creates_pending_and_duplicate_has_no_orphan_evidence(
+        self,
+    ) -> None:
+        term_headers = self._pair()
+
+        # Cadastra motorista e passageiro com biometria 512D
+        auth_drv = self.client.post(
+            "/onibus/terminal/cadastro-motorista/autorizar",
+            json={"pin": "778899"},
+            headers=term_headers,
+        ).json()
+        self.client.post(
+            "/onibus/terminal/motoristas",
+            json={
+                "token_autorizacao": auth_drv["token_autorizacao"],
+                "nome_completo": "Motorista Regressao",
+                "imagens_base64": [self.img_driver_1, self.img_driver_2, self.img_driver_3],
+                "versao_modelo": MODEL_512D,
+            },
+            headers=term_headers,
+        )
+        driver_auth = self.client.post(
+            "/onibus/terminal/identificar-motorista",
+            json={"imagens_base64": [self.img_driver_1, self.img_driver_2], "versao_modelo": MODEL_512D},
+            headers=term_headers,
+        ).json()
+        self.client.post(
+            "/onibus/terminal/passageiros",
+            json={
+                "token_motorista": driver_auth["token_motorista"],
+                "nome_completo": "Passageiro Regressao",
+                "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
+                "versao_modelo": MODEL_512D,
+            },
+            headers=term_headers,
+        )
+
+        # Abre viagem com horário UTC fixo (14:30 UTC == 11:30 BRT)
+        fixed_utc = datetime(2026, 12, 10, 14, 30, 0)
+        with patch("app.modules.onibus.terminal_service._now", return_value=fixed_utc):
+            opened = self.client.post(
+                "/onibus/terminal/viagens",
+                json={
+                    "token_motorista": driver_auth["token_motorista"],
+                    "id_rota": self.rota["id_rota"],
+                    "sentido": "ENTRADA",
+                    "lat": "-22.370800",
+                    "lng": "-41.786900",
+                    "chave_idempotencia": str(uuid4()),
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(opened.status_code, 201, opened.text)
+
+            # Tentar abrir outra viagem no mesmo ônibus deve exibir 11:30 (BRT), e não 14:30 (UTC)
+            conflict = self.client.post(
+                "/onibus/terminal/viagens",
+                json={
+                    "token_motorista": driver_auth["token_motorista"],
+                    "id_rota": self.rota["id_rota"],
+                    "sentido": "ENTRADA",
+                    "lat": "-22.370800",
+                    "lng": "-41.786900",
+                    "chave_idempotencia": str(uuid4()),
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(conflict.status_code, 409)
+            self.assertIn("11:30", conflict.json()["error"]["message"])
+            self.assertNotIn("14:30", conflict.json()["error"]["message"])
+
+            # 1) Falha de extração (foto borrada) na 3ª tentativa online (gerar_pendencia=True)
+            #    deve devolver 422 E gravar OnibusTentativa PENDENTE com foto de evidência!
+            fail_3rd = self.client.post(
+                "/onibus/terminal/embarques",
+                json={
+                    "imagens_base64": [self.img_bad_blur, self.img_bad_blur],
+                    "versao_modelo": MODEL_512D,
+                    "chave_idempotencia": str(uuid4()),
+                    "gerar_pendencia": True,
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(fail_3rd.status_code, 422)
+            self.assertEqual(fail_3rd.json()["error"]["code"], "extracao_facial_falhou")
+            pendentes = self.db.scalars(
+                select(OnibusTentativa).where(OnibusTentativa.situacao == "PENDENTE")
+            ).all()
+            self.assertEqual(len(pendentes), 1)
+            self.assertIsNotNone(pendentes[0].id_evidencia)
+
+            # 2) Embarque válido grava 1 evidência; segunda leitura (JA_REGISTRADO) não grava órfã
+            first_board = self.client.post(
+                "/onibus/terminal/embarques",
+                json={
+                    "imagens_base64": [self.img_pass_1, self.img_pass_2],
+                    "versao_modelo": MODEL_512D,
+                    "chave_idempotencia": str(uuid4()),
+                    "gerar_pendencia": False,
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(first_board.status_code, 201, first_board.text)
+            evidencias_after_first = len(self.db.scalars(select(OnibusEvidencia)).all())
+
+            second_board = self.client.post(
+                "/onibus/terminal/embarques",
+                json={
+                    "imagens_base64": [self.img_pass_1, self.img_pass_2],
+                    "versao_modelo": MODEL_512D,
+                    "chave_idempotencia": str(uuid4()),
+                    "gerar_pendencia": False,
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(second_board.status_code, 200, second_board.text)
+            self.assertEqual(second_board.json()["status"], "JA_REGISTRADO")
+            evidencias_after_dup = len(self.db.scalars(select(OnibusEvidencia)).all())
+            self.assertEqual(evidencias_after_dup, evidencias_after_first)
+
+            # 3) Sincronização offline de embarque duplicado também não cria evidência órfã
+            dup_sync = self.client.post(
+                "/onibus/terminal/sincronizar",
+                json={
+                    "itens": [
+                        {
+                            "tipo": "EMBARQUE",
+                            "chave_idempotencia": str(uuid4()),
+                            "capturado_em": (fixed_utc + timedelta(minutes=2)).isoformat() + "Z",
+                            "imagens_base64": [self.img_pass_1, self.img_pass_2],
+                            "versao_modelo": MODEL_512D,
+                        }
+                    ]
+                },
+                headers=term_headers,
+            )
+            self.assertEqual(dup_sync.status_code, 200, dup_sync.text)
+            self.assertEqual(dup_sync.json()["ja_processados"], 1)
+            self.assertEqual(
+                len(self.db.scalars(select(OnibusEvidencia)).all()),
+                evidencias_after_first,
+            )

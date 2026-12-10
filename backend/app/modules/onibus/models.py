@@ -197,7 +197,7 @@ class OnibusPessoa(Base):
 
 
 class OnibusTemplateFacial(Base):
-    """Vetores biométricos (128 floats criptografados em AES-256-GCM versionado, 541 bytes)."""
+    """Vetores biométricos criptografados em AES-256-GCM (541 B em 128D; 2077 B em 512D)."""
 
     __tablename__ = "op_logistica_onibus_template_facial"
     __table_args__ = (

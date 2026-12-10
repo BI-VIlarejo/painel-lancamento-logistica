@@ -1732,7 +1732,7 @@ def test_biometria(
         elif match.status == "AMBIGUO":
             mensagem = (
                 "Resultado ambíguo com outro cadastro próximo. "
-                "Tente novamente ou recadastre com 5 amostras."
+                "Tente novamente ou recadastre as 3 poses guiadas."
             )
         elif match.status == "LEITURAS_DIVERGENTES":
             mensagem = (
