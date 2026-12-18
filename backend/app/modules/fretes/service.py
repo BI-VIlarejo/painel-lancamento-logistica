@@ -33,7 +33,12 @@ from . import payment_service, repository
 from .calculator import FreightCalculation, calculate_freight
 from .models import Frete, FreteEvento
 from .status import effective_status
-from .tariff_catalog import normalize_label, tariff_data, tariff_options
+from .tariff_catalog import (
+    normalize_label,
+    paulo_cruz_schedule_for_date,
+    tariff_data,
+    tariff_options,
+)
 from .schemas import (
     FreightAggregateDriverOption,
     FreightCarrierDriverOption,
@@ -720,17 +725,22 @@ def _truck_type(value: str | None) -> TruckType:
     raise ValueError(f"Tipo de caminhão inválido no frete: {value!r}")
 
 
-def _support_vehicle_price(support_code: object) -> Decimal:
-    """Retorna o adicional da tabela Paulo Cruz para o carro de apoio selecionado."""
+def _support_vehicle_price(
+    support_code: object,
+    *,
+    service_date: date | None = None,
+) -> Decimal:
+    """Retorna o adicional da tabela Paulo Cruz na vigência da data do serviço."""
     support_name = {"SAVEIRO": "Saveiro", "KIA_BONGO": "Kia Bongo"}.get(
         str(support_code) if isinstance(support_code, str) else ""
     )
     if not support_name:
         return Decimal("0.00")
+    _, schedule_vehicles = paulo_cruz_schedule_for_date(service_date)
     item = next(
         (
             row
-            for row in tariff_data()["paulo_cruz"]
+            for row in schedule_vehicles
             if normalize_label(str(row["vehicle"])) == normalize_label(support_name)
         ),
         None,
@@ -2046,8 +2056,16 @@ def update_freight(
             and (
                 payload.carro_apoio != freight.detalhe_calculo.get("carro_apoio")
                 or payload.tipo_caminhao != freight.tipo_caminhao
-                or _support_vehicle_price(payload.carro_apoio)
+                or _support_vehicle_price(
+                    payload.carro_apoio,
+                    service_date=payload.data_servico,
+                )
                 != _applied_support_vehicle_price(freight.detalhe_calculo)
+                or (
+                    not freight.detalhe_calculo.get("valor_frete_bruto_informado_manualmente")
+                    and paulo_cruz_schedule_for_date(payload.data_servico)[0]
+                    != paulo_cruz_schedule_for_date(freight.data_servico)[0]
+                )
             )
         ):
             effective_payload = payload.model_copy(update={"valor_frete_bruto": None})
@@ -2310,7 +2328,10 @@ def update_historical_freight(
             and payload.valor_frete_bruto is not None
             and freight.valor_frete_bruto is not None
         ):
-            target_support = _support_vehicle_price(payload.carro_apoio)
+            target_support = _support_vehicle_price(
+                payload.carro_apoio,
+                service_date=payload.data_servico,
+            )
             applied_support = _applied_support_vehicle_price(freight.detalhe_calculo)
             if (
                 target_support != applied_support
@@ -2584,7 +2605,12 @@ def update_historical_freight(
                 else None
             ),
             "valor_carro_apoio": (
-                str(_support_vehicle_price(payload.carro_apoio))
+                str(
+                    _support_vehicle_price(
+                        payload.carro_apoio,
+                        service_date=payload.data_servico,
+                    )
+                )
                 if transport_fields["codigo_fonte_tarifa"] == "PAULO_CRUZ"
                 else None
             ),

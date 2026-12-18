@@ -7,7 +7,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from .schemas import FreightInput, FreightStatus
-from .tariff_catalog import just_in_time_zone_codes, normalize_label, tariff_data
+from .tariff_catalog import (
+    just_in_time_zone_codes,
+    normalize_label,
+    paulo_cruz_schedule_for_date,
+    tariff_data,
+)
 
 CENT = Decimal("0.01")
 
@@ -303,18 +308,22 @@ def _calculate_paulo_cruz(
     data: dict[str, Any],
     base_detail: dict[str, object],
 ) -> FreightCalculation:
-    """Aplica o valor fixo do veículo, independentemente da rota e do peso."""
+    """Aplica o valor fixo do veículo conforme a vigência da data do serviço."""
     vehicle_names = {
         "SAVEIRO": "Saveiro",
         "KIA_BONGO": "Kia Bongo",
         "CAMINHAO_3_4": "Caminhão 3/4",
         "CAMINHAO_TOCO": "Caminhão toco",
     }
+    effective_from, schedule_vehicles = paulo_cruz_schedule_for_date(
+        payload.data_servico,
+        data,
+    )
     selected_name = vehicle_names.get(payload.tipo_caminhao or "")
     vehicle = next(
         (
             item
-            for item in data["paulo_cruz"]
+            for item in schedule_vehicles
             if selected_name and normalize_label(item["vehicle"]) == normalize_label(selected_name)
         ),
         None,
@@ -326,7 +335,7 @@ def _calculate_paulo_cruz(
     support = next(
         (
             item
-            for item in data["paulo_cruz"]
+            for item in schedule_vehicles
             if support_name and normalize_label(item["vehicle"]) == normalize_label(support_name)
         ),
         None,
@@ -338,6 +347,7 @@ def _calculate_paulo_cruz(
         "status": "CALCULADO",
         "tipo_caminhao": payload.tipo_caminhao,
         "formula": "frete_fixo_por_tipo_de_caminhao + carro_de_apoio",
+        "vigencia_tarifa_desde": effective_from,
         "faixa_de_peso": vehicle["weight_label"],
         "valor_fixo": str(_money(base_value)),
         "valor_carro_apoio": str(_money(support_value)),

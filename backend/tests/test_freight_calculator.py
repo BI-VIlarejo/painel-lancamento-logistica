@@ -1,6 +1,7 @@
 """Exemplos financeiros, limites das planilhas e contratos de entrada."""
 
 from copy import deepcopy
+from datetime import date
 from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import patch
@@ -81,6 +82,73 @@ class FreightCalculatorTests(TestCase):
                 self.assertEqual(result.valor_frete_bruto, Decimal(gross))
                 self.assertEqual(result.detalhe["carro_apoio"], support)
                 self.assertEqual(result.detalhe["valor_carro_apoio"], addition)
+                self.assertIsNone(result.detalhe["vigencia_tarifa_desde"])
+
+    def test_paulo_cruz_applies_five_percent_increase_from_december_2026_onwards(self):
+        # Último dia antes da vigência mantém a tabela antiga.
+        nov_result = calculate_freight(payload(
+            data_servico=date(2026, 11, 30),
+            tipo_transporte="TRANSPORTADORA",
+            nome_transportador="Paulo Cruz",
+            codigo_fonte_tarifa="PAULO_CRUZ",
+            tipo_caminhao="CAMINHAO_TOCO",
+            peso_kg="5000",
+            carro_apoio="KIA_BONGO",
+        ))
+        self.assertEqual(nov_result.valor_frete_bruto, Decimal("1600.00"))
+        self.assertEqual(nov_result.detalhe["valor_fixo"], "1100.00")
+        self.assertEqual(nov_result.detalhe["valor_carro_apoio"], "500.00")
+        self.assertIsNone(nov_result.detalhe["vigencia_tarifa_desde"])
+
+        # A partir de 01/12/2026 aplica +5% em todos os veículos e carros de apoio.
+        for truck, expected in (
+            ("SAVEIRO", "315.00"),
+            ("KIA_BONGO", "525.00"),
+            ("CAMINHAO_3_4", "997.50"),
+            ("CAMINHAO_TOCO", "1155.00"),
+        ):
+            with self.subTest(truck=truck):
+                dec_result = calculate_freight(payload(
+                    data_servico=date(2026, 12, 1),
+                    tipo_transporte="TRANSPORTADORA",
+                    nome_transportador="Paulo Cruz",
+                    codigo_fonte_tarifa="PAULO_CRUZ",
+                    tipo_caminhao=truck,
+                    peso_kg="2000",
+                ))
+                self.assertEqual(dec_result.status, "CALCULADO")
+                self.assertEqual(dec_result.valor_frete_bruto, Decimal(expected))
+                self.assertEqual(dec_result.detalhe["vigencia_tarifa_desde"], "2026-12-01")
+
+        for support, gross, addition in (
+            (None, "997.50", "0.00"),
+            ("SAVEIRO", "1312.50", "315.00"),
+            ("KIA_BONGO", "1522.50", "525.00"),
+        ):
+            with self.subTest(support=support):
+                dec_support = calculate_freight(payload(
+                    data_servico=date(2026, 12, 18),
+                    tipo_transporte="TRANSPORTADORA",
+                    nome_transportador="Paulo Cruz",
+                    codigo_fonte_tarifa="PAULO_CRUZ",
+                    tipo_caminhao="CAMINHAO_3_4",
+                    peso_kg="2000",
+                    carro_apoio=support,
+                ))
+                self.assertEqual(dec_support.valor_frete_bruto, Decimal(gross))
+                self.assertEqual(dec_support.detalhe["valor_fixo"], "997.50")
+                self.assertEqual(dec_support.detalhe["valor_carro_apoio"], addition)
+                self.assertEqual(dec_support.detalhe["vigencia_tarifa_desde"], "2026-12-01")
+
+        schedules = tariff_options()["tarifas_paulo_cruz_vigencias"]
+        self.assertEqual(len(schedules), 2)
+        self.assertIsNone(schedules[0]["vigente_desde"])
+        self.assertEqual(schedules[0]["precos"]["CAMINHAO_3_4"], "950.00")
+        self.assertEqual(schedules[1]["vigente_desde"], "2026-12-01")
+        self.assertEqual(schedules[1]["precos"]["SAVEIRO"], "315.00")
+        self.assertEqual(schedules[1]["precos"]["KIA_BONGO"], "525.00")
+        self.assertEqual(schedules[1]["precos"]["CAMINHAO_3_4"], "997.50")
+        self.assertEqual(schedules[1]["precos"]["CAMINHAO_TOCO"], "1155.00")
 
     def test_support_vehicle_requires_paulo_cruz(self):
         with self.assertRaises(ValidationError):

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "snapshot_date": "2026-11-11",
+  "snapshot_date": "2026-12-18",
   "sources": [
     "TABELA DE FRETE AGREGADOS CD.xlsx",
     "TABELA DE FRETE JUST IN TIME.xlsx",
@@ -1479,22 +1479,76 @@
     {
       "vehicle": "Saveiro",
       "weight_label": "Carro de apoio",
-      "price": 300.0
+      "price": 315.0
     },
     {
       "vehicle": "Kia Bongo",
       "weight_label": "Carro de apoio",
-      "price": 500.0
+      "price": 525.0
     },
     {
       "vehicle": "Caminhão 3/4",
       "weight_label": "1.500 a 4.000 kg",
-      "price": 950.0
+      "price": 997.5
     },
     {
       "vehicle": "Caminhão toco",
       "weight_label": "4.001 a 9.000 kg",
-      "price": 1100.0
+      "price": 1155.0
+    }
+  ],
+  "paulo_cruz_vigencias": [
+    {
+      "effective_from": null,
+      "description": "Tabela inicial Paulo Cruz (planilha original)",
+      "vehicles": [
+        {
+          "vehicle": "Saveiro",
+          "weight_label": "Carro de apoio",
+          "price": 300.0
+        },
+        {
+          "vehicle": "Kia Bongo",
+          "weight_label": "Carro de apoio",
+          "price": 500.0
+        },
+        {
+          "vehicle": "Caminhão 3/4",
+          "weight_label": "1.500 a 4.000 kg",
+          "price": 950.0
+        },
+        {
+          "vehicle": "Caminhão toco",
+          "weight_label": "4.001 a 9.000 kg",
+          "price": 1100.0
+        }
+      ]
+    },
+    {
+      "effective_from": "2026-12-01",
+      "description": "Reajuste de 5% na tabela Paulo Cruz a partir de 01/12/2026",
+      "vehicles": [
+        {
+          "vehicle": "Saveiro",
+          "weight_label": "Carro de apoio",
+          "price": 315.0
+        },
+        {
+          "vehicle": "Kia Bongo",
+          "weight_label": "Carro de apoio",
+          "price": 525.0
+        },
+        {
+          "vehicle": "Caminhão 3/4",
+          "weight_label": "1.500 a 4.000 kg",
+          "price": 997.5
+        },
+        {
+          "vehicle": "Caminhão toco",
+          "weight_label": "4.001 a 9.000 kg",
+          "price": 1155.0
+        }
+      ]
     }
   ]
 }

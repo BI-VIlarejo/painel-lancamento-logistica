@@ -618,6 +618,95 @@ class FreightServiceTests(TestCase):
         self.assertEqual(updated_normal.valor_frete_bruto, Decimal("1450.00"))
         self.assertEqual(updated_normal.valor_frete_pago, Decimal("1434.00"))
 
+    def test_paulo_cruz_december_effective_date_applies_to_create_and_edit(self):
+        # Lançamento novo em dezembro já nasce com +5% no caminhão e no carro de apoio.
+        dec_freight = self.create_transporter(
+            data_servico=date(2026, 12, 1),
+            tipo_caminhao="CAMINHAO_3_4",
+            carro_apoio="SAVEIRO",
+        )
+        self.assertEqual(dec_freight.valor_frete_bruto, Decimal("1312.50"))
+        self.assertEqual(dec_freight.valor_frete_pago, Decimal("1296.50"))
+        self.assertEqual(dec_freight.detalhe_calculo["vigencia_tarifa_desde"], "2026-12-01")
+        self.assertEqual(dec_freight.detalhe_calculo["valor_carro_apoio"], "315.00")
+
+        # Editar data de serviço de novembro para dezembro com bruto antigo recalcula pela vigência nova.
+        nov_freight = self.create_transporter(
+            data_servico=date(2026, 11, 30),
+            tipo_caminhao="CAMINHAO_TOCO",
+            carro_apoio=None,
+        )
+        self.assertEqual(nov_freight.valor_frete_bruto, Decimal("1100.00"))
+        moved_to_dec = service.update_freight(
+            self.db,
+            codigo_frete=nov_freight.codigo_frete,
+            payload=payload(
+                data_servico=date(2026, 12, 2),
+                tipo_transporte="TRANSPORTADORA",
+                id_motorista_agregado=None,
+                nome_transportador="Paulo Cruz",
+                codigo_fonte_tarifa="PAULO_CRUZ",
+                km_inicial=None,
+                km_final=None,
+                tipo_caminhao="CAMINHAO_TOCO",
+                peso_kg="2000",
+                carro_apoio=None,
+                valor_frete_bruto="1100.00",
+            ),
+            idempotency_key=uuid4(),
+            access=access(),
+        )
+        self.assertEqual(moved_to_dec.valor_frete_bruto, Decimal("1155.00"))
+        self.assertEqual(moved_to_dec.valor_frete_pago, Decimal("1139.00"))
+        self.assertEqual(moved_to_dec.detalhe_calculo["vigencia_tarifa_desde"], "2026-12-01")
+
+        # Edição histórica em dezembro soma o carro de apoio já reajustado (+R$ 525,00).
+        request = HistoricalFreightImportRequest.model_validate({
+            "nome_arquivo": "fretes_dez.xlsx",
+            "sha256_arquivo": "e" * 64,
+            "aba_origem": "LANÇAMENTO",
+            "itens": [{
+                "linha_planilha": 2,
+                "data_servico": "2026-12-05",
+                "nome_transportador": "Motorista Paulo Cruz Teste",
+                "rota_cidade": "Niterói",
+                "valor_frete_bruto": "997.50",
+                "valor_frete_pago": "997.50",
+            }],
+        })
+        service.import_historical_freights(self.db, payload=request, access=access())
+        imported = self.db.scalar(
+            select(Frete).where(Frete.data_servico == date(2026, 12, 5))
+        )
+        assert imported is not None
+        hist_edit = service.update_historical_freight(
+            self.db,
+            codigo_frete=service.UUID(imported.codigo_frete),
+            payload=HistoricalFreightEditInput.model_validate({
+                "data_servico": "2026-12-05",
+                "id_motorista_selecionado": 2,
+                "nome_transportador": "Motorista Paulo Cruz Teste",
+                "rota_cidade": "Niterói",
+                "km_inicial": None,
+                "km_final": None,
+                "km_rodado": None,
+                "quantidade_entregas": 4,
+                "peso_kg": "2000",
+                "valor_nota": "10000.00",
+                "valor_frete_bruto": "997.50",
+                "valor_frete_pago": "997.50",
+                "percentual_frete": None,
+                "tipo_caminhao": "CAMINHAO_3_4",
+                "carro_apoio": "KIA_BONGO",
+                "valor_avaria": "0",
+            }),
+            idempotency_key=uuid4(),
+            access=access(),
+        )
+        self.assertEqual(hist_edit.valor_frete_bruto, Decimal("1522.50"))
+        self.assertEqual(hist_edit.valor_frete_pago, Decimal("1522.50"))
+        self.assertEqual(hist_edit.detalhe_calculo["valor_carro_apoio"], "525.00")
+
 
 class CarrierDeliverySummaryTests(TestCase):
     def test_independent_carrier_driver_loads_support_deliveries_across_person_versions(self):
