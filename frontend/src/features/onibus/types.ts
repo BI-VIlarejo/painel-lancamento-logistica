@@ -73,6 +73,7 @@ export type OnibusTerminal = {
   apelido: string;
   pareado: boolean;
   pareado_em: string | null;
+  possui_codigo_pareamento?: boolean;
   pareamento_expira_em: string | null;
   ultimo_contato_em: string | null;
   versao_modelo_facial: string | null;
@@ -97,7 +98,8 @@ export type OnibusPairingCodeResponse = {
   codigo_terminal: string;
   apelido: string;
   codigo_pareamento: string;
-  expira_em: string;
+  expira_em: string | null;
+  reutilizavel?: boolean;
 };
 
 export type OnibusPessoa = {

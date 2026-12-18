@@ -149,6 +149,7 @@ function initialState(): DemoOnibusState {
         apelido: "Celular Ônibus 01 (Fixo)",
         pareado: false,
         pareado_em: null,
+        possui_codigo_pareamento: false,
         pareamento_expira_em: null,
         ultimo_contato_em: null,
         versao_modelo_facial: null,
@@ -164,6 +165,7 @@ function initialState(): DemoOnibusState {
         apelido: "Celular Reserva (Garagem)",
         pareado: false,
         pareado_em: null,
+        possui_codigo_pareamento: false,
         pareamento_expira_em: null,
         ultimo_contato_em: null,
         versao_modelo_facial: null,
@@ -413,6 +415,7 @@ export const onibusDemoApi = {
       apelido,
       pareado: false,
       pareado_em: null,
+      possui_codigo_pareamento: false,
       pareamento_expira_em: null,
       ultimo_contato_em: null,
       versao_modelo_facial: null,
@@ -445,6 +448,7 @@ export const onibusDemoApi = {
     if (payload.ativo !== undefined) {
       if (item.ativo && !payload.ativo) {
         item.pareado = false;
+        item.possui_codigo_pareamento = false;
         item.pareamento_expira_em = null;
       }
       item.ativo = payload.ativo;
@@ -462,8 +466,8 @@ export const onibusDemoApi = {
     if (!item.ativo) throw new Error("Reative o terminal antes de gerar um código de pareamento.");
     const chars = Array.from({ length: 8 }, () => PAIRING_ALPHABET[Math.floor(Math.random() * PAIRING_ALPHABET.length)]).join("");
     const code = `${chars.slice(0, 4)}-${chars.slice(4)}`;
-    const expires = new Date(Date.now() + 15 * 60_000).toISOString();
-    item.pareamento_expira_em = expires;
+    item.possui_codigo_pareamento = true;
+    item.pareamento_expira_em = null;
     item.atualizado_em = nowIso();
     writeState(state);
     return {
@@ -471,7 +475,8 @@ export const onibusDemoApi = {
       codigo_terminal: item.codigo_terminal,
       apelido: item.apelido,
       codigo_pareamento: code,
-      expira_em: expires,
+      expira_em: null,
+      reutilizavel: true,
     };
   },
 

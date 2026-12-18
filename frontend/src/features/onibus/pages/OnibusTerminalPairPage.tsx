@@ -70,7 +70,7 @@ export function OnibusTerminalPairPage({ onNavigate }: Props) {
         <div>
           <h1>Parear celular do ônibus</h1>
           <p className={cx(styles, commonStyles, "pair-lead")}>
-            Digite o código de uso único gerado em <strong>RH → Controle do Ônibus → Terminais</strong>. O aparelho ficará vinculado a este ônibus automaticamente.
+            Digite o código de pareamento gerado em <strong>RH → Controle do Ônibus → Terminais</strong>. O aparelho ficará vinculado a este ônibus automaticamente.
           </p>
         </div>
 

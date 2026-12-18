@@ -589,7 +589,7 @@ export function OnibusCadastrosPage() {
                 ? "Veículos disponíveis para vínculo com os terminais e abertura de viagens."
                 : tab === "rotas"
                   ? "A distância em KM cadastrada aqui é usada para calcular a quilometragem total das viagens encerradas."
-                  : "Gere um código temporário de 15 minutos para parear o aparelho ou desative para revogar o acesso imediatamente."}
+                  : "Gere um código de pareamento sem expiração (reutilizável até gerar outro) ou desative o terminal para revogar o acesso imediatamente."}
             </p>
           </div>
           <div className={cx(styles, commonStyles, "toolbar-actions")}>
@@ -900,11 +900,15 @@ export function OnibusCadastrosPage() {
                       ) : (
                         <>
                           <span className={cx(styles, commonStyles, "tag tag-warning")}>Não pareado</span>
-                          {item.pareamento_expira_em && (
+                          {item.pareamento_expira_em ? (
                             <span className={cx(styles, commonStyles, "subtext")}>
                               Último código expira em {formatApiDateTime(item.pareamento_expira_em)}
                             </span>
-                          )}
+                          ) : item.possui_codigo_pareamento ? (
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              Código ativo sem expiração (reutilizável)
+                            </span>
+                          ) : null}
                         </>
                       )}
                     </td>
@@ -1210,12 +1214,20 @@ export function OnibusCadastrosPage() {
             </div>
             <div className={cx(styles, commonStyles, "modal-body")}>
               <div className={cx(styles, commonStyles, "pairing-code-box")}>
-                <span className={cx(styles, commonStyles, "pairing-meta")}>Código de uso único</span>
+                <span className={cx(styles, commonStyles, "pairing-meta")}>
+                  {pairingResult.reutilizavel ?? true
+                    ? "Código permanente do terminal"
+                    : "Código de uso único"}
+                </span>
                 <div className={cx(styles, commonStyles, "pairing-code-value")}>
                   {pairingResult.codigo_pareamento}
                 </div>
                 <span className={cx(styles, commonStyles, "pairing-meta")}>
-                  Válido até {formatApiDateTime(pairingResult.expira_em)}
+                  {pairingResult.expira_em
+                    ? `Válido até ${formatApiDateTime(pairingResult.expira_em)}`
+                    : pairingResult.reutilizavel ?? true
+                      ? "Sem expiração · reutilizável até gerar um novo código"
+                      : "Sem expiração · uso único"}
                 </span>
                 <button
                   type="button"
@@ -1226,7 +1238,9 @@ export function OnibusCadastrosPage() {
                 </button>
               </div>
               <div className={cx(styles, commonStyles, "info-box")}>
-                Este código é exibido apenas uma vez e salvo somente como hash no servidor. Digite-o na tela de pareamento do celular do ônibus dentro do prazo de validade.
+                {pairingResult.expira_em
+                  ? "Este código é exibido apenas uma vez e salvo somente como hash no servidor. Digite-o na tela de pareamento do celular do ônibus dentro do prazo de validade."
+                  : "Este código é exibido apenas uma vez e salvo somente como hash no servidor. Anote ou envie ao responsável pelo aparelho: ele não expira e pode ser usado novamente até você gerar um novo código ou desativar o terminal."}
               </div>
               <div className={cx(styles, commonStyles, "modal-actions")}>
                 <button
