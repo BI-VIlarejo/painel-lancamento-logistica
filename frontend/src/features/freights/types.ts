@@ -122,6 +122,12 @@ export type JustInTimeRegionOption = FreightCatalogOption & {
   subzonas: JustInTimeZoneOption[];
 };
 
+/** Vigência cronológica de preços da tabela Paulo Cruz retornada pela API. */
+export type PauloCruzTariffSchedule = {
+  vigente_desde: string | null;
+  precos: Partial<Record<FreightTruckType, DecimalValue>>;
+};
+
 /** Estrutura de GET /freights/tariff-options. */
 export type FreightTariffOptions = {
   fontes: FreightCatalogOption[];
@@ -129,6 +135,7 @@ export type FreightTariffOptions = {
   zonas_just_in_time: JustInTimeRegionOption[];
   adicionais_just_in_time: FreightCatalogOption[];
   tipos_caminhao_paulo_cruz: FreightCatalogOption[];
+  tarifas_paulo_cruz_vigencias?: PauloCruzTariffSchedule[];
   retrato_tarifas_em: string;
   hash_retrato_tarifas: string;
 };

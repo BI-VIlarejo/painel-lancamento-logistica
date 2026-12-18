@@ -1,6 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { freightsApi } from "../api";
-import { formatDate, formatMoney, formatNumber, firstDayOfCurrentMonth, localDateValue, numericValue, tariffSourceLabel } from "../format";
+import {
+  firstDayOfCurrentMonth,
+  formatDate,
+  formatMoney,
+  formatNumber,
+  formatPauloCruzSupportDetail,
+  localDateValue,
+  numericValue,
+  tariffSourceLabel,
+} from "../format";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";
@@ -185,7 +194,7 @@ function FreightDetailsDialog({
         ["Código do cliente", item.codigo_cliente || "Não informado"],
         ["Observação", item.observacao || "Nenhuma"],
         ["Tipo de caminhão", truckLabel(item.tipo_caminhao)],
-        ...(item.codigo_fonte_tarifa === "PAULO_CRUZ" ? [["Carro de apoio", item.carro_apoio === "SAVEIRO" ? "Saveiro · R$ 300,00" : item.carro_apoio === "KIA_BONGO" ? "Bongo · R$ 500,00" : "Nenhum"] as [string, string]] : []),
+        ...(item.codigo_fonte_tarifa === "PAULO_CRUZ" ? [["Carro de apoio", formatPauloCruzSupportDetail(item.carro_apoio, item.detalhe_calculo.valor_carro_apoio, item.data_servico)] as [string, string]] : []),
         ...(item.codigo_fonte_tarifa === "JUST_IN_TIME" ? [
           ["Zonas JUST IN TIME", jitZoneLabel(item)] as [string, string],
           ...zoneAreas,

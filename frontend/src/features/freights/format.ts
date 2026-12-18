@@ -1,4 +1,10 @@
-import type { DecimalValue, FreightTariffSource } from "./types";
+import type {
+  DecimalValue,
+  FreightTariffOptions,
+  FreightTariffSource,
+  FreightTruckType,
+  PauloCruzTariffSchedule,
+} from "./types";
 
 const currencyFormat = new Intl.NumberFormat("pt-BR", {
   style: "currency",
@@ -101,4 +107,77 @@ export function tariffSourceLabel(source: FreightTariffSource): string {
   if (source === "AGREGADOS_CD") return "Agregados CD";
   if (source === "JUST_IN_TIME") return "JUST IN TIME";
   return "Paulo Cruz";
+}
+
+export const DEFAULT_PAULO_CRUZ_SCHEDULES: PauloCruzTariffSchedule[] = [
+  {
+    vigente_desde: null,
+    precos: {
+      SAVEIRO: "300.00",
+      KIA_BONGO: "500.00",
+      CAMINHAO_3_4: "950.00",
+      CAMINHAO_TOCO: "1100.00",
+    },
+  },
+  {
+    vigente_desde: "2026-12-01",
+    precos: {
+      SAVEIRO: "315.00",
+      KIA_BONGO: "525.00",
+      CAMINHAO_3_4: "997.50",
+      CAMINHAO_TOCO: "1155.00",
+    },
+  },
+];
+
+/** Resolve os valores vigentes da tabela Paulo Cruz para a data do serviço. */
+export function resolvePauloCruzPrices(
+  options: Pick<FreightTariffOptions, "tarifas_paulo_cruz_vigencias"> | null | undefined,
+  serviceDate: string | null | undefined,
+): Record<FreightTruckType, number> {
+  const source = options?.tarifas_paulo_cruz_vigencias?.length
+    ? options.tarifas_paulo_cruz_vigencias
+    : DEFAULT_PAULO_CRUZ_SCHEDULES;
+  const ordered = [...source].sort((a, b) => {
+    if (a.vigente_desde === null && b.vigente_desde === null) return 0;
+    if (a.vigente_desde === null) return -1;
+    if (b.vigente_desde === null) return 1;
+    return a.vigente_desde.localeCompare(b.vigente_desde);
+  });
+  const isoDate = serviceDate?.trim().slice(0, 10) || "";
+  let selected = ordered[0];
+  for (const schedule of ordered) {
+    if (schedule.vigente_desde === null) {
+      selected = schedule;
+      continue;
+    }
+    if (!isoDate || isoDate >= schedule.vigente_desde) {
+      selected = schedule;
+    }
+  }
+  const fallback = DEFAULT_PAULO_CRUZ_SCHEDULES[DEFAULT_PAULO_CRUZ_SCHEDULES.length - 1].precos;
+  const precos = selected?.precos ?? fallback;
+  return {
+    SAVEIRO: numericValue(precos.SAVEIRO) ?? numericValue(fallback.SAVEIRO) ?? 315,
+    KIA_BONGO: numericValue(precos.KIA_BONGO) ?? numericValue(fallback.KIA_BONGO) ?? 525,
+    CAMINHAO_3_4: numericValue(precos.CAMINHAO_3_4) ?? numericValue(fallback.CAMINHAO_3_4) ?? 997.5,
+    CAMINHAO_TOCO: numericValue(precos.CAMINHAO_TOCO) ?? numericValue(fallback.CAMINHAO_TOCO) ?? 1155,
+  };
+}
+
+/** Formata o texto do carro de apoio priorizando o valor salvo no detalhe do frete. */
+export function formatPauloCruzSupportDetail(
+  supportCode: "SAVEIRO" | "KIA_BONGO" | null | undefined,
+  persistedSupportValue: unknown,
+  serviceDate: string | null | undefined,
+): string {
+  if (supportCode !== "SAVEIRO" && supportCode !== "KIA_BONGO") return "Nenhum";
+  const label = supportCode === "SAVEIRO" ? "Saveiro" : "Bongo";
+  const persisted = (typeof persistedSupportValue === "string" || typeof persistedSupportValue === "number")
+    ? numericValue(persistedSupportValue)
+    : null;
+  const amount = persisted !== null && persisted > 0
+    ? persisted
+    : resolvePauloCruzPrices(undefined, serviceDate)[supportCode];
+  return `${label} · ${formatMoney(amount)}`;
 }

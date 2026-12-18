@@ -6,7 +6,7 @@ import { messageFromApiError } from "../../../shared/api/apiError";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { freightsApi } from "../api";
-import { formatMoney, formatNumber, localDateValue, numericValue } from "../format";
+import { formatMoney, formatNumber, localDateValue, numericValue, resolvePauloCruzPrices } from "../format";
 import type {
   FreightInput,
   FreightAggregateDriverOption,
@@ -538,6 +538,7 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated, pre
   };
 
   const selectedRoute = options.rotas_agregados_cd.find((route) => route.codigo === values.rota_cidade || route.nome === values.rota_cidade);
+  const pauloCruzPrices = resolvePauloCruzPrices(options, values.data_servico);
   const sourceOptions = options.fontes.filter((source) => values.tipo_transporte === "AGREGADO"
     ? source.codigo === "AGREGADOS_CD"
     : source.codigo === "JUST_IN_TIME" || source.codigo === "PAULO_CRUZ");
@@ -870,8 +871,8 @@ export function FreightForm({ options, onCreated, initialFreight, onUpdated, pre
           <label className={cx(styles, "field", "field-compact")} htmlFor={supportId}>Carro de apoio (opcional)
             <select id={supportId} value={values.carro_apoio || ""} onChange={(event) => update("carro_apoio", event.target.value as FormValues["carro_apoio"])} disabled={busy}>
               <option value="">Sem carro de apoio</option>
-              <option value="SAVEIRO">Saveiro · adicional de R$ 300,00</option>
-              <option value="KIA_BONGO">Bongo · adicional de R$ 500,00</option>
+              <option value="SAVEIRO">{`Saveiro · adicional de ${formatMoney(pauloCruzPrices.SAVEIRO)}`}</option>
+              <option value="KIA_BONGO">{`Bongo · adicional de ${formatMoney(pauloCruzPrices.KIA_BONGO)}`}</option>
             </select>
             <small>Se deixar sem carro de apoio, nenhum adicional será somado.</small>
           </label>

@@ -33,6 +33,7 @@ import type {
   JustInTimeZoneOption,
 } from "./types";
 import type { PaymentRequestWorkbookRow } from "./paymentRequestWorkbook";
+import { DEFAULT_PAULO_CRUZ_SCHEDULES, resolvePauloCruzPrices } from "./format";
 
 const FREIGHTS_KEY = "lancamento-logistica:demo-freights";
 const PAYMENT_SETTLEMENTS_KEY = "lancamento-logistica:demo-payment-settlements";
@@ -546,18 +547,24 @@ function quoteAggregates(payload: FreightInput): FreightTariffQuote {
   };
 }
 
-/** Seleciona o valor fixo por veículo Paulo Cruz e o eventual carro de apoio. */
+/** Seleciona o valor fixo por veículo Paulo Cruz conforme a vigência da data do serviço. */
 function quotePauloCruz(payload: FreightInput): FreightTariffQuote {
+  const prices = resolvePauloCruzPrices(undefined, payload.data_servico);
+  const effectiveFrom = payload.data_servico && payload.data_servico >= "2026-12-01" ? "2026-12-01" : null;
   const vehicles: Record<string, { name: string; price: number; bounds: [number, number] | null; label: string }> = {
-    SAVEIRO: { name: "Saveiro", price: 300, bounds: null, label: "Carro de apoio" },
-    KIA_BONGO: { name: "Kia Bongo", price: 500, bounds: null, label: "Carro de apoio" },
-    CAMINHAO_3_4: { name: "Caminhão 3/4", price: 950, bounds: [1500, 4000], label: "1.500 a 4.000 kg" },
-    CAMINHAO_TOCO: { name: "Caminhão toco", price: 1100, bounds: [4001, 9000], label: "4.001 a 9.000 kg" },
+    SAVEIRO: { name: "Saveiro", price: prices.SAVEIRO, bounds: null, label: "Carro de apoio" },
+    KIA_BONGO: { name: "Kia Bongo", price: prices.KIA_BONGO, bounds: null, label: "Carro de apoio" },
+    CAMINHAO_3_4: { name: "Caminhão 3/4", price: prices.CAMINHAO_3_4, bounds: [1500, 4000], label: "1.500 a 4.000 kg" },
+    CAMINHAO_TOCO: { name: "Caminhão toco", price: prices.CAMINHAO_TOCO, bounds: [4001, 9000], label: "4.001 a 9.000 kg" },
   };
   const vehicle = payload.tipo_caminhao ? vehicles[payload.tipo_caminhao] : undefined;
   if (!vehicle) return pendingQuote("Selecione um tipo de caminhão da tabela Paulo Cruz.", {});
 
-  const supportPrice = payload.carro_apoio === "SAVEIRO" ? 300 : payload.carro_apoio === "KIA_BONGO" ? 500 : 0;
+  const supportPrice = payload.carro_apoio === "SAVEIRO"
+    ? prices.SAVEIRO
+    : payload.carro_apoio === "KIA_BONGO"
+      ? prices.KIA_BONGO
+      : 0;
   return {
     status_calculo: "CALCULADO",
     valor_frete_bruto: moneyText(vehicle.price + supportPrice),
@@ -569,6 +576,7 @@ function quotePauloCruz(payload: FreightInput): FreightTariffQuote {
       tipo_caminhao: payload.tipo_caminhao,
       carro_apoio: payload.carro_apoio ?? null,
       valor_carro_apoio: moneyText(supportPrice),
+      vigencia_tarifa_desde: effectiveFrom,
       formula: "frete_fixo_por_tipo_de_caminhao + carro_de_apoio",
       faixa_de_peso: vehicle.label,
       valor_fixo: moneyText(vehicle.price),
@@ -649,7 +657,8 @@ function options(): FreightTariffOptions {
       nome,
     })),
     tipos_caminhao_paulo_cruz: truckOptions,
-    retrato_tarifas_em: "2026-10-29",
+    tarifas_paulo_cruz_vigencias: DEFAULT_PAULO_CRUZ_SCHEDULES,
+    retrato_tarifas_em: "2026-12-18",
     hash_retrato_tarifas: "DEMO",
   };
 }
@@ -1277,7 +1286,8 @@ export const freightsDemoApi = {
     let gross = numeric(savedPayload.valor_frete_bruto);
     const damage = numeric(savedPayload.valor_avaria) ?? 0;
     const invoice = numeric(savedPayload.valor_nota);
-    const supportPrice = (code: string | null | undefined) => (code === "SAVEIRO" ? 300 : code === "KIA_BONGO" ? 500 : 0);
+    const pauloCruzPrices = resolvePauloCruzPrices(undefined, savedPayload.data_servico);
+    const supportPrice = (code: string | null | undefined) => (code === "SAVEIRO" ? pauloCruzPrices.SAVEIRO : code === "KIA_BONGO" ? pauloCruzPrices.KIA_BONGO : 0);
     const appliedSupport = numeric(existing.detalhe_calculo.valor_carro_apoio as string | number | null | undefined) ?? 0;
     const targetSupport = tariffCode === "PAULO_CRUZ" ? supportPrice(savedPayload.carro_apoio) : 0;
     if (

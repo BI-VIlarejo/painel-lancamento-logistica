@@ -6,7 +6,7 @@ import { messageFromApiError } from "../../../shared/api/apiError";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { freightsApi } from "../api";
-import { numericValue } from "../format";
+import { formatMoney, numericValue, resolvePauloCruzPrices } from "../format";
 import type {
   FreightDeliverySummary,
   FreightResponse,
@@ -118,17 +118,27 @@ function sourceNumber(
   return "";
 }
 
-function supportVehiclePrice(value: string): number {
-  if (value === "SAVEIRO") return 300;
-  if (value === "KIA_BONGO") return 500;
+function supportVehiclePrice(
+  value: string,
+  options: FreightTariffOptions,
+  serviceDate: string,
+): number {
+  const prices = resolvePauloCruzPrices(options, serviceDate);
+  if (value === "SAVEIRO") return prices.SAVEIRO;
+  if (value === "KIA_BONGO") return prices.KIA_BONGO;
   return 0;
 }
 
-function pauloCruzTruckPrice(value: string): number | null {
-  if (value === "SAVEIRO") return 300;
-  if (value === "KIA_BONGO") return 500;
-  if (value === "CAMINHAO_3_4") return 950;
-  if (value === "CAMINHAO_TOCO") return 1100;
+function pauloCruzTruckPrice(
+  value: string,
+  options: FreightTariffOptions,
+  serviceDate: string,
+): number | null {
+  const prices = resolvePauloCruzPrices(options, serviceDate);
+  if (value === "SAVEIRO") return prices.SAVEIRO;
+  if (value === "KIA_BONGO") return prices.KIA_BONGO;
+  if (value === "CAMINHAO_3_4") return prices.CAMINHAO_3_4;
+  if (value === "CAMINHAO_TOCO") return prices.CAMINHAO_TOCO;
   return null;
 }
 
@@ -283,7 +293,7 @@ export function HistoricalFreightForm({ freight, options, onUpdated, onCancel }:
       ? { ...merged, codigo_zona_jit: "" }
       : merged;
     if (freight.codigo_fonte_tarifa === "PAULO_CRUZ") {
-      const targetSupport = supportVehiclePrice(current.carro_apoio);
+      const targetSupport = supportVehiclePrice(current.carro_apoio, options, current.data_servico);
       const appliedSupport = appliedSupportPriceFromFreight(freight);
       const currentGross = numericValue(current.valor_frete_bruto);
       const savedGross = numericValue(freight.valor_frete_bruto);
@@ -430,26 +440,26 @@ export function HistoricalFreightForm({ freight, options, onUpdated, onCancel }:
     setValues((current) => {
       const next: Values = { ...current, [key]: value };
       if (key === "tipo_caminhao" && freight.codigo_fonte_tarifa === "PAULO_CRUZ") {
-        const truckPrice = pauloCruzTruckPrice(value);
+        const truckPrice = pauloCruzTruckPrice(value, options, next.data_servico);
         if (truckPrice !== null) {
-          const nextGross = Number((truckPrice + supportVehiclePrice(next.carro_apoio)).toFixed(2));
+          const nextGross = Number((truckPrice + supportVehiclePrice(next.carro_apoio, options, next.data_servico)).toFixed(2));
           const damage = numericValue(current.valor_avaria) ?? 0;
           next.valor_frete_bruto = nextGross.toFixed(2);
           next.valor_frete_pago = Number((nextGross - damage).toFixed(2)).toFixed(2);
           next.percentual_frete = "";
         }
       } else if (key === "carro_apoio" && freight.codigo_fonte_tarifa === "PAULO_CRUZ") {
-        const truckPrice = pauloCruzTruckPrice(next.tipo_caminhao);
+        const truckPrice = pauloCruzTruckPrice(next.tipo_caminhao, options, next.data_servico);
         const currentGross = numericValue(current.valor_frete_bruto);
-        const oldExpectedGross = truckPrice === null ? null : truckPrice + supportVehiclePrice(current.carro_apoio);
+        const oldExpectedGross = truckPrice === null ? null : truckPrice + supportVehiclePrice(current.carro_apoio, options, current.data_servico);
         if (truckPrice !== null && (currentGross === null || currentGross === oldExpectedGross)) {
-          const nextGross = Number((truckPrice + supportVehiclePrice(value)).toFixed(2));
+          const nextGross = Number((truckPrice + supportVehiclePrice(value, options, next.data_servico)).toFixed(2));
           const damage = numericValue(current.valor_avaria) ?? 0;
           next.valor_frete_bruto = nextGross.toFixed(2);
           next.valor_frete_pago = Number((nextGross - damage).toFixed(2)).toFixed(2);
           next.percentual_frete = "";
         } else if (currentGross !== null) {
-          const delta = supportVehiclePrice(value) - supportVehiclePrice(current.carro_apoio);
+          const delta = supportVehiclePrice(value, options, next.data_servico) - supportVehiclePrice(current.carro_apoio, options, current.data_servico);
           const nextGross = Math.max(0, Number((currentGross + delta).toFixed(2)));
           const damage = numericValue(current.valor_avaria) ?? 0;
           next.valor_frete_bruto = nextGross.toFixed(2);
@@ -782,8 +792,8 @@ export function HistoricalFreightForm({ freight, options, onUpdated, onCancel }:
             <label className={cx(formStyles, "field")}>Carro de apoio (opcional)
               <select value={values.carro_apoio} onChange={(event) => update("carro_apoio", event.target.value)} disabled={busy}>
                 <option value="">Sem carro de apoio</option>
-                <option value="SAVEIRO">Saveiro · adicional de R$ 300,00</option>
-                <option value="KIA_BONGO">Bongo · adicional de R$ 500,00</option>
+                <option value="SAVEIRO">{`Saveiro · adicional de ${formatMoney(supportVehiclePrice("SAVEIRO", options, values.data_servico))}`}</option>
+                <option value="KIA_BONGO">{`Bongo · adicional de ${formatMoney(supportVehiclePrice("KIA_BONGO", options, values.data_servico))}`}</option>
               </select>
               <small>Ao alterar o carro de apoio, o adicional é somado automaticamente ao frete bruto informado.</small>
             </label>
