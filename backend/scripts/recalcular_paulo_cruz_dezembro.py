@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+import app.model_registry  # noqa: F401
 from app.core.config import get_settings
 from app.core.database import dispose_engine, get_session_factory
 from app.core.database_tunnel import start_database_tunnel, stop_database_tunnel
