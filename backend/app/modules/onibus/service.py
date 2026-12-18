@@ -167,6 +167,7 @@ def _terminal_response(
         apelido=terminal.apelido,
         pareado=pareado,
         pareado_em=terminal.pareado_em,
+        possui_codigo_pareamento=bool(terminal.ativo and terminal.hash_codigo_pareamento),
         pareamento_expira_em=terminal.pareamento_expira_em,
         ultimo_contato_em=terminal.ultimo_contato_em,
         versao_modelo_facial=terminal.versao_modelo_facial,
@@ -616,7 +617,7 @@ def generate_terminal_pairing_code(
     id_terminal: int,
     access: AuthorizationContext,
 ) -> OnibusPairingCodeResponse:
-    """Gera código temporário de pareamento (uso único, 15 min) salvo apenas como SHA-256."""
+    """Gera código de pareamento (salvo apenas como SHA-256), sem expirar quando TTL=0."""
     try:
         _require_onibus_scope(db, access)
         terminal = repository.get_terminal(db, id_terminal)
@@ -627,7 +628,11 @@ def generate_terminal_pairing_code(
 
         settings = get_settings()
         now = _now()
-        expira_em = now + timedelta(minutes=settings.onibus_pairing_ttl_minutes)
+        expira_em = (
+            now + timedelta(minutes=settings.onibus_pairing_ttl_minutes)
+            if settings.onibus_pairing_ttl_minutes > 0
+            else None
+        )
         raw_code = generate_pairing_code()
         compact_code = normalize_pairing_code(raw_code)
         formatted_code = f"{compact_code[:4]}-{compact_code[4:]}"
@@ -643,7 +648,11 @@ def generate_terminal_pairing_code(
             tipo_evento="TERMINAL_CODIGO_PAREAMENTO",
             id_usuario_ator=access.id_usuario,
             ocorrido_em=now,
-            detalhes={"expira_em": expira_em.isoformat()},
+            detalhes={
+                "expira_em": expira_em.isoformat() if expira_em is not None else None,
+                "sem_expiracao": expira_em is None,
+                "reutilizavel": settings.onibus_pairing_reusable,
+            },
         )
         db.commit()
         return OnibusPairingCodeResponse(
@@ -652,6 +661,7 @@ def generate_terminal_pairing_code(
             apelido=terminal.apelido,
             codigo_pareamento=formatted_code,
             expira_em=expira_em,
+            reutilizavel=settings.onibus_pairing_reusable,
         )
     except (ConflictError, NotFoundError, PermissionDeniedError):
         db.rollback()

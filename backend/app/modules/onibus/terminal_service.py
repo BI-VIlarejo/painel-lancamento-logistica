@@ -419,7 +419,7 @@ def pair_terminal(
     payload: OnibusTerminalPairRequest,
     client_ip: str,
 ) -> OnibusTerminalPairResponse:
-    """Troca o código de pareamento de 8 chars por um token opaco de 256 bits (uso único)."""
+    """Troca o código de pareamento de 8 chars por um token opaco de 256 bits."""
     settings = get_settings()
     rate_key = _limiter_hash("pair", client_ip)
     retry = _pairing_limiter.retry_after(
@@ -448,8 +448,7 @@ def pair_terminal(
         if (
             terminal is None
             or not terminal.ativo
-            or terminal.pareamento_expira_em is None
-            or terminal.pareamento_expira_em < now
+            or (terminal.pareamento_expira_em is not None and terminal.pareamento_expira_em < now)
         ):
             _pairing_limiter.record_failure(
                 rate_key,
@@ -462,8 +461,9 @@ def pair_terminal(
         terminal.pareado_em = now
         terminal.token_revogado_em = None
         terminal.ultimo_contato_em = now
-        terminal.hash_codigo_pareamento = None
-        terminal.pareamento_expira_em = None
+        if not settings.onibus_pairing_reusable:
+            terminal.hash_codigo_pareamento = None
+            terminal.pareamento_expira_em = None
         if payload.versao_modelo_facial:
             terminal.versao_modelo_facial = payload.versao_modelo_facial.strip()[:60]
         terminal.atualizado_em = now

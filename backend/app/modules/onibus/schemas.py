@@ -279,6 +279,7 @@ class OnibusTerminalResponse(BaseModel):
     apelido: str
     pareado: bool
     pareado_em: datetime | None
+    possui_codigo_pareamento: bool = False
     pareamento_expira_em: datetime | None
     ultimo_contato_em: datetime | None
     versao_modelo_facial: str | None
@@ -288,13 +289,14 @@ class OnibusTerminalResponse(BaseModel):
 
 
 class OnibusPairingCodeResponse(BaseModel):
-    """Código temporário de pareamento exibido uma única vez para digitar no celular."""
+    """Código de pareamento exibido uma única vez para vincular o celular do ônibus."""
 
     id_terminal: int
     codigo_terminal: UUID
     apelido: str
     codigo_pareamento: str
-    expira_em: datetime
+    expira_em: datetime | None = None
+    reutilizavel: bool = True
 
 
 # ---------------------------------------------------------------------------

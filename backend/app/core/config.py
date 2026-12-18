@@ -68,7 +68,8 @@ class Settings(BaseSettings):
     onibus_fechamento_automatico_min: int = Field(default=90, ge=15, le=480)
     onibus_evidencia_retencao_dias: int = Field(default=15, ge=1, le=90)
     onibus_driver_token_ttl_seconds: int = Field(default=300, ge=15, le=600)
-    onibus_pairing_ttl_minutes: int = Field(default=15, ge=5, le=60)
+    onibus_pairing_ttl_minutes: int = Field(default=0, ge=0, le=525_600)
+    onibus_pairing_reusable: bool = True
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> Settings:

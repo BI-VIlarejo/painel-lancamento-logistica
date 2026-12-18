@@ -274,7 +274,7 @@ def generate_terminal_pairing_code(
     _csrf: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
 ) -> OnibusPairingCodeResponse:
-    """Gera código temporário de pareamento (uso único, 15 min) exibido uma única vez."""
+    """Gera código de pareamento (sem expiração e reutilizável por padrão) exibido uma única vez."""
     _no_store(response)
     return service.generate_terminal_pairing_code(db, id_terminal=id_terminal, access=access)
 

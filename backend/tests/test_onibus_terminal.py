@@ -261,26 +261,57 @@ class OnibusTerminalFlowTests(TestCase):
         self.assertEqual(paired.status_code, 200, paired.text)
         return {"X-Terminal-Token": paired.json()["token_terminal"]}
 
-    def test_pairing_one_time_use_rate_limit_and_revocation(self):
-        code = self.client.post(
+    def test_pairing_reusable_without_expiration_rate_limit_and_revocation(self):
+        code_resp = self.client.post(
             f"/onibus/terminais/{self.terminal['id_terminal']}/codigo-pareamento",
             headers=self.rh_headers,
-        ).json()["codigo_pareamento"]
+        )
+        self.assertEqual(code_resp.status_code, 200, code_resp.text)
+        code_data = code_resp.json()
+        self.assertIsNone(code_data["expira_em"])
+        self.assertTrue(code_data["reutilizavel"])
+        code = code_data["codigo_pareamento"]
 
         ok = self.client.post("/onibus/terminal/parear", json={"codigo": code})
         self.assertEqual(ok.status_code, 200, ok.text)
-        term_headers = {"X-Terminal-Token": ok.json()["token_terminal"]}
+        first_token = ok.json()["token_terminal"]
+        term_headers = {"X-Terminal-Token": first_token}
 
-        # Reuso do mesmo código falha (uso único)
+        # Reuso do mesmo código funciona e rotaciona o token para o novo pareamento
         reused = self.client.post("/onibus/terminal/parear", json={"codigo": code})
-        self.assertEqual(reused.status_code, 401)
+        self.assertEqual(reused.status_code, 200, reused.text)
+        second_token = reused.json()["token_terminal"]
+        self.assertNotEqual(first_token, second_token)
+        self.assertEqual(
+            self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code,
+            401,
+        )
+        term_headers = {"X-Terminal-Token": second_token}
 
-        # Rate limit após 3 falhas (configurado em setUp) -> 429
-        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-9999"}).status_code, 401)
-        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-8888"}).status_code, 401)
-        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-7777"}).status_code, 429)
+        # Gerar novo código no RH invalida o código anterior imediatamente
+        rotated_code = self.client.post(
+            f"/onibus/terminais/{self.terminal['id_terminal']}/codigo-pareamento",
+            headers=self.rh_headers,
+        ).json()["codigo_pareamento"]
+        self.assertNotEqual(rotated_code, code)
+        self.assertEqual(
+            self.client.post("/onibus/terminal/parear", json={"codigo": code}).status_code,
+            401,
+        )
 
-        # Contexto funciona enquanto ativo e revoga na hora ao desativar terminal
+        # Código com prazo explícito expirado (ex.: gerado com TTL > 0) continua sendo rejeitado
+        term_row = self.db.get(OnibusTerminal, self.terminal["id_terminal"])
+        assert term_row is not None
+        term_row.pareamento_expira_em = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+        self.db.commit()
+        self.assertEqual(
+            self.client.post("/onibus/terminal/parear", json={"codigo": rotated_code}).status_code,
+            401,
+        )
+        term_row.pareamento_expira_em = None
+        self.db.commit()
+
+        # Contexto funciona enquanto ativo e revoga na hora ao desativar terminal (apagando o código também)
         self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 200)
         self.client.patch(
             f"/onibus/terminais/{self.terminal['id_terminal']}",
@@ -288,6 +319,13 @@ class OnibusTerminalFlowTests(TestCase):
             headers=self.rh_headers,
         )
         self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 401)
+        self.assertEqual(
+            self.client.post("/onibus/terminal/parear", json={"codigo": rotated_code}).status_code,
+            401,
+        )
+
+        # Rate limit após 3 falhas totais (2 acima + 1 abaixo, configurado em setUp) -> 429
+        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-8888"}).status_code, 429)
 
     def test_full_trip_facial_and_pin_boarding_evidence_and_close(self):
         term_headers = self._pair()

@@ -241,6 +241,7 @@ class OnibusCadastrosRouterTests(TestCase):
         term_id = term_resp.json()["id_terminal"]
         self.assertEqual(term_resp.json()["nome_veiculo"], "Ônibus 01")
         self.assertFalse(term_resp.json()["pareado"])
+        self.assertFalse(term_resp.json()["possui_codigo_pareamento"])
 
         code_resp = self.client.post(
             f"/onibus/terminais/{term_id}/codigo-pareamento",
@@ -249,6 +250,11 @@ class OnibusCadastrosRouterTests(TestCase):
         self.assertEqual(code_resp.status_code, 200, code_resp.text)
         raw_code = code_resp.json()["codigo_pareamento"]
         self.assertIn("-", raw_code)
+        self.assertIsNone(code_resp.json()["expira_em"])
+        self.assertTrue(code_resp.json()["reutilizavel"])
+
+        listed_after_code = self.client.get("/onibus/terminais").json()
+        self.assertTrue(listed_after_code[0]["possui_codigo_pareamento"])
 
         # Banco guarda apenas SHA-256 do código (nunca o código em claro)
         term_row = self.db.get(OnibusTerminal, term_id)
