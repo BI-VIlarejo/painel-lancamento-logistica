@@ -594,6 +594,16 @@
   color: rgba(255, 255, 255, 0.94);
 }
 
+.result-auto-hint {
+  margin-top: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.95);
+}
+
 /* Cartões de fluxo (escolher rota, PIN, menu do motorista, resumo) */
 .flow-panel {
   position: relative;

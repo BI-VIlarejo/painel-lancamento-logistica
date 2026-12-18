@@ -1071,7 +1071,7 @@ export async function runGuidedEnrollmentLoop(
   return captured;
 }
 
-export type HandsFreePhase = "WAITING_EXIT" | "IDLE" | "SCANNING" | "CONFIRMING";
+export type HandsFreePhase = "IDLE" | "SCANNING" | "CONFIRMING";
 
 export type HandsFreeFrameState = {
   phase: HandsFreePhase;
@@ -1081,11 +1081,10 @@ export type HandsFreeFrameState = {
 };
 
 /**
- * Monitoramento contínuo *hands-free* para embarque no ônibus com trava `Face-Exit Guard`.
+ * Monitoramento contínuo *hands-free* para embarque no ônibus.
  *
- * - Quando `requireFaceExit` está ativo (logo após um embarque concluído), aguarda o rosto
- *   anterior sair do enquadramento por `exitClearMs` (400 ms) antes de liberar nova leitura,
- *   evitando dupla captura da mesma pessoa parada na catraca;
+ * - Retorna imediatamente ao fluxo livre assim que a tela de confirmação anterior
+ *   termina seu intervalo (1,8 s), sem exigir que o quadro zere nem clicar em botão;
  * - Alterna dinamicamente a frequência de leitura: ~5,5 fps sem rosto (economiza bateria) e
  *   ~18 fps assim que um rosto entra na moldura (anel SVG fluido);
  * - Captura 2 frames nítidos consecutivos (`180 ms` entre si) assim que o rosto passa no
@@ -1094,18 +1093,14 @@ export type HandsFreeFrameState = {
 export async function runHandsFreeBoardingLoop(
   video: HTMLVideoElement,
   options: {
-    requireFaceExit?: boolean;
-    exitClearMs?: number;
     holdMs?: number;
     hysteresisMs?: number;
     ovalCenterY?: number;
     initialSettleMs?: number;
     signal: AbortSignal;
-    onFaceExited?: () => void;
     onState?: (state: HandsFreeFrameState) => void;
   },
 ): Promise<TwoFramesCaptureResult | null> {
-  const exitClearMs = options.exitClearMs ?? 400;
   const holdMs = options.holdMs ?? 300;
   const hysteresisMs = options.hysteresisMs ?? 360;
   const ovalCenterY = options.ovalCenterY ?? 0.47;
@@ -1116,13 +1111,8 @@ export async function runHandsFreeBoardingLoop(
     await waitAbortable(options.initialSettleMs, options.signal);
   }
 
-  let waitingExit = Boolean(options.requireFaceExit);
-  let emptySince = 0;
-
   let displayedStatus: FaceQualityStatus = "SEM_ROSTO";
-  let displayedMessage = waitingExit
-    ? "Aguardando próximo passageiro..."
-    : "Olhe para a câmera para embarcar";
+  let displayedMessage = "Olhe para a câmera para embarcar";
   let candidateStatus: FaceQualityStatus | null = null;
   let candidateSince = 0;
 
@@ -1137,44 +1127,11 @@ export async function runHandsFreeBoardingLoop(
       const analysis = await analyzeVideoFrame(video, {
         poseTarget: "ANY_FRONTAL",
         ovalCenterY,
-        // Durante a trava de saída, só precisamos saber se ainda há rosto no quadro
-        checkAppearance: !waitingExit,
+        checkAppearance: true,
       });
       if (options.signal.aborted) return null;
 
-      // 1) Face-Exit Guard: aguarda saída contínua do rosto anterior
-      if (waitingExit) {
-        if (analysis.faceCount === 0) {
-          if (emptySince === 0) emptySince = now;
-          if (now - emptySince >= exitClearMs) {
-            waitingExit = false;
-            emptySince = 0;
-            displayedStatus = "SEM_ROSTO";
-            displayedMessage = "Olhe para a câmera para embarcar";
-            options.onFaceExited?.();
-            options.onState?.({
-              phase: "IDLE",
-              status: "SEM_ROSTO",
-              message: displayedMessage,
-              holdProgress: 0,
-            });
-            await waitAbortable(80, options.signal);
-            continue;
-          }
-        } else {
-          emptySince = 0;
-        }
-        options.onState?.({
-          phase: "WAITING_EXIT",
-          status: "SEM_ROSTO",
-          message: "Aguardando próximo passageiro...",
-          holdProgress: 0,
-        });
-        await waitAbortable(130, options.signal);
-        continue;
-      }
-
-      // 2) Modo economia: sem rosto na câmera (~5,5 fps)
+      // 1) Modo economia: sem rosto na câmera (~5,5 fps)
       if (analysis.faceCount === 0) {
         holdSince = 0;
         lockAnchor = null;
@@ -1194,7 +1151,7 @@ export async function runHandsFreeBoardingLoop(
         continue;
       }
 
-      // 3) Histerese das mensagens de orientação quando há rosto presente
+      // 2) Histerese das mensagens de orientação quando há rosto presente
       const instantSwitch =
         analysis.status === "OK" ||
         analysis.status === "MULTIPLOS_ROSTOS" ||

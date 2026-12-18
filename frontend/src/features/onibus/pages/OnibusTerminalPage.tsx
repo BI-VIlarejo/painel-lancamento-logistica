@@ -28,7 +28,6 @@ import {
 import type {
   FaceQualityStatus,
   GuidedEnrollmentSample,
-  HandsFreePhase,
   TwoFramesCaptureResult,
 } from "../faceEngine";
 import { FaceOvalOverlay } from "../components/FaceOvalOverlay";
@@ -100,6 +99,8 @@ type RegisteredPersonSummary = {
 type DriverPurpose = "OPEN" | "CLOSE" | "REGISTER";
 
 const TOTAL_REGISTER_POSES = GUIDED_ENROLLMENT_POSES.length;
+const BOARDING_RESULT_WAIT_MS = 1800;
+const BOARDING_FINAL_FAIL_WAIT_MS = 2800;
 const SYNC_BATCH_SIZE = 10;
 const MAX_SYNC_BATCH_JSON_CHARS = 480_000;
 
@@ -169,9 +170,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [consecutiveBoardFails, setConsecutiveBoardFails] = useState(0);
   const [resultBanner, setResultBanner] = useState<ResultBanner | null>(null);
   const [handsFreePaused, setHandsFreePaused] = useState(false);
-  const [handsFreePhase, setHandsFreePhase] = useState<HandsFreePhase>("IDLE");
   const [handsFreeSubmitting, setHandsFreeSubmitting] = useState(false);
-  const [handsFreeCycleKey, setHandsFreeCycleKey] = useState(0);
 
   const [aBordoList, setABordoList] = useState<OnibusTerminalABordoItem[]>([]);
   const [loadingABordo, setLoadingABordo] = useState(false);
@@ -228,8 +227,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   >(null);
   const autoExpiredTripRef = useRef<string | null>(null);
   const screenRef = useRef<TerminalScreen>("CARREGANDO");
-  const awaitingFaceExitRef = useRef(false);
-  const retrySettleMsRef = useRef(0);
   const consecutiveBoardFailsRef = useRef(0);
   const openTripIdRef = useRef<number>(0);
 
@@ -274,12 +271,25 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         if (prev === "CARREGANDO") {
           return ctx.viagem_aberta ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM";
         }
-        if (!ctx.viagem_aberta && (prev === "AGUARDANDO_PASSAGEIRO" || prev === "MENU_MOTORISTA")) {
+        if (
+          !ctx.viagem_aberta &&
+          (prev === "AGUARDANDO_PASSAGEIRO" || prev === "MENU_MOTORISTA" || prev === "RESULTADO")
+        ) {
           return "SEM_VIAGEM";
         }
         return prev;
       });
-      if (!ctx.viagem_aberta && (screenRef.current === "AGUARDANDO_PASSAGEIRO" || screenRef.current === "MENU_MOTORISTA")) {
+      if (
+        !ctx.viagem_aberta &&
+        (screenRef.current === "AGUARDANDO_PASSAGEIRO" ||
+          screenRef.current === "MENU_MOTORISTA" ||
+          screenRef.current === "RESULTADO")
+      ) {
+        if (resultTimerRef.current !== null) {
+          window.clearTimeout(resultTimerRef.current);
+          resultTimerRef.current = null;
+          setResultBanner(null);
+        }
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
       }
@@ -514,7 +524,16 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         });
       }
 
-      if (screenRef.current === "AGUARDANDO_PASSAGEIRO" || screenRef.current === "MENU_MOTORISTA") {
+      if (
+        screenRef.current === "AGUARDANDO_PASSAGEIRO" ||
+        screenRef.current === "MENU_MOTORISTA" ||
+        screenRef.current === "RESULTADO"
+      ) {
+        if (resultTimerRef.current !== null) {
+          window.clearTimeout(resultTimerRef.current);
+          resultTimerRef.current = null;
+          setResultBanner(null);
+        }
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
         setFlowError("Viagem encerrada automaticamente após o limite de 90 minutos.");
@@ -527,12 +546,18 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   }, [context?.viagem_aberta, refreshContext]);
 
   const showResultAndReturn = useCallback(
-    (banner: ResultBanner, returnScreen: TerminalScreen, durationMs = 2000) => {
+    (banner: ResultBanner, returnScreen: TerminalScreen, durationMs = BOARDING_RESULT_WAIT_MS) => {
       if (resultTimerRef.current !== null) window.clearTimeout(resultTimerRef.current);
       setResultBanner(banner);
       setScreen("RESULTADO");
       resultTimerRef.current = window.setTimeout(() => {
+        resultTimerRef.current = null;
         setResultBanner(null);
+        if (returnScreen === "AGUARDANDO_PASSAGEIRO") {
+          setScanQualityStatus("SEM_ROSTO");
+          setScanMessage("Olhe para a câmera para embarcar");
+          setScanHoldProgress(0);
+        }
         setScreen(returnScreen);
       }, durationMs);
     },
@@ -1159,10 +1184,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             return next;
           });
           setConsecutiveBoardFails(0);
-          awaitingFaceExitRef.current = false;
-          retrySettleMsRef.current = 0;
           setHandsFreePaused(false);
-          setHandsFreePhase("IDLE");
           playTerminalBeep("success");
           setScreen("AGUARDANDO_PASSAGEIRO");
           return;
@@ -1216,10 +1238,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         return next;
       });
       setConsecutiveBoardFails(0);
-      awaitingFaceExitRef.current = false;
-      retrySettleMsRef.current = 0;
       setHandsFreePaused(false);
-      setHandsFreePhase("IDLE");
       playTerminalBeep("already");
       setScreen("AGUARDANDO_PASSAGEIRO");
     } catch (err: unknown) {
@@ -1262,8 +1281,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         });
         setOfflineCount(queued);
         setConsecutiveBoardFails(0);
-        awaitingFaceExitRef.current = true;
-        retrySettleMsRef.current = 0;
         setContext((prev) => {
           if (!prev?.viagem_aberta) return prev;
           return {
@@ -1282,7 +1299,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             subtitle: "Confirmação pendente — será sincronizado automaticamente.",
           },
           "AGUARDANDO_PASSAGEIRO",
-          2000,
+          BOARDING_RESULT_WAIT_MS,
         );
       };
 
@@ -1306,8 +1323,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         });
 
         setConsecutiveBoardFails(0);
-        awaitingFaceExitRef.current = true;
-        retrySettleMsRef.current = 0;
         setContext((prev) => {
           if (!prev?.viagem_aberta) return prev;
           const next = {
@@ -1327,7 +1342,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               subtitle: `Você já registrou às ${formatTimeHHMM(res.embarque_em)}.`,
             },
             "AGUARDANDO_PASSAGEIRO",
-            2000,
+            BOARDING_RESULT_WAIT_MS,
           );
         } else {
           playTerminalBeep("success");
@@ -1338,7 +1353,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               subtitle: `Embarque registrado às ${formatTimeHHMM(res.embarque_em)}.`,
             },
             "AGUARDANDO_PASSAGEIRO",
-            2000,
+            BOARDING_RESULT_WAIT_MS,
           );
         }
       } catch (err: unknown) {
@@ -1362,8 +1377,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           playTerminalBeep("error");
           if (isFinalAttempt) {
             setConsecutiveBoardFails(0);
-            awaitingFaceExitRef.current = true;
-            retrySettleMsRef.current = 0;
             showResultAndReturn(
               {
                 tone: "error",
@@ -1371,12 +1384,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 subtitle: "Pode embarcar: a supervisão fará o seu registro.",
               },
               "AGUARDANDO_PASSAGEIRO",
-              3200,
+              BOARDING_FINAL_FAIL_WAIT_MS,
             );
           } else {
             setConsecutiveBoardFails(attemptNumber);
-            awaitingFaceExitRef.current = false;
-            retrySettleMsRef.current = 550;
             showResultAndReturn(
               {
                 tone: "error",
@@ -1384,14 +1395,12 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 subtitle: `Tente novamente (tentativa ${attemptNumber} de 3).`,
               },
               "AGUARDANDO_PASSAGEIRO",
-              1800,
+              BOARDING_RESULT_WAIT_MS,
             );
           }
           return;
         }
         playTerminalBeep("error");
-        awaitingFaceExitRef.current = false;
-        retrySettleMsRef.current = 800;
         showResultAndReturn(
           {
             tone: "error",
@@ -1399,7 +1408,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             subtitle: messageFromApiError(err),
           },
           "AGUARDANDO_PASSAGEIRO",
-          2200,
+          BOARDING_RESULT_WAIT_MS,
         );
       } finally {
         setHandsFreeSubmitting(false);
@@ -1411,7 +1420,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
   const openTripCode = context?.viagem_aberta?.codigo_viagem ?? null;
 
-  // Câmera contínua hands-free com Face-Exit Guard enquanto a viagem estiver aberta
+  // Câmera contínua hands-free enquanto a viagem estiver aberta
   useEffect(() => {
     if (
       screen !== "AGUARDANDO_PASSAGEIRO" ||
@@ -1432,20 +1441,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         const video = await ensureCameraWarm();
         if (cancelled || controller.signal.aborted) return;
 
-        const settleMs = retrySettleMsRef.current;
-        retrySettleMsRef.current = 0;
-
         const captured = await runHandsFreeBoardingLoop(video, {
-          requireFaceExit: awaitingFaceExitRef.current,
-          initialSettleMs: settleMs,
           ovalCenterY: 0.47,
           signal: controller.signal,
-          onFaceExited: () => {
-            awaitingFaceExitRef.current = false;
-          },
           onState: (state) => {
             if (cancelled || controller.signal.aborted) return;
-            setHandsFreePhase(state.phase);
             setScanQualityStatus(state.status);
             setScanMessage(state.message);
             setScanHoldProgress(state.holdProgress);
@@ -1493,7 +1493,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     handsFreePaused,
     modelsLoadingMsg,
     handsFreeSubmitting,
-    handsFreeCycleKey,
     ensureCameraWarm,
     submitPassengerBoardingFrames,
     showResultAndReturn,
@@ -1501,6 +1500,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
   const handlePauseHandsFree = () => {
     unlockTerminalAudio();
+    if (resultTimerRef.current !== null) {
+      window.clearTimeout(resultTimerRef.current);
+      resultTimerRef.current = null;
+      setResultBanner(null);
+    }
     handsFreeAbortRef.current?.abort();
     handsFreeAbortRef.current = null;
     stopCameraStream(streamRef.current, videoRef.current);
@@ -1511,26 +1515,19 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
   const handleResumeHandsFree = () => {
     unlockTerminalAudio();
-    awaitingFaceExitRef.current = false;
-    retrySettleMsRef.current = 0;
     setScanQualityStatus("SEM_ROSTO");
     setScanMessage("Olhe para a câmera para embarcar");
     setScanHoldProgress(0);
-    setHandsFreePhase("IDLE");
     setHandsFreePaused(false);
-  };
-
-  const handleUnlockNextPassenger = () => {
-    unlockTerminalAudio();
-    awaitingFaceExitRef.current = false;
-    retrySettleMsRef.current = 0;
-    setHandsFreePhase("IDLE");
-    setScanMessage("Olhe para a câmera para embarcar");
-    setHandsFreeCycleKey((prev) => prev + 1);
   };
 
   const openDriverMenu = async () => {
     unlockTerminalAudio();
+    if (resultTimerRef.current !== null) {
+      window.clearTimeout(resultTimerRef.current);
+      resultTimerRef.current = null;
+      setResultBanner(null);
+    }
     handsFreeAbortRef.current?.abort();
     handsFreeAbortRef.current = null;
     setFlowError("");
@@ -1731,11 +1728,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       : isHandsFreeActive && openTrip
                         ? handsFreeSubmitting
                           ? "Confirmando embarque..."
-                          : handsFreePhase === "WAITING_EXIT"
-                            ? "Aguardando próximo passageiro"
-                            : consecutiveBoardFails > 0
-                              ? `Tentativa ${consecutiveBoardFails + 1}/3 · ${openTrip.nome_rota ?? "Embarque"}`
-                              : `Embarque automático · ${openTrip.nome_rota ?? "Viagem ativa"}`
+                          : consecutiveBoardFails > 0
+                            ? `Tentativa ${consecutiveBoardFails + 1}/3 · ${openTrip.nome_rota ?? "Embarque"}`
+                            : `Embarque automático · ${openTrip.nome_rota ?? "Viagem ativa"}`
                         : screen === "IDENTIFICANDO_MOTORISTA"
                           ? driverPurpose === "CLOSE"
                             ? "Encerrar viagem · Motorista"
@@ -1840,16 +1835,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       </>
                     ) : isHandsFreeActive ? (
                       <>
-                        {handsFreePhase === "WAITING_EXIT" && (
-                          <button
-                            type="button"
-                            className={cx(styles, commonStyles, "camera-success-btn")}
-                            disabled={handsFreeSubmitting}
-                            onClick={handleUnlockNextPassenger}
-                          >
-                            Próximo passageiro
-                          </button>
-                        )}
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "camera-secondary-btn")}
@@ -2244,6 +2229,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             </div>
             <h2>{resultBanner.title}</h2>
             <p>{resultBanner.subtitle}</p>
+            <span className={cx(styles, commonStyles, "result-auto-hint")}>
+              {resultBanner.tone === "error" && resultBanner.title !== "Não foi possível reconhecer"
+                ? "Retomando leitura automaticamente..."
+                : "Liberando próximo passageiro automaticamente..."}
+            </span>
           </div>
         )}
 
@@ -2294,8 +2284,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                   onClick={() => {
-                    awaitingFaceExitRef.current = false;
-                    retrySettleMsRef.current = 0;
                     setScreen("AGUARDANDO_PASSAGEIRO");
                   }}
                 >
