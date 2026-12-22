@@ -976,6 +976,7 @@ class OnibusTerminalABordoItem(BaseModel):
     id_pessoa: int
     nome_completo: str
     matricula: str
+    setor_trabalho: str | None = None
     embarque_em: datetime
     origem: str
     registrado_offline: bool
@@ -1620,6 +1621,41 @@ class OnibusIndicadoresResponse(BaseModel):
     por_rota: list[OnibusIndicadorRotaItem]
     por_colaborador: list[OnibusPessoaUsoItem]
     manuais_sem_biometria: list[OnibusSemBiometriaItem]
+
+
+class OnibusIndicadorEmbarqueItem(BaseModel):
+    """Linha nominal do detalhamento (drill-down) de embarques por dia ou rota."""
+
+    codigo_embarque: UUID
+    codigo_viagem: UUID
+    id_pessoa: int
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    nome_veiculo: str
+    placa_veiculo: str | None
+    nome_rota: str | None
+    sentido: OnibusSentido
+    nome_motorista: str | None
+    embarque_em: datetime
+    saida_em: datetime | None
+    modo_saida: str | None
+    origem: str
+    motivo_manual: str | None
+    registrado_offline: bool
+    sem_localizacao: bool
+    id_evidencia: int | None
+    evidencia_disponivel: bool
+
+
+class OnibusIndicadorEmbarquePage(BaseModel):
+    """Página do detalhamento nominal de embarques para um dia ou rota dos indicadores."""
+
+    items: list[OnibusIndicadorEmbarqueItem]
+    total: int
+    colaboradores_distintos: int
+    limit: int
+    offset: int
 
 
 class OnibusContagemMotivoItem(BaseModel):

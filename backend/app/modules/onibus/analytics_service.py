@@ -33,6 +33,8 @@ from .schemas import (
     OnibusContagemMotivoItem,
     OnibusFalhaRepetidaItem,
     OnibusIndicadorDiaItem,
+    OnibusIndicadorEmbarqueItem,
+    OnibusIndicadorEmbarquePage,
     OnibusIndicadoresCadastrados,
     OnibusIndicadoresEmbarques,
     OnibusIndicadoresResponse,
@@ -341,6 +343,102 @@ def list_pessoa_embarques(
             biometria_situacao=pessoa.biometria_situacao,  # type: ignore[arg-type]
             items=items,
             total=total,
+            limit=limit,
+            offset=offset,
+        )
+    except APIError:
+        raise
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(db, exc) from exc
+
+
+def list_indicadores_embarques(
+    db: Session,
+    *,
+    access: AuthorizationContext,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = None,
+    sem_rota: bool = False,
+    sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = None,
+    busca: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> OnibusIndicadorEmbarquePage:
+    """Detalhamento nominal paginado de embarques para drill-down por dia ou rota."""
+    try:
+        service.require_onibus_scope(db, access)
+        if id_rota is not None and sem_rota:
+            raise ConflictError("Não informe rota específica e sem_rota ao mesmo tempo.")
+        now = _now()
+        management_service.sync_operational_state(db, now=now)
+        _periodo_de, _periodo_ate, start_utc, end_utc = _resolve_period(de, ate)
+
+        rows, total, distinct_people = repository.list_embarques_drilldown_page(
+            db,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            id_rota=id_rota,
+            sem_rota=sem_rota,
+            sentido=sentido,
+            id_pessoa=id_pessoa,
+            busca=busca,
+            limit=limit,
+            offset=offset,
+        )
+
+        veiculos_by_id = repository.list_veiculos_by_ids(
+            db, [viagem.id_veiculo for _, viagem, _ in rows]
+        )
+        rotas_by_id = repository.list_rotas_by_ids(
+            db, [viagem.id_rota for _, viagem, _ in rows if viagem.id_rota is not None]
+        )
+        motoristas_by_id = repository.list_pessoas_by_ids(
+            db, [viagem.id_pessoa_motorista for _, viagem, _ in rows]
+        )
+        valid_evidencias = repository.list_valid_evidencia_ids(
+            db,
+            [emb.id_evidencia for emb, _, _ in rows if emb.id_evidencia is not None],
+            now=now,
+        )
+
+        items: list[OnibusIndicadorEmbarqueItem] = []
+        for emb, viagem, pessoa in rows:
+            veiculo = veiculos_by_id.get(viagem.id_veiculo)
+            rota = rotas_by_id.get(viagem.id_rota) if viagem.id_rota is not None else None
+            motorista = motoristas_by_id.get(viagem.id_pessoa_motorista)
+            items.append(
+                OnibusIndicadorEmbarqueItem(
+                    codigo_embarque=UUID(emb.codigo_embarque),
+                    codigo_viagem=UUID(viagem.codigo_viagem),
+                    id_pessoa=pessoa.id_pessoa,
+                    nome_completo=pessoa.nome_completo,
+                    matricula=pessoa.matricula,
+                    setor_trabalho=pessoa.setor_trabalho,
+                    nome_veiculo=veiculo.nome if veiculo else f"Ônibus {viagem.id_veiculo}",
+                    placa_veiculo=veiculo.placa if veiculo else None,
+                    nome_rota=rota.nome if rota else None,
+                    sentido=viagem.sentido,  # type: ignore[arg-type]
+                    nome_motorista=motorista.nome_completo if motorista else None,
+                    embarque_em=emb.embarque_em,
+                    saida_em=emb.saida_em,
+                    modo_saida=emb.modo_saida,
+                    origem=emb.origem,
+                    motivo_manual=emb.motivo_manual,
+                    registrado_offline=emb.registrado_offline,
+                    sem_localizacao=emb.sem_localizacao,
+                    id_evidencia=emb.id_evidencia,
+                    evidencia_disponivel=(
+                        emb.id_evidencia is not None and emb.id_evidencia in valid_evidencias
+                    ),
+                )
+            )
+
+        return OnibusIndicadorEmbarquePage(
+            items=items,
+            total=total,
+            colaboradores_distintos=distinct_people,
             limit=limit,
             offset=offset,
         )

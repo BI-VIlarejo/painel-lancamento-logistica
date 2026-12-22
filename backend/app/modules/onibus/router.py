@@ -43,6 +43,7 @@ from .schemas import (
     OnibusConviteGestorResponse,
     OnibusGestaoCloseTripRequest,
     OnibusGestaoOpenTripRequest,
+    OnibusIndicadorEmbarquePage,
     OnibusIndicadoresResponse,
     OnibusMetricasReconhecimentoResponse,
     OnibusPainelResponse,
@@ -1052,6 +1053,38 @@ def export_indicadores_csv(
         id_pessoa=id_pessoa,
     )
     return _csv_response(content, filename="onibus-indicadores.csv")
+
+
+@router.get("/indicadores/embarques", response_model=OnibusIndicadorEmbarquePage)
+def list_indicadores_embarques(
+    db: DatabaseSession,
+    response: Response,
+    de: date | None = None,
+    ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
+    sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = Query(default=None, ge=1),
+    busca: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusIndicadorEmbarquePage:
+    """Retorna lista nominal paginada de embarques para drill-down por dia ou rota."""
+    _no_store(response)
+    return analytics_service.list_indicadores_embarques(
+        db,
+        access=access,
+        de=de,
+        ate=ate,
+        id_rota=id_rota,
+        sem_rota=sem_rota,
+        sentido=sentido,
+        id_pessoa=id_pessoa,
+        busca=busca,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/indicadores", response_model=OnibusIndicadoresResponse)

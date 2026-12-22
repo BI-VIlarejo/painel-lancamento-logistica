@@ -1110,6 +1110,7 @@ def list_a_bordo(db: Session, *, terminal: OnibusTerminal) -> list[OnibusTermina
                 id_pessoa=pessoa.id_pessoa,
                 nome_completo=pessoa.nome_completo,
                 matricula=pessoa.matricula,
+                setor_trabalho=pessoa.setor_trabalho,
                 embarque_em=emb.embarque_em,
                 origem=emb.origem,
                 registrado_offline=emb.registrado_offline,

@@ -458,3 +458,141 @@ class OnibusAnalyticsAndTripsTests(TestCase):
         self.allowed_permissions = {"ONIBUS:VER"}
         forbidden_csv = self.client.get("/onibus/indicadores/export.csv")
         self.assertEqual(forbidden_csv.status_code, 403)
+
+    def test_indicadores_drilldown_embarques_e_setor_no_terminal(self):
+        ctx = self._seed_catalogs()
+
+        # 1) Viagem aberta no terminal com 1 embarque facial (Ana - Estoque)
+        drv_tok = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            headers=ctx["term_headers"],
+            json={"matricula": "M001", "pin": "123456"},
+        ).json()["token_motorista"]
+        v_term = self.client.post(
+            "/onibus/terminal/viagens",
+            headers=ctx["term_headers"],
+            json={
+                "token_motorista": drv_tok,
+                "id_rota": ctx["rota"]["id_rota"],
+                "sentido": "ENTRADA",
+                "lat": "-22.37",
+                "lng": "-41.78",
+                "chave_idempotencia": str(uuid4()),
+            },
+        )
+        self.assertEqual(v_term.status_code, 201, v_term.text)
+
+        board = self.client.post(
+            "/onibus/terminal/embarques",
+            headers=ctx["term_headers"],
+            json={
+                "leituras": [_vec(0.1), _vec(0.1)],
+                "versao_modelo": MODEL_VERSION,
+                "lat": "-22.37",
+                "lng": "-41.78",
+                "duracao_ms": 950,
+                "chave_idempotencia": str(uuid4()),
+            },
+        )
+        self.assertEqual(board.status_code, 201, board.text)
+
+        # Conferência do motorista deve expor setor_trabalho junto do nome e matrícula
+        a_bordo = self.client.get("/onibus/terminal/a-bordo", headers=ctx["term_headers"])
+        self.assertEqual(a_bordo.status_code, 200, a_bordo.text)
+        a_bordo_items = a_bordo.json()
+        self.assertEqual(len(a_bordo_items), 1)
+        self.assertEqual(a_bordo_items[0]["nome_completo"], "Ana Biometria")
+        self.assertEqual(a_bordo_items[0]["setor_trabalho"], "Estoque")
+
+        # Encerra viagem do terminal
+        close_term = self.client.post(
+            "/onibus/terminal/viagens/atual/encerrar",
+            headers=ctx["term_headers"],
+            json={"token_motorista": drv_tok, "lat": "-22.37", "lng": "-41.78"},
+        )
+        self.assertEqual(close_term.status_code, 200, close_term.text)
+
+        # 2) Viagem aberta pela gestão cuja rota ficou sem vínculo (id_rota = None) com embarque manual (Bruno - Expedição)
+        open_no_route = self.client.post(
+            "/onibus/viagens",
+            headers={**self.csrf_headers, "Idempotency-Key": str(uuid4())},
+            json={
+                "id_veiculo": ctx["bus"]["id_veiculo"],
+                "id_rota": ctx["rota"]["id_rota"],
+                "sentido": "SAIDA",
+                "id_pessoa_motorista": ctx["driver"]["id_pessoa"],
+                "motivo": "Rota extra emergencial",
+            },
+        )
+        self.assertEqual(open_no_route.status_code, 201, open_no_route.text)
+        cod_no_route = open_no_route.json()["codigo_viagem"]
+        viagem_sem_rota = self.db.scalar(
+            select(OnibusViagem).where(OnibusViagem.codigo_viagem == cod_no_route)
+        )
+        assert viagem_sem_rota is not None
+        viagem_sem_rota.id_rota = None
+        self.db.commit()
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        manual = self.client.post(
+            f"/onibus/viagens/{cod_no_route}/registros-manuais",
+            headers={**self.csrf_headers, "Idempotency-Key": str(uuid4())},
+            json={
+                "id_pessoa": ctx["p2"]["id_pessoa"],
+                "embarque_em": now.isoformat(),
+                "motivo_manual": "SEM_BIOMETRIA",
+            },
+        )
+        self.assertEqual(manual.status_code, 201, manual.text)
+
+        # Drill-down geral do período retorna ambos (2 embarques, 2 colaboradores distintos)
+        all_resp = self.client.get("/onibus/indicadores/embarques")
+        self.assertEqual(all_resp.status_code, 200, all_resp.text)
+        all_data = all_resp.json()
+        self.assertEqual(all_data["total"], 2)
+        self.assertEqual(all_data["colaboradores_distintos"], 2)
+        self.assertEqual(
+            {item["setor_trabalho"] for item in all_data["items"]},
+            {"Estoque", "Expedição"},
+        )
+        self.assertEqual(
+            {item["nome_motorista"] for item in all_data["items"]},
+            {"Carlos Motorista"},
+        )
+
+        # Drill-down por rota específica -> apenas Ana
+        by_route = self.client.get(
+            f"/onibus/indicadores/embarques?id_rota={ctx['rota']['id_rota']}"
+        )
+        self.assertEqual(by_route.status_code, 200, by_route.text)
+        self.assertEqual(by_route.json()["total"], 1)
+        self.assertEqual(by_route.json()["items"][0]["matricula"], "P001")
+
+        # Drill-down por sem_rota=true -> apenas Bruno
+        no_route_resp = self.client.get("/onibus/indicadores/embarques?sem_rota=true")
+        self.assertEqual(no_route_resp.status_code, 200, no_route_resp.text)
+        self.assertEqual(no_route_resp.json()["total"], 1)
+        self.assertEqual(no_route_resp.json()["items"][0]["matricula"], "P002")
+        self.assertIsNone(no_route_resp.json()["items"][0]["nome_rota"])
+
+        # Busca textual por setor + paginação
+        by_sector = self.client.get("/onibus/indicadores/embarques?busca=Expedi")
+        self.assertEqual(by_sector.status_code, 200, by_sector.text)
+        self.assertEqual(by_sector.json()["total"], 1)
+        self.assertEqual(by_sector.json()["items"][0]["nome_completo"], "Bruno Sem Bio")
+
+        page_one = self.client.get("/onibus/indicadores/embarques?limit=1&offset=1")
+        self.assertEqual(page_one.status_code, 200, page_one.text)
+        self.assertEqual(page_one.json()["total"], 2)
+        self.assertEqual(len(page_one.json()["items"]), 1)
+
+        # Conflito ao combinar id_rota + sem_rota=true
+        conflict = self.client.get(
+            f"/onibus/indicadores/embarques?id_rota={ctx['rota']['id_rota']}&sem_rota=true"
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+        # Permissão: sem ONIBUS:VER -> 403
+        self.allowed_permissions = set()
+        forbidden = self.client.get("/onibus/indicadores/embarques")
+        self.assertEqual(forbidden.status_code, 403)

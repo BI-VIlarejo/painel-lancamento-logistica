@@ -1213,6 +1213,79 @@ def list_pessoa_embarques_page(
     return [(row[0], row[1]) for row in rows], total
 
 
+def list_embarques_drilldown_page(
+    db: Session,
+    *,
+    start_utc: datetime | None = None,
+    end_utc: datetime | None = None,
+    id_rota: int | None = None,
+    sem_rota: bool = False,
+    sentido: str | None = None,
+    id_pessoa: int | None = None,
+    busca: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[tuple[OnibusEmbarque, OnibusViagem, OnibusPessoa]], int, int]:
+    """Consulta paginada de embarques nominais para drill-down por dia ou rota."""
+    filters = []
+    if start_utc is not None:
+        filters.append(OnibusEmbarque.embarque_em >= start_utc)
+    if end_utc is not None:
+        filters.append(OnibusEmbarque.embarque_em < end_utc)
+    if sem_rota:
+        filters.append(OnibusViagem.id_rota.is_(None))
+    elif id_rota is not None:
+        filters.append(OnibusViagem.id_rota == id_rota)
+    if sentido is not None:
+        filters.append(OnibusViagem.sentido == sentido)
+    if id_pessoa is not None:
+        filters.append(OnibusEmbarque.id_pessoa == id_pessoa)
+    if busca and busca.strip():
+        escaped = (
+            busca.strip()
+            .lower()
+            .replace("!", "!!")
+            .replace("%", "!%")
+            .replace("_", "!_")
+        )
+        pattern = f"%{escaped}%"
+        filters.append(
+            or_(
+                func.lower(OnibusPessoa.nome_completo).like(pattern, escape="!"),
+                func.lower(OnibusPessoa.matricula).like(pattern, escape="!"),
+                func.lower(func.coalesce(OnibusPessoa.setor_trabalho, "")).like(
+                    pattern, escape="!"
+                ),
+            )
+        )
+
+    count_stmt = (
+        select(
+            func.count(OnibusEmbarque.id_embarque),
+            func.count(func.distinct(OnibusEmbarque.id_pessoa)),
+        )
+        .select_from(OnibusEmbarque)
+        .join(OnibusViagem, OnibusViagem.id_viagem == OnibusEmbarque.id_viagem)
+        .join(OnibusPessoa, OnibusPessoa.id_pessoa == OnibusEmbarque.id_pessoa)
+        .where(*filters)
+    )
+    total_raw, distinct_raw = db.execute(count_stmt).one()
+    total = int(total_raw or 0)
+    distinct_people = int(distinct_raw or 0)
+
+    rows_stmt = (
+        select(OnibusEmbarque, OnibusViagem, OnibusPessoa)
+        .join(OnibusViagem, OnibusViagem.id_viagem == OnibusEmbarque.id_viagem)
+        .join(OnibusPessoa, OnibusPessoa.id_pessoa == OnibusEmbarque.id_pessoa)
+        .where(*filters)
+        .order_by(OnibusEmbarque.embarque_em.desc(), OnibusEmbarque.id_embarque.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = [(row[0], row[1], row[2]) for row in db.execute(rows_stmt).all()]
+    return rows, total, distinct_people
+
+
 def list_tentativas_in_period(
     db: Session,
     *,
