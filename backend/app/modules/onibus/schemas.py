@@ -542,8 +542,8 @@ def _validate_qualidade_list(scores: list[Decimal]) -> list[Decimal]:
     return scores
 
 
-class OnibusBiometriaUpsertRequest(BaseModel):
-    """Cadastro ou substituição biométrica (3 a 5 imagens base64 ou vetores) + termo LGPD."""
+class _BiometryEnrollmentPayloadBase(BaseModel):
+    """Campos e validadores compartilhados para envio de 3 a 5 amostras biométricas + LGPD."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -551,7 +551,7 @@ class OnibusBiometriaUpsertRequest(BaseModel):
     imagens_base64: list[str] | None = Field(default=None, min_length=3, max_length=5)
     versao_modelo: str = Field(min_length=3, max_length=60)
     qualidade: list[Decimal] | None = Field(default=None, min_length=3, max_length=5)
-    termo_lgpd_versao: str = Field(min_length=2, max_length=20)
+    termo_lgpd_versao: str = Field(default="v1.0", min_length=2, max_length=20)
 
     @field_validator("vetores")
     @classmethod
@@ -585,7 +585,7 @@ class OnibusBiometriaUpsertRequest(BaseModel):
         return _validate_qualidade_list(value)
 
     @model_validator(mode="after")
-    def validate_biometry_source(self) -> OnibusBiometriaUpsertRequest:
+    def validate_biometry_source(self) -> _BiometryEnrollmentPayloadBase:
         if self.imagens_base64 is None and self.vetores is None:
             raise ValueError("Informe imagens_base64 ou vetores faciais para o cadastro.")
         if self.imagens_base64 is not None and self.vetores is not None:
@@ -601,6 +601,12 @@ class OnibusBiometriaUpsertRequest(BaseModel):
                     "A lista de qualidade deve ter o mesmo tamanho da lista de imagens."
                 )
         return self
+
+
+class OnibusBiometriaUpsertRequest(_BiometryEnrollmentPayloadBase):
+    """Cadastro ou substituição biométrica (3 a 5 imagens base64 ou vetores) + termo LGPD."""
+
+    termo_lgpd_versao: str = Field(min_length=2, max_length=20)
 
 
 class OnibusBiometriaRecusaRequest(BaseModel):
@@ -835,71 +841,15 @@ class OnibusTerminalUniversalPinAuthResponse(BaseModel):
     expira_em_segundos: int
 
 
-class _OnibusTerminalBiometryRegisterBase(BaseModel):
+class _OnibusTerminalBiometryRegisterBase(_BiometryEnrollmentPayloadBase):
     """Campos comuns para cadastro biométrico pelo aplicativo do terminal."""
 
-    model_config = ConfigDict(extra="forbid")
-
     nome_completo: str = Field(min_length=2, max_length=160)
-    vetores: list[list[float]] | None = Field(default=None, min_length=3, max_length=5)
-    imagens_base64: list[str] | None = Field(default=None, min_length=3, max_length=5)
-    qualidade: list[Decimal] | None = Field(default=None, min_length=3, max_length=5)
-    versao_modelo: str = Field(min_length=3, max_length=60)
-    termo_lgpd_versao: str = Field(default="v1.0", min_length=2, max_length=20)
 
     @field_validator("nome_completo")
     @classmethod
     def validate_nome(cls, value: str) -> str:
         return _clean_required_text(value, "Nome completo", min_length=2)
-
-    @field_validator("vetores")
-    @classmethod
-    def validate_vetores(cls, value: list[list[float]] | None) -> list[list[float]] | None:
-        if value is None:
-            return None
-        return _validate_vector_list(value, min_count=3, max_count=5)
-
-    @field_validator("imagens_base64")
-    @classmethod
-    def validate_imagens(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        return _validate_image_list(value, min_count=3, max_count=5)
-
-    @field_validator("versao_modelo")
-    @classmethod
-    def validate_versao_modelo(cls, value: str) -> str:
-        return _clean_required_text(value, "Versão do modelo facial", min_length=3)
-
-    @field_validator("termo_lgpd_versao")
-    @classmethod
-    def validate_termo(cls, value: str) -> str:
-        return _clean_required_text(value, "Versão do termo LGPD", min_length=2)
-
-    @field_validator("qualidade")
-    @classmethod
-    def validate_qualidades(cls, value: list[Decimal] | None) -> list[Decimal] | None:
-        if value is None:
-            return None
-        return _validate_qualidade_list(value)
-
-    @model_validator(mode="after")
-    def validate_biometry_source(self) -> _OnibusTerminalBiometryRegisterBase:
-        if self.imagens_base64 is None and self.vetores is None:
-            raise ValueError("Informe imagens_base64 ou vetores faciais para o cadastro.")
-        if self.imagens_base64 is not None and self.vetores is not None:
-            raise ValueError("Envie apenas imagens_base64 ou vetores, nunca ambos.")
-        if self.vetores is not None:
-            if self.qualidade is None or len(self.vetores) != len(self.qualidade):
-                raise ValueError(
-                    "A lista de qualidade deve ter o mesmo tamanho da lista de vetores."
-                )
-        elif self.imagens_base64 is not None and self.qualidade is not None:
-            if len(self.imagens_base64) != len(self.qualidade):
-                raise ValueError(
-                    "A lista de qualidade deve ter o mesmo tamanho da lista de imagens."
-                )
-        return self
 
 
 class OnibusTerminalRegisterPassengerRequest(_OnibusTerminalBiometryRegisterBase):
@@ -1758,3 +1708,110 @@ class OnibusMetricasReconhecimentoResponse(BaseModel):
     por_veiculo: list[OnibusMetricaVeiculoItem]
     por_horario: list[OnibusMetricaHorarioItem]
     falhas_repetidas: list[OnibusFalhaRepetidaItem]
+
+
+# ---------------------------------------------------------------------------
+# Convites Mágicos de Gestores (Link dedicado de Cadastro + Biometria)
+# ---------------------------------------------------------------------------
+
+
+class OnibusConviteGestorCreate(BaseModel):
+    """Entrada do RH para emitir um link mágico revogável para um gestor cadastrar sua equipe."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nome_gestor: str = Field(min_length=2, max_length=120)
+    setor_trabalho: str | None = Field(default=None, max_length=100)
+    id_rota_padrao: int | None = Field(default=None, ge=1)
+    expira_em_dias: int | None = Field(default=None, ge=1, le=365)
+
+    @field_validator("nome_gestor")
+    @classmethod
+    def validate_nome_gestor(cls, value: str) -> str:
+        return _clean_required_text(value, "Nome do gestor")
+
+    @field_validator("setor_trabalho")
+    @classmethod
+    def validate_setor_trabalho(cls, value: str | None) -> str | None:
+        return _clean_text(value)
+
+
+class OnibusConviteGestorResponse(BaseModel):
+    """Metadados de um link de gestor cadastrado no RH (sem expor segredo)."""
+
+    id_convite: int
+    codigo_convite: UUID
+    nome_gestor: str
+    setor_trabalho: str | None
+    id_rota_padrao: int | None
+    nome_rota_padrao: str | None
+    ativo: bool
+    expira_em: datetime | None
+    revogado_em: datetime | None
+    ultimo_uso_em: datetime | None
+    total_cadastros: int
+    criado_por_nome: str | None
+    criado_em: datetime
+    atualizado_em: datetime
+
+
+class OnibusConviteGestorEmitidoResponse(BaseModel):
+    """Retorno imediato ao gerar/regenerar um link (token visível apenas nesta resposta)."""
+
+    convite: OnibusConviteGestorResponse
+    token_acesso: str
+    caminho_relativo: str
+
+
+class OnibusCadastroGestorContextResponse(BaseModel):
+    """Contexto enxuto exibido ao gestor ao abrir o link dedicado (sem expor lista de pessoas)."""
+
+    nome_gestor: str
+    setor_trabalho: str | None
+    setor_travado: bool
+    id_rota_padrao: int | None
+    nome_rota_padrao: str | None
+    expira_em: datetime | None
+    rotas: list[OnibusTerminalRotaItem]
+    versao_modelo_facial: str
+    termo_lgpd_versao_padrao: str
+
+
+class OnibusCadastroGestorPessoaRequest(_BiometryEnrollmentPayloadBase):
+    """Cadastro atômico de colaborador + biometria facial feito pelo gestor via link dedicado."""
+
+    nome_completo: str = Field(min_length=2, max_length=160)
+    matricula: str | None = Field(default=None, max_length=30)
+    setor_trabalho: str | None = Field(default=None, max_length=100)
+    id_rota_habitual: int | None = Field(default=None, ge=1)
+
+    @field_validator("nome_completo")
+    @classmethod
+    def validate_nome_completo(cls, value: str) -> str:
+        return _clean_required_text(value, "Nome completo")
+
+    @field_validator("matricula")
+    @classmethod
+    def validate_matricula(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _normalize_matricula(value)
+
+    @field_validator("setor_trabalho")
+    @classmethod
+    def validate_setor(cls, value: str | None) -> str | None:
+        return _clean_text(value)
+
+
+class OnibusCadastroGestorPessoaResponse(BaseModel):
+    """Confirmação imediata devolvida ao gestor após gravar pessoa + 3 templates faciais."""
+
+    id_pessoa: int
+    codigo_pessoa: UUID
+    nome_completo: str
+    matricula: str
+    setor_trabalho: str | None
+    id_rota_habitual: int | None
+    nome_rota_habitual: str | None
+    quantidade_templates: int
+    termo_lgpd_versao: str

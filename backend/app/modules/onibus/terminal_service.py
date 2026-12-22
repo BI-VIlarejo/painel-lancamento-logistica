@@ -13,12 +13,8 @@ import base64
 import hashlib
 import io
 import re
-from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from math import ceil
-from threading import Lock
-from time import monotonic
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -44,7 +40,6 @@ from .crypto import (
     create_driver_confirmation_token,
     create_universal_driver_register_token,
     encrypt_evidence_jpeg,
-    encrypt_face_vector,
     generate_terminal_token,
     hash_secret_sha256,
     normalize_pairing_code,
@@ -55,7 +50,6 @@ from .models import (
     OnibusEmbarque,
     OnibusEvidencia,
     OnibusPessoa,
-    OnibusTemplateFacial,
     OnibusTentativa,
     OnibusTerminal,
     OnibusViagem,
@@ -94,52 +88,8 @@ _DUMMY_PIN_HASH = hash_password("000000")
 _PIN_RE = re.compile(r"^[0-9]{6,8}$")
 
 
-class _InMemoryWindowLimiter:
-    """Limitador simples em janela fixa para proteger pareamento e PIN contra força bruta."""
-
-    def __init__(self) -> None:
-        self._attempts: OrderedDict[str, tuple[float, int]] = OrderedDict()
-        self._lock = Lock()
-        self._max_keys = 10_000
-
-    def retry_after(self, key: str, *, max_attempts: int, window_seconds: int) -> int | None:
-        now = monotonic()
-        with self._lock:
-            entry = self._attempts.get(key)
-            if entry is None:
-                return None
-            started_at, count = entry
-            if now - started_at >= window_seconds:
-                del self._attempts[key]
-                return None
-            self._attempts.move_to_end(key)
-            if count < max_attempts:
-                return None
-            return max(1, ceil(window_seconds - (now - started_at)))
-
-    def record_failure(self, key: str, *, window_seconds: int) -> None:
-        now = monotonic()
-        with self._lock:
-            entry = self._attempts.get(key)
-            if entry is None or now - entry[0] >= window_seconds:
-                self._attempts[key] = (now, 1)
-            else:
-                self._attempts[key] = (entry[0], entry[1] + 1)
-            self._attempts.move_to_end(key)
-            while len(self._attempts) > self._max_keys:
-                self._attempts.popitem(last=False)
-
-    def clear(self, key: str) -> None:
-        with self._lock:
-            self._attempts.pop(key, None)
-
-    def reset_all(self) -> None:
-        with self._lock:
-            self._attempts.clear()
-
-
-_pairing_limiter = _InMemoryWindowLimiter()
-_pin_limiter = _InMemoryWindowLimiter()
+_pairing_limiter = service.InMemoryWindowLimiter()
+_pin_limiter = service.InMemoryWindowLimiter()
 
 
 def reset_rate_limiters() -> None:
@@ -797,57 +747,6 @@ def identify_driver_pin(
 # ---------------------------------------------------------------------------
 
 
-def _find_duplicate_face_owner(
-    db: Session,
-    *,
-    vectors: list[list[float]],
-    expected_version: str,
-    threshold: float,
-    biometry_key: bytes,
-) -> face_matching.FaceCandidate | None:
-    """Verifica 1:N se ao menos 2 amostras já pertencem a algum colaborador ativo."""
-    passenger_candidates = face_matching.load_active_candidates(
-        db,
-        role="PASSAGEIRO",
-        expected_model_version=expected_version,
-        biometry_key=biometry_key,
-    )
-    driver_candidates = face_matching.load_active_candidates(
-        db,
-        role="MOTORISTA",
-        expected_model_version=expected_version,
-        biometry_key=biometry_key,
-    )
-    merged: dict[int, face_matching.FaceCandidate] = {
-        c.id_pessoa: c for c in passenger_candidates
-    }
-    for cand in driver_candidates:
-        merged.setdefault(cand.id_pessoa, cand)
-
-    all_candidates = list(merged.values())
-    if not all_candidates:
-        return None
-
-    hits_by_person: dict[int, int] = {}
-    for vector in vectors:
-        res = face_matching.match_single_reading(
-            vector,
-            all_candidates,
-            threshold=threshold,
-            margin=0.0,
-        )
-        if (
-            res.best_candidate is not None
-            and res.best_distance is not None
-            and res.best_distance <= threshold
-        ):
-            pid = res.best_candidate.id_pessoa
-            hits_by_person[pid] = hits_by_person.get(pid, 0) + 1
-            if hits_by_person[pid] >= 2:
-                return res.best_candidate
-    return None
-
-
 def _create_terminal_person_with_biometry(
     db: Session,
     *,
@@ -879,7 +778,7 @@ def _create_terminal_person_with_biometry(
     if pin_motorista is not None:
         service.ensure_unique_driver_pin(db, pin_motorista)
 
-    duplicate = _find_duplicate_face_owner(
+    duplicate = service.find_duplicate_face_owner(
         db,
         vectors=resolved_vectors,
         expected_version=expected_version,
@@ -897,15 +796,6 @@ def _create_terminal_person_with_biometry(
         )
 
     now = _now()
-    try:
-        encrypted_blobs = [encrypt_face_vector(vector, key) for vector in resolved_vectors]
-    except CryptoError as exc:
-        raise APIError(
-            status_code=422,
-            code="vetor_facial_invalido",
-            message=str(exc),
-        ) from exc
-
     matricula = repository.generate_next_auto_matricula(db)
     pessoa = repository.add_pessoa(
         db,
@@ -927,17 +817,15 @@ def _create_terminal_person_with_biometry(
             atualizado_em=now,
         ),
     )
-    template_rows = [
-        OnibusTemplateFacial(
-            id_pessoa=pessoa.id_pessoa,
-            vetor=blob,
-            versao_modelo=expected_version,
-            qualidade=score,
-            criado_por=terminal.criado_por,
-            criado_em=now,
-        )
-        for blob, score in zip(encrypted_blobs, resolved_scores, strict=True)
-    ]
+    template_rows = service.build_encrypted_templates(
+        id_pessoa=pessoa.id_pessoa,
+        vectors=resolved_vectors,
+        scores=resolved_scores,
+        versao_modelo=expected_version,
+        biometry_key=key,
+        criado_por=terminal.criado_por,
+        now=now,
+    )
     repository.add_templates(db, template_rows)
 
     if terminal.versao_modelo_facial != expected_version:

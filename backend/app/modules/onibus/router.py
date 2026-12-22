@@ -21,14 +21,26 @@ from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 
-from . import analytics_service, management_service, service, terminal_service
-from .models import OnibusTerminal
+from . import (
+    analytics_service,
+    convite_gestor_service,
+    management_service,
+    service,
+    terminal_service,
+)
+from .models import OnibusConviteGestor, OnibusTerminal
 from .schemas import (
     OnibusBiometriaRecusaRequest,
     OnibusBiometriaSituacao,
     OnibusBiometriaTesteRequest,
     OnibusBiometriaTesteResponse,
     OnibusBiometriaUpsertRequest,
+    OnibusCadastroGestorContextResponse,
+    OnibusCadastroGestorPessoaRequest,
+    OnibusCadastroGestorPessoaResponse,
+    OnibusConviteGestorCreate,
+    OnibusConviteGestorEmitidoResponse,
+    OnibusConviteGestorResponse,
     OnibusGestaoCloseTripRequest,
     OnibusGestaoOpenTripRequest,
     OnibusIndicadoresResponse,
@@ -1111,4 +1123,120 @@ def get_metricas_reconhecimento(
         de=de,
         ate=ate,
         id_veiculo=id_veiculo,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Links Mágicos de Gestores (Emissão RH + Cadastro Simplificado)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/convites-gestor", response_model=list[OnibusConviteGestorResponse])
+def list_convites_gestor(
+    db: DatabaseSession,
+    response: Response,
+    ativo: bool | None = None,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> list[OnibusConviteGestorResponse]:
+    """Lista os links mágicos emitidos para gestores cadastrarem suas equipes."""
+    _no_store(response)
+    return convite_gestor_service.list_convites_gestor(db, access=access, ativo=ativo)
+
+
+@router.post(
+    "/convites-gestor",
+    response_model=OnibusConviteGestorEmitidoResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_convite_gestor(
+    payload: OnibusConviteGestorCreate,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusConviteGestorEmitidoResponse:
+    """Cria novo link mágico revogável para gestor/setor e devolve o token uma única vez."""
+    _no_store(response)
+    return convite_gestor_service.create_convite_gestor(db, payload=payload, access=access)
+
+
+@router.post("/convites-gestor/{id_convite}/revogar", response_model=OnibusConviteGestorResponse)
+def revoke_convite_gestor(
+    id_convite: int,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusConviteGestorResponse:
+    """Desativa imediatamente um link de gestor preservando quem já foi cadastrado."""
+    _no_store(response)
+    return convite_gestor_service.revoke_convite_gestor(
+        db,
+        id_convite=id_convite,
+        access=access,
+    )
+
+
+@router.post(
+    "/convites-gestor/{id_convite}/regenerar",
+    response_model=OnibusConviteGestorEmitidoResponse,
+)
+def regenerate_convite_gestor(
+    id_convite: int,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusConviteGestorEmitidoResponse:
+    """Substitui o token anterior por um novo link ativo sem perder a contagem histórica."""
+    _no_store(response)
+    return convite_gestor_service.regenerate_convite_gestor(
+        db,
+        id_convite=id_convite,
+        access=access,
+    )
+
+
+def _current_convite_gestor(
+    request: Request,
+    db: DatabaseSession,
+    x_convite_token: str | None = Header(default=None, alias="X-Convite-Token"),
+) -> OnibusConviteGestor:
+    """Autentica o link dedicado do gestor via ``X-Convite-Token`` com rate limit."""
+    client_ip = request.client.host if request.client else "unknown"
+    return convite_gestor_service.authenticate_convite_gestor(
+        db,
+        raw_token=x_convite_token,
+        client_ip=client_ip,
+    )
+
+
+@router.get("/cadastro-gestor/contexto", response_model=OnibusCadastroGestorContextResponse)
+def get_cadastro_gestor_contexto(
+    db: DatabaseSession,
+    response: Response,
+    convite: OnibusConviteGestor = Depends(_current_convite_gestor),  # noqa: B008
+) -> OnibusCadastroGestorContextResponse:
+    """Devolve setor travado (se configurado), rotas ativas e versão do modelo facial."""
+    _no_store(response)
+    return convite_gestor_service.get_cadastro_gestor_contexto(db, convite=convite)
+
+
+@router.post(
+    "/cadastro-gestor/pessoas",
+    response_model=OnibusCadastroGestorPessoaResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_cadastro_gestor_pessoa(
+    payload: OnibusCadastroGestorPessoaRequest,
+    db: DatabaseSession,
+    response: Response,
+    convite: OnibusConviteGestor = Depends(_current_convite_gestor),  # noqa: B008
+) -> OnibusCadastroGestorPessoaResponse:
+    """Cadastra colaborador + biometria (3..5 poses) em operação atômica via link do gestor."""
+    _no_store(response)
+    return convite_gestor_service.register_cadastro_gestor_pessoa(
+        db,
+        convite=convite,
+        payload=payload,
     )

@@ -8,9 +8,13 @@ dos templates biométricos (cadastro, teste 1:N, exclusão e recusa).
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from math import ceil
+from threading import Lock
+from time import monotonic
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -84,6 +88,50 @@ def _database_unavailable(db: Session, _exc: SQLAlchemyError) -> ServiceUnavaila
     return ServiceUnavailableError(
         "Não foi possível acessar os dados do Controle do Ônibus no momento."
     )
+
+
+class InMemoryWindowLimiter:
+    """Limitador simples em janela fixa contra força bruta em códigos, PINs e tokens."""
+
+    def __init__(self, *, max_keys: int = 10_000) -> None:
+        self._attempts: OrderedDict[str, tuple[float, int]] = OrderedDict()
+        self._lock = Lock()
+        self._max_keys = max_keys
+
+    def retry_after(self, key: str, *, max_attempts: int, window_seconds: int) -> int | None:
+        now = monotonic()
+        with self._lock:
+            entry = self._attempts.get(key)
+            if entry is None:
+                return None
+            started_at, count = entry
+            if now - started_at >= window_seconds:
+                del self._attempts[key]
+                return None
+            self._attempts.move_to_end(key)
+            if count < max_attempts:
+                return None
+            return max(1, ceil(window_seconds - (now - started_at)))
+
+    def record_failure(self, key: str, *, window_seconds: int) -> None:
+        now = monotonic()
+        with self._lock:
+            entry = self._attempts.get(key)
+            if entry is None or now - entry[0] >= window_seconds:
+                self._attempts[key] = (now, 1)
+            else:
+                self._attempts[key] = (entry[0], entry[1] + 1)
+            self._attempts.move_to_end(key)
+            while len(self._attempts) > self._max_keys:
+                self._attempts.popitem(last=False)
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._attempts.pop(key, None)
+
+    def reset_all(self) -> None:
+        with self._lock:
+            self._attempts.clear()
 
 
 def require_onibus_scope(
@@ -1367,7 +1415,7 @@ def import_pessoas_csv(
 # ---------------------------------------------------------------------------
 
 
-def _ensure_expected_model_version(versao_modelo: str) -> str:
+def ensure_expected_model_version(versao_modelo: str) -> str:
     """Rejeita payloads cujo ``versao_modelo`` divirja da versão ativa configurada no backend."""
     expected = get_settings().onibus_versao_modelo_facial
     if versao_modelo != expected:
@@ -1380,6 +1428,94 @@ def _ensure_expected_model_version(versao_modelo: str) -> str:
             ),
         )
     return expected
+
+
+def _ensure_expected_model_version(versao_modelo: str) -> str:
+    """Alias interno preservado para compatibilidade com chamadas administrativas."""
+    return ensure_expected_model_version(versao_modelo)
+
+
+def find_duplicate_face_owner(
+    db: Session,
+    *,
+    vectors: Sequence[Sequence[float]],
+    expected_version: str,
+    threshold: float,
+    biometry_key: bytes,
+    exclude_person_id: int | None = None,
+) -> face_matching.FaceCandidate | None:
+    """Verifica 1:N se ao menos 2 amostras já pertencem a outro colaborador ativo."""
+    passenger_candidates = face_matching.load_active_candidates(
+        db,
+        role="PASSAGEIRO",
+        expected_model_version=expected_version,
+        biometry_key=biometry_key,
+    )
+    driver_candidates = face_matching.load_active_candidates(
+        db,
+        role="MOTORISTA",
+        expected_model_version=expected_version,
+        biometry_key=biometry_key,
+    )
+    merged: dict[int, face_matching.FaceCandidate] = {}
+    for cand in (*passenger_candidates, *driver_candidates):
+        if exclude_person_id is not None and cand.id_pessoa == exclude_person_id:
+            continue
+        merged.setdefault(cand.id_pessoa, cand)
+
+    all_candidates = list(merged.values())
+    if not all_candidates:
+        return None
+
+    hits_by_person: dict[int, int] = {}
+    for vector in vectors:
+        res = face_matching.match_single_reading(
+            vector,
+            all_candidates,
+            threshold=threshold,
+            margin=0.0,
+        )
+        if (
+            res.best_candidate is not None
+            and res.best_distance is not None
+            and res.best_distance <= threshold
+        ):
+            pid = res.best_candidate.id_pessoa
+            hits_by_person[pid] = hits_by_person.get(pid, 0) + 1
+            if hits_by_person[pid] >= 2:
+                return res.best_candidate
+    return None
+
+
+def build_encrypted_templates(
+    *,
+    id_pessoa: int,
+    vectors: Sequence[Sequence[float]],
+    scores: Sequence[Decimal],
+    versao_modelo: str,
+    biometry_key: bytes,
+    criado_por: int,
+    now: datetime,
+) -> list[OnibusTemplateFacial]:
+    """Criptografa vetores em AES-256-GCM e devolve linhas prontas de ``OnibusTemplateFacial``."""
+    try:
+        return [
+            OnibusTemplateFacial(
+                id_pessoa=id_pessoa,
+                vetor=encrypt_face_vector(vector, biometry_key),
+                versao_modelo=versao_modelo,
+                qualidade=score,
+                criado_por=criado_por,
+                criado_em=now,
+            )
+            for vector, score in zip(vectors, scores, strict=True)
+        ]
+    except CryptoError as exc:
+        raise APIError(
+            status_code=422,
+            code="vetor_facial_invalido",
+            message=str(exc),
+        ) from exc
 
 
 def resolve_enrollment_vectors(
@@ -1503,7 +1639,7 @@ def upsert_biometria(
     """Salva 3 a 5 vetores criptografados (AES-256-GCM) e a ciência do termo LGPD."""
     try:
         _require_onibus_scope(db, access)
-        _ensure_expected_model_version(payload.versao_modelo)
+        expected_version = ensure_expected_model_version(payload.versao_modelo)
 
         pessoa = repository.get_pessoa(db, id_pessoa)
         if pessoa is None:
@@ -1519,26 +1655,34 @@ def upsert_biometria(
 
         settings = get_settings()
         key = settings.onibus_biometria_key_bytes
-        now = _now()
-
-        try:
-            encrypted_rows = [
-                OnibusTemplateFacial(
-                    id_pessoa=pessoa.id_pessoa,
-                    vetor=encrypt_face_vector(vector, key),
-                    versao_modelo=payload.versao_modelo,
-                    qualidade=score,
-                    criado_por=access.id_usuario,
-                    criado_em=now,
-                )
-                for vector, score in zip(vectors, scores, strict=True)
-            ]
-        except CryptoError as exc:
+        duplicate = find_duplicate_face_owner(
+            db,
+            vectors=vectors,
+            expected_version=expected_version,
+            threshold=settings.onibus_limiar_facial,
+            biometry_key=key,
+            exclude_person_id=pessoa.id_pessoa,
+        )
+        if duplicate is not None:
             raise APIError(
-                status_code=422,
-                code="vetor_facial_invalido",
-                message=str(exc),
-            ) from exc
+                status_code=409,
+                code="biometria_duplicada",
+                message=(
+                    f"Este rosto já está cadastrado para {duplicate.nome_completo} "
+                    f"({duplicate.matricula}). Não é permitido duplicar biometria."
+                ),
+            )
+
+        now = _now()
+        encrypted_rows = build_encrypted_templates(
+            id_pessoa=pessoa.id_pessoa,
+            vectors=vectors,
+            scores=scores,
+            versao_modelo=expected_version,
+            biometry_key=key,
+            criado_por=access.id_usuario,
+            now=now,
+        )
 
         removed = repository.delete_templates_for_pessoa(db, pessoa.id_pessoa)
         repository.add_templates(db, encrypted_rows)

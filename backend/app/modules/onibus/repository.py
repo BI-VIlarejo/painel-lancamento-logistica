@@ -21,6 +21,7 @@ from app.modules.catalogs.models import Setor
 
 from .models import (
     OnibusConfig,
+    OnibusConviteGestor,
     OnibusEmbarque,
     OnibusEvento,
     OnibusEvidencia,
@@ -1270,3 +1271,75 @@ def get_usuario_nome_by_id(db: Session, id_usuario: int | None) -> str | None:
         return None
     user = db.get(Usuario, id_usuario)
     return user.nome_completo if user is not None else None
+
+
+def list_usuarios_nomes_by_ids(db: Session, user_ids: Sequence[int]) -> dict[int, str]:
+    """Carrega nomes de usuários em lote (evita N+1 em listagens de auditoria)."""
+    if not user_ids:
+        return {}
+    rows = db.scalars(select(Usuario).where(Usuario.id_usuario.in_(user_ids))).all()
+    return {row.id_usuario: row.nome_completo for row in rows}
+
+
+# ---------------------------------------------------------------------------
+# Convites Mágicos de Gestores (Cadastro Facial Simplificado)
+# ---------------------------------------------------------------------------
+
+
+def is_convite_gestor_table_available(db: Session) -> bool:
+    """Confirma se a migration da tabela op_logistica_onibus_convite_gestor já foi aplicada."""
+    return inspect(db.get_bind()).has_table(OnibusConviteGestor.__tablename__)
+
+
+def list_convites_gestor(
+    db: Session,
+    *,
+    ativo: bool | None = None,
+) -> list[OnibusConviteGestor]:
+    """Lista links de cadastro por gestor ordenando ativos primeiro."""
+    statement = select(OnibusConviteGestor)
+    if ativo is not None:
+        statement = statement.where(OnibusConviteGestor.ativo.is_(ativo))
+    statement = statement.order_by(
+        OnibusConviteGestor.ativo.desc(),
+        OnibusConviteGestor.criado_em.desc(),
+        OnibusConviteGestor.id_convite.desc(),
+    )
+    return list(db.scalars(statement).all())
+
+
+def get_convite_gestor(db: Session, id_convite: int) -> OnibusConviteGestor | None:
+    """Busca um convite pelo seu ID primário."""
+    return db.get(OnibusConviteGestor, id_convite)
+
+
+def get_convite_gestor_by_hash(db: Session, hash_token: str) -> OnibusConviteGestor | None:
+    """Localiza convite pelo digest SHA-256 do token opaco."""
+    return db.scalar(
+        select(OnibusConviteGestor).where(OnibusConviteGestor.hash_token == hash_token)
+    )
+
+
+def add_convite_gestor(db: Session, convite: OnibusConviteGestor) -> OnibusConviteGestor:
+    """Persiste novo convite na sessão e executa flush para gerar ``id_convite``."""
+    db.add(convite)
+    db.flush()
+    return convite
+
+
+def register_convite_gestor_usage(
+    db: Session,
+    *,
+    id_convite: int,
+    now: datetime,
+) -> None:
+    """Incrementa atomicamente o contador de cadastros e atualiza ``ultimo_uso_em``."""
+    db.execute(
+        update(OnibusConviteGestor)
+        .where(OnibusConviteGestor.id_convite == id_convite)
+        .values(
+            total_cadastros=OnibusConviteGestor.total_cadastros + 1,
+            ultimo_uso_em=now,
+            atualizado_em=now,
+        )
+    )

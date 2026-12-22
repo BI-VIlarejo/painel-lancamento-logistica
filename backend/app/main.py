@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
             "X-CSRF-Token",
             "Idempotency-Key",
             "X-Terminal-Token",
+            "X-Convite-Token",
         ],
         expose_headers=["X-Request-ID"],
     )

@@ -1,6 +1,6 @@
 """Modelos ORM do módulo Controle do Ônibus (schema operacional ``op_logistica_onibus_*``).
 
-Define as 11 entidades relacionais do módulo e suas restrições físicas de integridade
+Define as 12 entidades relacionais do módulo e suas restrições físicas de integridade
 (chaves estrangeiras, cascatas LGPD, unicidade de viagem aberta via colunas geradas e
 ``CheckConstraint``s de domínio), mantendo compatibilidade entre MySQL (produção/staging)
 e SQLite (suíte de testes unitários).
@@ -579,3 +579,40 @@ class OnibusConfig(Base):
         ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_cfg_usr"),
         nullable=True,
     )
+
+
+class OnibusConviteGestor(Base):
+    """Link mágico revogável (token SHA-256) gerado pelo RH para um gestor cadastrar sua equipe."""
+
+    __tablename__ = "op_logistica_onibus_convite_gestor"
+    __table_args__ = (
+        CheckConstraint("total_cadastros >= 0", name="ck_op_log_onibus_conv_total"),
+        Index("ix_op_log_onibus_conv_ativo", "ativo", "nome_gestor"),
+    )
+
+    id_convite: Mapped[int] = mapped_column(_pk_bigint(), primary_key=True, autoincrement=True)
+    codigo_convite: Mapped[str] = mapped_column(CHAR(36), nullable=False, unique=True)
+    nome_gestor: Mapped[str] = mapped_column(String(120), nullable=False)
+    setor_trabalho: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    id_rota_padrao: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("op_logistica_onibus_rota.id_rota", name="fk_op_log_onibus_conv_rota"),
+        nullable=True,
+    )
+    hash_token: Mapped[str] = mapped_column(CHAR(64), nullable=False, unique=True)
+    ativo: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
+    expira_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revogado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ultimo_uso_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    total_cadastros: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    criado_por: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("op_logistica_usuario.id_usuario", name="fk_op_log_onibus_conv_criador"),
+        nullable=False,
+    )
+    criado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
