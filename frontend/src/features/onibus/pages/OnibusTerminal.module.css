@@ -161,6 +161,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+.kiosk-pill-btn {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+}
+
+.kiosk-pill-btn:active {
+  background: rgba(255, 255, 255, 0.26);
+}
+
 .kiosk-menu-btn {
   min-height: 38px;
   padding: 0 13px;
@@ -293,6 +302,37 @@
   font-size: 19px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.camera-aboard-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  flex: 0 0 auto;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  background: rgba(17, 31, 52, 0.88);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.camera-aboard-btn strong {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.camera-aboard-btn:active {
+  background: rgba(30, 58, 138, 0.92);
+}
+
+.camera-aboard-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .camera-hud-bottom {
@@ -782,6 +822,31 @@
   list-style: none;
   max-height: 44dvh;
   overflow: auto;
+}
+
+.aboard-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.aboard-refresh-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--brand-navy);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.aboard-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .aboard-item {

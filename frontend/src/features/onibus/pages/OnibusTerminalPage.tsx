@@ -1645,11 +1645,21 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           </span>
         </div>
         <div className={cx(styles, commonStyles, "kiosk-header-actions")}>
-          {openTrip && (
-            <span className={cx(styles, commonStyles, "kiosk-pill")}>
-              {openTrip.a_bordo_count} a bordo
-            </span>
-          )}
+          {openTrip &&
+            (screen === "AGUARDANDO_PASSAGEIRO" ? (
+              <button
+                type="button"
+                className={cx(styles, commonStyles, "kiosk-pill kiosk-pill-btn")}
+                title="Ver lista de passageiros a bordo"
+                onClick={() => void openDriverMenu()}
+              >
+                {openTrip.a_bordo_count} a bordo ▾
+              </button>
+            ) : (
+              <span className={cx(styles, commonStyles, "kiosk-pill")}>
+                {openTrip.a_bordo_count} a bordo
+              </span>
+            ))}
           {openTrip && screen === "AGUARDANDO_PASSAGEIRO" && (
             <button
               type="button"
@@ -1714,7 +1724,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 progress={activeOvalProgress}
                 direction={activeOvalDirection}
                 flashKey={cameraFlashKey}
-                compact={isRegisterCapture}
+                size={isRegisterCapture ? "compact" : "large"}
               />
               <div className={cx(styles, commonStyles, "camera-hud")}>
                 <div className={cx(styles, commonStyles, "camera-hud-top")}>
@@ -1739,13 +1749,22 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                               : "Iniciar viagem · Motorista"
                           : "Reconhecimento facial"}
                   </span>
-                  <span className={cx(styles, commonStyles, "camera-countdown")}>
-                    {isRegisterCapture
-                      ? `${registerSamples.length}/${TOTAL_REGISTER_POSES}`
-                      : isHandsFreeActive && openTrip
-                        ? `${openTrip.a_bordo_count}`
-                        : `${scanSecondsLeft}s`}
-                  </span>
+                  {isHandsFreeActive && openTrip ? (
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "camera-aboard-btn")}
+                      disabled={handsFreeSubmitting}
+                      title="Ver lista de passageiros a bordo"
+                      onClick={() => void openDriverMenu()}
+                    >
+                      <strong>{openTrip.a_bordo_count}</strong>
+                      <span>a bordo ▾</span>
+                    </button>
+                  ) : (
+                    <span className={cx(styles, commonStyles, "camera-countdown")}>
+                      {isRegisterCapture ? `${registerSamples.length}/${TOTAL_REGISTER_POSES}` : `${scanSecondsLeft}s`}
+                    </span>
+                  )}
                 </div>
 
                 <div className={cx(styles, commonStyles, "camera-hud-bottom")}>
@@ -2240,11 +2259,23 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         {screen === "MENU_MOTORISTA" && openTrip && (
           <div className={cx(styles, commonStyles, "flow-panel")}>
             <div className={cx(styles, commonStyles, "flow-card")}>
-              <div>
-                <h2>Menu do motorista · {openTrip.a_bordo_count} a bordo</h2>
-                <p>
-                  {openTrip.nome_rota ?? "Viagem atual"} · iniciada às {formatTimeHHMM(openTrip.iniciada_em)}
-                </p>
+              <div className={cx(styles, commonStyles, "aboard-header-row")}>
+                <div>
+                  <h2>A bordo agora · {openTrip.a_bordo_count}</h2>
+                  <p>
+                    {openTrip.nome_rota ?? "Viagem atual"} · iniciada às {formatTimeHHMM(openTrip.iniciada_em)}
+                  </p>
+                </div>
+                {isOnline && (openTrip.id_viagem ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "aboard-refresh-btn")}
+                    disabled={loadingABordo}
+                    onClick={() => void openDriverMenu()}
+                  >
+                    {loadingABordo ? "Atualizando..." : "Atualizar"}
+                  </button>
+                )}
               </div>
 
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
@@ -2264,6 +2295,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       <div>
                         <strong>{item.nome_completo}</strong>
                         <small>
+                          {item.setor_trabalho ? `${item.setor_trabalho} · ` : ""}
                           {item.matricula} · {formatTimeHHMM(item.embarque_em)}
                         </small>
                       </div>

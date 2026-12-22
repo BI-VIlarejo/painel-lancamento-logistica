@@ -16,6 +16,8 @@ import type {
   OnibusConviteGestorEmitido,
   OnibusGestaoCloseTripRequest,
   OnibusGestaoOpenTripRequest,
+  OnibusIndicadorEmbarqueFilters,
+  OnibusIndicadorEmbarquePage,
   OnibusIndicadoresFilters,
   OnibusIndicadoresResponse,
   OnibusMetricasFilters,
@@ -1377,6 +1379,58 @@ export const onibusDemoApi = {
       total: 0,
       limit: filters.limit ?? 50,
       offset: filters.offset ?? 0,
+    };
+  },
+
+  async listIndicadoresEmbarques(
+    filters: OnibusIndicadorEmbarqueFilters = {},
+  ): Promise<OnibusIndicadorEmbarquePage> {
+    await pause();
+    const state = readState();
+    const limit = filters.limit ?? 50;
+    const offset = filters.offset ?? 0;
+    const term = (filters.busca ?? "").trim().toLowerCase();
+    const route = filters.id_rota ? state.rotas.find((r) => r.id_rota === filters.id_rota) : state.rotas[0];
+    const vehicle = state.veiculos[0];
+    const driver = state.pessoas.find((p) => p.eh_motorista);
+    const items = state.pessoas
+      .filter((p) => p.ativo && p.eh_passageiro)
+      .filter((p) => (filters.id_pessoa ? p.id_pessoa === filters.id_pessoa : true))
+      .filter(
+        (p) =>
+          !term
+          || p.nome_completo.toLowerCase().includes(term)
+          || p.matricula.toLowerCase().includes(term)
+          || (p.setor_trabalho ?? "").toLowerCase().includes(term),
+      )
+      .map((p) => ({
+        codigo_embarque: generateUuid(),
+        codigo_viagem: generateUuid(),
+        id_pessoa: p.id_pessoa,
+        nome_completo: p.nome_completo,
+        matricula: p.matricula,
+        setor_trabalho: p.setor_trabalho,
+        nome_veiculo: vehicle?.nome ?? "Ônibus 01",
+        placa_veiculo: vehicle?.placa ?? null,
+        nome_rota: filters.sem_rota ? null : (route?.nome ?? null),
+        sentido: filters.sentido ?? "ENTRADA",
+        nome_motorista: driver?.nome_completo ?? null,
+        embarque_em: new Date().toISOString(),
+        saida_em: null,
+        modo_saida: null,
+        origem: p.biometria_situacao === "CADASTRADA" ? "FACIAL" : "MANUAL_SUPERVISAO",
+        motivo_manual: p.biometria_situacao === "CADASTRADA" ? null : "SEM_BIOMETRIA",
+        registrado_offline: false,
+        sem_localizacao: false,
+        id_evidencia: null,
+        evidencia_disponivel: false,
+      }));
+    return {
+      items: items.slice(offset, offset + limit),
+      total: items.length,
+      colaboradores_distintos: items.length,
+      limit,
+      offset,
     };
   },
 

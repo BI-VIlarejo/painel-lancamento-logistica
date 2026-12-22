@@ -382,6 +382,7 @@ export type OnibusTerminalABordoItem = {
   id_pessoa: number;
   nome_completo: string;
   matricula: string;
+  setor_trabalho?: string | null;
   embarque_em: string;
   origem: string;
   registrado_offline: boolean;
@@ -868,6 +869,49 @@ export type OnibusIndicadoresFilters = {
   id_rota?: number;
   sentido?: OnibusSentido;
   id_pessoa?: number;
+};
+
+export type OnibusIndicadorEmbarqueItem = {
+  codigo_embarque: string;
+  codigo_viagem: string;
+  id_pessoa: number;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  nome_veiculo: string;
+  placa_veiculo: string | null;
+  nome_rota: string | null;
+  sentido: OnibusSentido;
+  nome_motorista: string | null;
+  embarque_em: string;
+  saida_em: string | null;
+  modo_saida: string | null;
+  origem: string;
+  motivo_manual: string | null;
+  registrado_offline: boolean;
+  sem_localizacao: boolean;
+  id_evidencia: number | null;
+  evidencia_disponivel: boolean;
+};
+
+export type OnibusIndicadorEmbarquePage = {
+  items: OnibusIndicadorEmbarqueItem[];
+  total: number;
+  colaboradores_distintos: number;
+  limit: number;
+  offset: number;
+};
+
+export type OnibusIndicadorEmbarqueFilters = {
+  de?: string;
+  ate?: string;
+  id_rota?: number;
+  sem_rota?: boolean;
+  sentido?: OnibusSentido;
+  id_pessoa?: number;
+  busca?: string;
+  limit?: number;
+  offset?: number;
 };
 
 export type OnibusContagemMotivoItem = {

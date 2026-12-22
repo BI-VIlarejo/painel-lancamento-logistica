@@ -19,6 +19,8 @@ import type {
   OnibusConviteGestorEmitido,
   OnibusGestaoCloseTripRequest,
   OnibusGestaoOpenTripRequest,
+  OnibusIndicadorEmbarqueFilters,
+  OnibusIndicadorEmbarquePage,
   OnibusIndicadoresFilters,
   OnibusIndicadoresResponse,
   OnibusMetricasFilters,
@@ -367,6 +369,25 @@ export const onibusApi = {
         id_rota: filters.id_rota,
         sentido: filters.sentido,
         id_pessoa: filters.id_pessoa,
+      }),
+    );
+  },
+
+  listIndicadoresEmbarques(
+    filters: OnibusIndicadorEmbarqueFilters = {},
+  ): Promise<OnibusIndicadorEmbarquePage> {
+    if (isDemoMode) return onibusDemoApi.listIndicadoresEmbarques(filters);
+    return apiRequest<OnibusIndicadorEmbarquePage>(
+      withQuery("/onibus/indicadores/embarques", {
+        de: filters.de,
+        ate: filters.ate,
+        id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
+        sentido: filters.sentido,
+        id_pessoa: filters.id_pessoa,
+        busca: filters.busca?.trim() || undefined,
+        limit: filters.limit,
+        offset: filters.offset,
       }),
     );
   },

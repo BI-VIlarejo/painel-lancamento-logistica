@@ -17,6 +17,7 @@ import {
   formatOrigemEmbarque,
   onibusApi,
 } from "../api";
+import { PessoasABordoPanel } from "../components/PessoasABordoPanel";
 import type { OnibusPainelResponse } from "../types";
 
 type Props = {
@@ -202,11 +203,19 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
         </div>
       </section>
 
+      {openTrips.length > 0 && (
+        <PessoasABordoPanel
+          trips={openTrips}
+          atualizadoEm={painel?.atualizado_em}
+          onNavigate={onNavigate}
+        />
+      )}
+
       <section className={cx(styles, commonStyles, "panel")} aria-labelledby="agora-viagens-title">
         <div className={cx(styles, commonStyles, "panel-toolbar")}>
           <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
             <h2 id="agora-viagens-title">Viagens em andamento</h2>
-            <p>Expanda um card para conferir quem está a bordo agora ou abra o detalhe completo da viagem.</p>
+            <p>Lista detalhada separada por ônibus ativo, com rota, motorista e status do terminal.</p>
           </div>
           <div className={cx(styles, commonStyles, "toolbar-actions")}>
             {canAdmin && (
@@ -231,7 +240,7 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
         ) : (
           <div className={cx(styles, commonStyles, "trip-card-list")}>
             {openTrips.map((trip) => {
-              const expanded = expandedTrips[trip.id_viagem] ?? openTrips.length === 1;
+              const expanded = expandedTrips[trip.id_viagem] ?? true;
               return (
                 <article className={cx(styles, commonStyles, "trip-card")} key={trip.codigo_viagem}>
                   <div className={cx(styles, commonStyles, "trip-card-header")}>

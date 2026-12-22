@@ -26,14 +26,29 @@ import {
   todayIsoBr,
 } from "../api";
 import { EvidenciaModal, type EvidenciaPreviewTarget } from "../components/EvidenciaViewer";
+import { OnibusKpiGrid, type OnibusKpiItem, type OnibusKpiTone } from "../components/OnibusKpiGrid";
+import { PessoasABordoPanel } from "../components/PessoasABordoPanel";
 import type {
+  OnibusIndicadorEmbarquePage,
   OnibusIndicadoresResponse,
+  OnibusPainelResponse,
   OnibusPessoa,
   OnibusPessoaEmbarquePage,
   OnibusPessoaUsoSort,
   OnibusRota,
   OnibusSentido,
 } from "../types";
+
+type DrilldownTarget = {
+  title: string;
+  subtitle: string;
+  de: string;
+  ate: string;
+  id_rota?: number;
+  sem_rota?: boolean;
+};
+
+const DRILLDOWN_PAGE_SIZE = 50;
 
 type Props = {
   canExport: boolean;
@@ -57,6 +72,12 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
   const [notice, setNotice] = useState("");
   const [exportingKind, setExportingKind] = useState<"indicadores" | "uso" | null>(null);
 
+  // Situação ao vivo isolada: falha aqui nunca derruba os indicadores históricos.
+  const [livePainel, setLivePainel] = useState<OnibusPainelResponse | null>(null);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [liveRefreshing, setLiveRefreshing] = useState(false);
+  const [liveError, setLiveError] = useState("");
+
   // Filtro/ordenação local da tabela "Viagens por colaborador"
   const [colabSearch, setColabSearch] = useState("");
   const [colabSort, setColabSort] = useState<OnibusPessoaUsoSort>("viagens_desc");
@@ -67,6 +88,15 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
+
+  // Modal de drill-down nominal por dia ou rota
+  const [drilldownTarget, setDrilldownTarget] = useState<DrilldownTarget | null>(null);
+  const [drilldownSearchInput, setDrilldownSearchInput] = useState("");
+  const [drilldownSearchQuery, setDrilldownSearchQuery] = useState("");
+  const [drilldownOffset, setDrilldownOffset] = useState(0);
+  const [drilldownData, setDrilldownData] = useState<OnibusIndicadorEmbarquePage | null>(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const [drilldownError, setDrilldownError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -124,6 +154,91 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
   useEffect(() => {
     void loadIndicadores();
   }, [loadIndicadores]);
+
+  const loadLivePainel = useCallback(async (isInitial = false) => {
+    if (isInitial) {
+      setLiveLoading(true);
+    } else {
+      setLiveRefreshing(true);
+    }
+    setLiveError("");
+    try {
+      const painel = await onibusApi.getPainel();
+      setLivePainel(painel);
+    } catch (err: unknown) {
+      setLiveError(messageFromApiError(err));
+    } finally {
+      setLiveLoading(false);
+      setLiveRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLivePainel(true);
+  }, [loadLivePainel]);
+
+  // Debounce da busca dentro do modal de drill-down nominal
+  useEffect(() => {
+    const timerId = window.setTimeout(() => {
+      setDrilldownSearchQuery(drilldownSearchInput.trim());
+      setDrilldownOffset(0);
+    }, 250);
+    return () => window.clearTimeout(timerId);
+  }, [drilldownSearchInput]);
+
+  useEffect(() => {
+    if (!drilldownTarget) {
+      setDrilldownData(null);
+      setDrilldownError("");
+      setDrilldownLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDrilldownLoading(true);
+    setDrilldownError("");
+    void onibusApi
+      .listIndicadoresEmbarques({
+        de: drilldownTarget.de,
+        ate: drilldownTarget.ate,
+        id_rota: drilldownTarget.id_rota,
+        sem_rota: drilldownTarget.sem_rota,
+        sentido: (sentido || undefined) as OnibusSentido | undefined,
+        id_pessoa: idPessoa ? Number(idPessoa) : undefined,
+        busca: drilldownSearchQuery || undefined,
+        limit: DRILLDOWN_PAGE_SIZE,
+        offset: drilldownOffset,
+      })
+      .then((page) => {
+        if (!cancelled) setDrilldownData(page);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setDrilldownError(messageFromApiError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setDrilldownLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drilldownTarget, sentido, idPessoa, drilldownSearchQuery, drilldownOffset]);
+
+  const openDrilldown = (target: DrilldownTarget) => {
+    setDrilldownSearchInput("");
+    setDrilldownSearchQuery("");
+    setDrilldownOffset(0);
+    setDrilldownTarget(target);
+  };
+
+  useEffect(() => {
+    if (!drilldownTarget && historyTargetId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || photoTarget) return;
+      if (drilldownTarget) setDrilldownTarget(null);
+      else if (historyTargetId !== null) setHistoryTargetId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drilldownTarget, historyTargetId, photoTarget]);
 
   useEffect(() => {
     if (historyTargetId === null) {
@@ -236,6 +351,107 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
     });
     return sorted;
   }, [data, colabSearch, colabSort]);
+
+  const kpiItems = useMemo<OnibusKpiItem[]>(() => {
+    if (!data) return [];
+    const totalEmbarques = data.embarques.total;
+    const facialTone: OnibusKpiTone =
+      totalEmbarques === 0
+        ? "neutral"
+        : data.embarques.taxa_facial_percentual >= 85
+          ? "ok"
+          : data.embarques.taxa_facial_percentual >= 65
+            ? "warn"
+            : "danger";
+
+    const coverageTone: OnibusKpiTone =
+      data.cadastrados.total_ativos === 0
+        ? "neutral"
+        : data.cadastrados.cobertura_percentual >= 90
+          ? "ok"
+          : data.cadastrados.cobertura_percentual >= 70
+            ? "warn"
+            : "danger";
+
+    const adesaoPct =
+      data.cadastrados.total_ativos > 0
+        ? Math.round((data.embarques.colaboradores_distintos_periodo / data.cadastrados.total_ativos) * 1000) / 10
+        : 0;
+
+    const tripsTone: OnibusKpiTone =
+      data.viagens.abertas_no_periodo > 0
+        ? "info"
+        : data.viagens.fechadas_automaticamente > 0
+          ? "warn"
+          : data.viagens.total_feitas > 0
+            ? "ok"
+            : "neutral";
+
+    const tripsBadge =
+      data.viagens.abertas_no_periodo > 0
+        ? `${data.viagens.abertas_no_periodo} em andamento`
+        : data.viagens.fechadas_automaticamente > 0
+          ? `${data.viagens.fechadas_automaticamente} auto (90 min)`
+          : data.viagens.total_feitas > 0
+            ? "Encerradas no app"
+            : "Sem viagens";
+
+    const kmNum = Number(data.km_total) || 0;
+    const avgKmPerTrip = data.viagens.total_feitas > 0 ? kmNum / data.viagens.total_feitas : 0;
+
+    return [
+      {
+        id: "embarques",
+        label: "Total de embarques",
+        value: totalEmbarques.toLocaleString("pt-BR"),
+        badge: totalEmbarques > 0 ? `${data.embarques.taxa_facial_percentual}% facial` : "Sem registros",
+        tone: facialTone,
+        progressPct: totalEmbarques > 0 ? data.embarques.taxa_facial_percentual : 0,
+        hint: `${data.embarques.faciais} faciais · ${data.embarques.manuais} manuais no período`,
+      },
+      {
+        id: "cobertura",
+        label: "Cobertura biométrica",
+        value: `${data.cadastrados.cobertura_percentual}%`,
+        badge: `${data.cadastrados.com_biometria}/${data.cadastrados.total_ativos} ativos`,
+        tone: coverageTone,
+        progressPct: data.cadastrados.cobertura_percentual,
+        hint: `${data.cadastrados.sem_biometria_pendente} pendentes · ${data.cadastrados.sem_biometria_recusada} recusas LGPD`,
+      },
+      {
+        id: "colaboradores-dia",
+        label: "Colaboradores / dia",
+        value: data.embarques.media_colaboradores_por_dia.toLocaleString("pt-BR", { maximumFractionDigits: 1 }),
+        badge: data.cadastrados.total_ativos > 0 ? `${adesaoPct.toLocaleString("pt-BR")}% da base` : undefined,
+        tone: data.embarques.colaboradores_distintos_periodo > 0 ? "info" : "neutral",
+        hint: `${data.embarques.colaboradores_distintos_periodo} distintos no período · média ${data.embarques.media_viagens_por_colaborador.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} viagens/pessoa`,
+      },
+      {
+        id: "viagens",
+        label: "Viagens realizadas",
+        value: data.viagens.total_feitas.toLocaleString("pt-BR"),
+        badge: tripsBadge,
+        tone: tripsTone,
+        hint: `${data.viagens.encerradas_motorista} motorista · ${data.viagens.encerradas_gestao} gestão · ${data.viagens.fechadas_automaticamente} auto`,
+      },
+      {
+        id: "ocupacao",
+        label: "Ocupação média / viagem",
+        value: data.embarques.ocupacao_media_por_viagem.toLocaleString("pt-BR", { maximumFractionDigits: 1 }),
+        badge: `${data.por_rota.length} ${data.por_rota.length === 1 ? "rota" : "rotas"}`,
+        tone: data.embarques.ocupacao_media_por_viagem > 0 ? "info" : "neutral",
+        hint: `${data.por_dia.length} ${data.por_dia.length === 1 ? "dia" : "dias"} com movimentação registrada`,
+      },
+      {
+        id: "km-total",
+        label: "KM total das rotas",
+        value: formatKm(data.km_total),
+        badge: data.viagens.total_feitas > 0 ? `~${formatKm(avgKmPerTrip)} / viagem` : "Sem viagens",
+        tone: "neutral",
+        hint: "Distância planejada acumulada nas viagens encerradas do período",
+      },
+    ];
+  }, [data]);
 
   return (
     <div className={cx(styles, commonStyles, "onibus-page")}>
@@ -375,47 +591,21 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         <LoadingState label="Calculando indicadores do Controle do Ônibus..." />
       ) : data ? (
         <>
-          <section className={cx(styles, commonStyles, "summary-strip")} aria-label="Indicadores principais">
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Colaboradores cadastrados</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {data.cadastrados.total_ativos}
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {data.cadastrados.com_biometria} com biometria ({data.cadastrados.cobertura_percentual}%) ·{" "}
-                {data.cadastrados.sem_biometria_pendente + data.cadastrados.sem_biometria_recusada} sem
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Viagens feitas</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {data.viagens.total_feitas}
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {data.viagens.encerradas_motorista} motorista · {data.viagens.encerradas_gestao} gestão ·{" "}
-                {data.viagens.fechadas_automaticamente} auto
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Colaboradores / dia</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {data.embarques.media_colaboradores_por_dia.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {data.embarques.colaboradores_distintos_periodo} distintos · média{" "}
-                {data.embarques.media_viagens_por_colaborador.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}{" "}
-                viagens/pessoa
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>KM total das rotas</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>{formatKm(data.km_total)}</strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {data.embarques.total} embarques ({data.embarques.taxa_facial_percentual}% facial) · ocup. média{" "}
-                {data.embarques.ocupacao_media_por_viagem.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}
-              </span>
-            </div>
-          </section>
+          <OnibusKpiGrid items={kpiItems} ariaLabel="Indicadores principais do Controle do Ônibus" />
+
+          <PessoasABordoPanel
+            trips={livePainel?.viagens_abertas ?? []}
+            atualizadoEm={livePainel?.atualizado_em}
+            onNavigate={onNavigate}
+            title="No ônibus neste momento"
+            subtitle="Passageiros embarcados agora nas viagens em andamento (independente do filtro de período acima)."
+            compactEmpty
+            loading={liveLoading}
+            error={liveError}
+            refreshing={liveRefreshing}
+            onRefresh={() => void loadLivePainel(false)}
+            showGoToAgoraLink
+          />
 
           {/* Cobertura biométrica + Lista de quem ainda está sem biometria */}
           <div className={cx(styles, commonStyles, "analytics-two-col")}>
@@ -554,7 +744,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
             <div className={cx(styles, commonStyles, "panel-toolbar")}>
               <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
                 <h2>Evolução por dia</h2>
-                <p>Viagens concluídas, colaboradores distintos no dia, embarques por origem e KM rodado.</p>
+                <p>Viagens concluídas, colaboradores distintos no dia, embarques por origem e KM rodado. Clique em "Ver pessoas" para listar quem embarcou naquele dia.</p>
               </div>
             </div>
             {data.por_dia.length === 0 ? (
@@ -572,6 +762,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                       <th>Colaboradores distintos no dia</th>
                       <th>Embarques (facial / manual)</th>
                       <th style={{ textAlign: "right" }}>KM no dia</th>
+                      <th style={{ textAlign: "right" }}>Pessoas</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -607,6 +798,24 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                           <td data-label="KM no dia" className={cx(styles, commonStyles, "table-cell-right")}>
                             <strong>{formatKm(row.km_total)}</strong>
                           </td>
+                          <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
+                            <button
+                              type="button"
+                              className={cx(styles, commonStyles, "table-action")}
+                              disabled={row.embarques === 0}
+                              onClick={() =>
+                                openDrilldown({
+                                  title: `Pessoas no ônibus em ${formatIsoDateBr(row.data)}`,
+                                  subtitle: `${row.colaboradores_distintos} colaborador(es) distintos · ${row.embarques} embarque(s) no dia`,
+                                  de: row.data,
+                                  ate: row.data,
+                                  id_rota: idRota ? Number(idRota) : undefined,
+                                })
+                              }
+                            >
+                              Ver pessoas →
+                            </button>
+                          </td>
                         </tr>
                       );
                     })}
@@ -621,7 +830,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
             <div className={cx(styles, commonStyles, "panel-toolbar")}>
               <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
                 <h2>Desempenho por rota e horário</h2>
-                <p>Ocupação média por viagem, pessoas atendidas e KM total planejado por rota.</p>
+                <p>Ocupação média por viagem, pessoas atendidas e KM total planejado por rota. Clique em "Ver pessoas" para listar quem embarcou na rota.</p>
               </div>
             </div>
             {data.por_rota.length === 0 ? (
@@ -639,6 +848,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                       <th>Distintos</th>
                       <th>Ocupação média</th>
                       <th>KM total</th>
+                      <th style={{ textAlign: "right" }}>Pessoas</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -667,6 +877,25 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                                 <div className={cx(styles, commonStyles, "bar-fill")} style={{ width: `${kmPct}%` }} />
                               </div>
                             </div>
+                          </td>
+                          <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
+                            <button
+                              type="button"
+                              className={cx(styles, commonStyles, "table-action")}
+                              disabled={row.embarques === 0}
+                              onClick={() =>
+                                openDrilldown({
+                                  title: `Pessoas na rota ${row.nome_rota}`,
+                                  subtitle: `${formatIsoDateBr(data.periodo_de)} a ${formatIsoDateBr(data.periodo_ate)}${row.horario_previsto ? ` · Horário ${row.horario_previsto}` : ""}`,
+                                  de: data.periodo_de,
+                                  ate: data.periodo_ate,
+                                  id_rota: row.id_rota ?? undefined,
+                                  sem_rota: row.id_rota === null,
+                                })
+                              }
+                            >
+                              Ver pessoas →
+                            </button>
                           </td>
                         </tr>
                       );
@@ -777,6 +1006,207 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
           </section>
         </>
       ) : null}
+
+      {/* Modal Drill-down Nominal por Dia ou Rota */}
+      {drilldownTarget && (
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drilldown-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrilldownTarget(null);
+          }}
+        >
+          <div className={cx(styles, commonStyles, "modal-card modal-card-wide")}>
+            <div className={cx(styles, commonStyles, "modal-header")}>
+              <div>
+                <p className={cx(styles, commonStyles, "modal-kicker")}>Detalhamento nominal</p>
+                <h2 id="drilldown-modal-title">{drilldownTarget.title}</h2>
+                <span className={cx(styles, commonStyles, "subtext")}>
+                  {drilldownData
+                    ? `${drilldownData.colaboradores_distintos} colaborador(es) distintos · ${drilldownData.total} embarque(s)`
+                    : drilldownTarget.subtitle}
+                </span>
+              </div>
+              <button
+                className={cx(styles, commonStyles, "modal-close")}
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setDrilldownTarget(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className={cx(styles, commonStyles, "modal-body")}>
+              <div className={cx(styles, commonStyles, "filter-bar")}>
+                <div className={cx(styles, commonStyles, "filter-group")}>
+                  <div className={cx(styles, commonStyles, "search-box")}>
+                    <input
+                      type="search"
+                      placeholder="Buscar por nome, matrícula ou setor..."
+                      value={drilldownSearchInput}
+                      onChange={(e) => setDrilldownSearchInput(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {drilldownData && drilldownData.total > 0 && (
+                  <span className={cx(styles, commonStyles, "subtext")}>
+                    Mostrando {drilldownOffset + 1}–{Math.min(drilldownOffset + drilldownData.items.length, drilldownData.total)} de{" "}
+                    <strong>{drilldownData.total}</strong>
+                  </span>
+                )}
+              </div>
+
+              {drilldownLoading ? (
+                <LoadingState label="Carregando lista nominal de embarques..." />
+              ) : drilldownError ? (
+                <div className={cx(styles, commonStyles, "alert alert-error")} role="alert">
+                  {drilldownError}
+                </div>
+              ) : !drilldownData || drilldownData.items.length === 0 ? (
+                <div className={cx(styles, commonStyles, "empty-state")}>
+                  <h3>Nenhum embarque encontrado</h3>
+                  <p>
+                    {drilldownSearchQuery
+                      ? "Tente limpar ou alterar o texto de busca."
+                      : "Não há embarques registrados para este recorte."}
+                  </p>
+                </div>
+              ) : (
+                <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
+                  <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
+                    <thead>
+                      <tr>
+                        <th>Colaborador</th>
+                        <th>Setor</th>
+                        <th>Ônibus / Rota</th>
+                        <th>Entrada / Saída</th>
+                        <th>Registro</th>
+                        <th style={{ textAlign: "right" }}>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {drilldownData.items.map((emb) => (
+                        <tr key={emb.codigo_embarque}>
+                          <td data-label="Colaborador">
+                            <strong>{emb.nome_completo}</strong>
+                            <span className={cx(styles, commonStyles, "subtext mono")}>{emb.matricula}</span>
+                          </td>
+                          <td data-label="Setor">
+                            <span>{emb.setor_trabalho ?? "—"}</span>
+                          </td>
+                          <td data-label="Ônibus / Rota">
+                            <strong>
+                              {emb.nome_veiculo}
+                              {emb.placa_veiculo ? ` (${emb.placa_veiculo})` : ""}
+                            </strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {emb.nome_rota ?? "Sem rota"} · {emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                              {emb.nome_motorista ? ` · Mot.: ${emb.nome_motorista}` : ""}
+                            </span>
+                          </td>
+                          <td data-label="Entrada / Saída">
+                            <strong>{formatApiDateTime(emb.embarque_em)}</strong>
+                            <span className={cx(styles, commonStyles, "subtext")}>
+                              {emb.saida_em
+                                ? `Saída ${formatApiTime(emb.saida_em)} (${formatModoSaida(emb.modo_saida)})`
+                                : "A bordo"}
+                            </span>
+                          </td>
+                          <td data-label="Registro">
+                            <div className={cx(styles, commonStyles, "tag-row")}>
+                              <span
+                                className={cx(
+                                  styles,
+                                  commonStyles,
+                                  `tag ${emb.origem === "FACIAL" ? "tag-active" : "tag-warning"}`,
+                                )}
+                              >
+                                {formatOrigemEmbarque(emb.origem)}
+                              </span>
+                              {emb.motivo_manual && (
+                                <span className={cx(styles, commonStyles, "tag tag-inactive")}>
+                                  {formatMotivoManual(emb.motivo_manual)}
+                                </span>
+                              )}
+                              {emb.registrado_offline && (
+                                <span className={cx(styles, commonStyles, "tag tag-blue")}>Offline</span>
+                              )}
+                              {emb.sem_localizacao && (
+                                <span className={cx(styles, commonStyles, "tag tag-inactive")}>Sem GPS</span>
+                              )}
+                            </div>
+                          </td>
+                          <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
+                            <div className={cx(styles, commonStyles, "row-actions")}>
+                              {emb.id_evidencia && emb.evidencia_disponivel && (
+                                <button
+                                  className={cx(styles, commonStyles, "table-action")}
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoTarget({
+                                      idEvidencia: emb.id_evidencia!,
+                                      titulo: `${emb.nome_completo} (${emb.matricula})`,
+                                      subtitulo: `${formatApiDateTime(emb.embarque_em)} · ${emb.nome_veiculo}`,
+                                    })
+                                  }
+                                >
+                                  Ver foto
+                                </button>
+                              )}
+                              <button
+                                className={cx(styles, commonStyles, "table-action")}
+                                type="button"
+                                onClick={() => {
+                                  setDrilldownTarget(null);
+                                  onNavigate(`/rh/onibus/viagens/${emb.codigo_viagem}`);
+                                }}
+                              >
+                                Viagem →
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className={cx(styles, commonStyles, "modal-actions")}>
+                {drilldownData && drilldownData.total > DRILLDOWN_PAGE_SIZE && (
+                  <div className={cx(styles, commonStyles, "row-actions")}>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      disabled={drilldownOffset === 0 || drilldownLoading}
+                      onClick={() => setDrilldownOffset((prev) => Math.max(0, prev - DRILLDOWN_PAGE_SIZE))}
+                    >
+                      ← Anterior
+                    </button>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      disabled={drilldownOffset + DRILLDOWN_PAGE_SIZE >= drilldownData.total || drilldownLoading}
+                      onClick={() => setDrilldownOffset((prev) => prev + DRILLDOWN_PAGE_SIZE)}
+                    >
+                      Próxima →
+                    </button>
+                  </div>
+                )}
+                <button
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  type="button"
+                  onClick={() => setDrilldownTarget(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Histórico Individual do Colaborador */}
       {historyTargetId !== null && (
