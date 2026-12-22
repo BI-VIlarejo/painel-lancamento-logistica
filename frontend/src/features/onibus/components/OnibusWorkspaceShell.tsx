@@ -108,57 +108,67 @@ export function OnibusWorkspaceShell({
           ))}
         </div>
 
-        {isRelatorios && canView && (
-          <div className={cx(styles, commonStyles, "hub-subtabs")}>
-            <div className={cx(styles, commonStyles, "status-switch")} role="tablist" aria-label="Tipo de relatório">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={path === "/rh/onibus/indicadores"}
-                className={path === "/rh/onibus/indicadores" ? cx(styles, commonStyles, "status-switch-active") : undefined}
-                onClick={() => onNavigate("/rh/onibus/indicadores")}
-              >
-                Indicadores e uso por colaborador
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={path === "/rh/onibus/reconhecimento"}
-                className={path === "/rh/onibus/reconhecimento" ? cx(styles, commonStyles, "status-switch-active") : undefined}
-                onClick={() => onNavigate("/rh/onibus/reconhecimento")}
-              >
-                Reconhecimento e recusas
-              </button>
-            </div>
-          </div>
-        )}
-
-        {isCadastros && (canView || canAdmin) && (
-          <div className={cx(styles, commonStyles, "hub-subtabs")}>
-            <div className={cx(styles, commonStyles, "status-switch")} role="tablist" aria-label="Tipo de cadastro">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={path === "/rh/onibus/pessoas"}
-                className={path === "/rh/onibus/pessoas" ? cx(styles, commonStyles, "status-switch-active") : undefined}
-                onClick={() => onNavigate("/rh/onibus/pessoas")}
-              >
-                Colaboradores e biometria
-              </button>
-              {canAdmin && (
+        <div className={cx(styles, commonStyles, "hub-nav-actions")}>
+          {isRelatorios && canView && (
+            <div className={cx(styles, commonStyles, "hub-subtabs")}>
+              <div className={cx(styles, commonStyles, "status-switch")} role="tablist" aria-label="Tipo de relatório">
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={path === "/rh/onibus/cadastros"}
-                  className={path === "/rh/onibus/cadastros" ? cx(styles, commonStyles, "status-switch-active") : undefined}
-                  onClick={() => onNavigate("/rh/onibus/cadastros")}
+                  aria-selected={path === "/rh/onibus/indicadores"}
+                  className={path === "/rh/onibus/indicadores" ? cx(styles, commonStyles, "status-switch-active") : undefined}
+                  onClick={() => onNavigate("/rh/onibus/indicadores")}
                 >
-                  Ônibus, rotas e terminais
+                  Indicadores e uso por colaborador
                 </button>
-              )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={path === "/rh/onibus/reconhecimento"}
+                  className={path === "/rh/onibus/reconhecimento" ? cx(styles, commonStyles, "status-switch-active") : undefined}
+                  onClick={() => onNavigate("/rh/onibus/reconhecimento")}
+                >
+                  Reconhecimento e recusas
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+
+          {isCadastros && (canView || canAdmin) && (
+            <div className={cx(styles, commonStyles, "hub-subtabs")}>
+              <div className={cx(styles, commonStyles, "status-switch")} role="tablist" aria-label="Tipo de cadastro">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={path === "/rh/onibus/pessoas"}
+                  className={path === "/rh/onibus/pessoas" ? cx(styles, commonStyles, "status-switch-active") : undefined}
+                  onClick={() => onNavigate("/rh/onibus/pessoas")}
+                >
+                  Colaboradores e biometria
+                </button>
+                {canAdmin && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={path === "/rh/onibus/cadastros"}
+                    className={path === "/rh/onibus/cadastros" ? cx(styles, commonStyles, "status-switch-active") : undefined}
+                    onClick={() => onNavigate("/rh/onibus/cadastros")}
+                  >
+                    Ônibus, rotas e terminais
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <a
+            href="/onibus/terminal"
+            className={cx(styles, commonStyles, "hub-terminal-link")}
+            title="Abrir o aplicativo embarcado do motorista (/onibus/terminal)"
+          >
+            App do motorista ↗
+          </a>
+        </div>
       </nav>
 
       {children}

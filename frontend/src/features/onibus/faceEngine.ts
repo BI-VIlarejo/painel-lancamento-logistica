@@ -583,7 +583,7 @@ export async function analyzeVideoFrame(
 
   const clippedRawFrame =
     box.minX < 0.015 || box.maxX > 0.985 || box.minY < 0.015 || box.maxY > 0.985;
-  if (screenHeightRatio > 0.78 || screenWidthRatio > 0.88 || clippedRawFrame) {
+  if (screenHeightRatio > 0.84 || screenWidthRatio > 0.92 || clippedRawFrame) {
     return {
       status: "ROSTO_PERTO",
       message: "Afaste um pouco o rosto da câmera.",
@@ -596,7 +596,7 @@ export async function analyzeVideoFrame(
     };
   }
 
-  if (Math.abs(screenCenterX - 0.5) > 0.20 || Math.abs(screenCenterY - ovalCenterY) > 0.22) {
+  if (Math.abs(screenCenterX - 0.5) > 0.22 || Math.abs(screenCenterY - ovalCenterY) > 0.24) {
     return {
       status: "FORA_DO_CENTRO",
       message: "Centralize o rosto dentro do oval.",

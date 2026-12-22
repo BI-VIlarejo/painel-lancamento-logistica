@@ -753,6 +753,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                     tone={testOvalTone}
                     progress={testing ? testHoldProgress : testResult?.corresponde_a_pessoa ? 1 : 0}
                     flashKey={flashKey}
+                    size="large"
                   />
                   {cameraReady && (
                     <>

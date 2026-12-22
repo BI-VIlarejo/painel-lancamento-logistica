@@ -5,7 +5,7 @@
  * registros manuais, candidatos a recadastro facial e log pesquisável de tentativas.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
@@ -22,6 +22,7 @@ import {
   todayIsoBr,
 } from "../api";
 import { EvidenciaModal, type EvidenciaPreviewTarget } from "../components/EvidenciaViewer";
+import { OnibusKpiGrid, type OnibusKpiItem, type OnibusKpiTone } from "../components/OnibusKpiGrid";
 import type {
   OnibusMetricasReconhecimentoResponse,
   OnibusPendenciaItem,
@@ -137,6 +138,111 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
   const resumo = metrics?.resumo;
   const hasMultipleBuses = veiculos.length > 1;
   const showBusBreakdown = hasMultipleBuses || (metrics?.por_veiculo.length ?? 0) > 1;
+
+  const kpiItems = useMemo<OnibusKpiItem[]>(() => {
+    if (!metrics || !resumo) return [];
+    const totalAttemptsBase = resumo.total_embarques + resumo.total_recusas;
+    const taxaRecusaPct =
+      totalAttemptsBase > 0 ? Math.round((resumo.total_recusas / totalAttemptsBase) * 1000) / 10 : 0;
+
+    const firstTryTone: OnibusKpiTone =
+      totalAttemptsBase === 0
+        ? "neutral"
+        : resumo.taxa_primeira_tentativa_pct >= 90
+          ? "ok"
+          : resumo.taxa_primeira_tentativa_pct >= 75
+            ? "warn"
+            : "danger";
+
+    const facialTone: OnibusKpiTone =
+      resumo.total_embarques === 0
+        ? "neutral"
+        : resumo.taxa_reconhecimento_facial_pct >= 90
+          ? "ok"
+          : resumo.taxa_reconhecimento_facial_pct >= 75
+            ? "warn"
+            : "danger";
+
+    const tempoTone: OnibusKpiTone =
+      resumo.tempo_medio_ms === null
+        ? "neutral"
+        : resumo.tempo_medio_ms <= 2500
+          ? "ok"
+          : resumo.tempo_medio_ms <= 3500
+            ? "warn"
+            : "danger";
+
+    const tempoBadge =
+      resumo.tempo_medio_ms === null
+        ? "Sem leituras"
+        : resumo.tempo_medio_ms <= 2500
+          ? "Rápido"
+          : resumo.tempo_medio_ms <= 3500
+            ? "No limite"
+            : "Lento";
+
+    const recusaTone: OnibusKpiTone =
+      resumo.total_recusas === 0 ? "ok" : taxaRecusaPct <= 10 ? "warn" : "danger";
+
+    const recadastroCount = metrics.falhas_repetidas.length;
+    const recadastroTone: OnibusKpiTone =
+      recadastroCount === 0 ? "ok" : recadastroCount <= 3 ? "warn" : "danger";
+
+    const terminalsOk = resumo.terminais_sem_contato === 0;
+
+    return [
+      {
+        id: "primeira-tentativa",
+        label: "Acerto na 1ª tentativa",
+        value: `${resumo.taxa_primeira_tentativa_pct}%`,
+        badge: `Até 3ª: ${resumo.taxa_ate_terceira_tentativa_pct}%`,
+        tone: firstTryTone,
+        progressPct: totalAttemptsBase > 0 ? resumo.taxa_primeira_tentativa_pct : 0,
+        hint: "Meta operacional: ≥ 90% de reconhecimento já na primeira leitura",
+      },
+      {
+        id: "taxa-facial",
+        label: "Taxa de embarque facial",
+        value: `${resumo.taxa_reconhecimento_facial_pct}%`,
+        badge: `${resumo.embarques_faciais}/${resumo.total_embarques}`,
+        tone: facialTone,
+        progressPct: resumo.total_embarques > 0 ? resumo.taxa_reconhecimento_facial_pct : 0,
+        hint: `${resumo.embarques_faciais} faciais · ${resumo.embarques_manuais} manuais no período`,
+      },
+      {
+        id: "tempo-medio",
+        label: "Tempo médio / pessoa",
+        value: formatDurationMs(resumo.tempo_medio_ms),
+        badge: tempoBadge,
+        tone: tempoTone,
+        hint: "Referência operacional: até 3,00 s por leitura facial",
+      },
+      {
+        id: "recusas",
+        label: "Recusas no período",
+        value: resumo.total_recusas.toLocaleString("pt-BR"),
+        badge: totalAttemptsBase > 0 ? `${taxaRecusaPct.toLocaleString("pt-BR")}% das leituras` : "Sem recusas",
+        tone: recusaTone,
+        hint: `${resumo.recusas_nao_reconhecido} não rec. · ${resumo.recusas_ambiguo} ambíguos · ${resumo.recusas_leituras_divergentes} diverg.`,
+      },
+      {
+        id: "candidatos-recadastro",
+        label: "Candidatos a recadastro",
+        value: recadastroCount.toLocaleString("pt-BR"),
+        badge: recadastroCount === 0 ? "Base saudável" : recadastroCount <= 3 ? "Acompanhar" : "Recadastrar",
+        tone: recadastroTone,
+        hint: "Colaboradores com 2 ou mais falhas/ambiguidades no período",
+      },
+      {
+        id: "saude-terminais",
+        label: "Terminais e fila offline",
+        value: terminalsOk ? "Online" : `${resumo.terminais_sem_contato} sem sinal`,
+        badge: terminalsOk ? "Todos ativos" : "Verificar aparelho",
+        tone: terminalsOk ? "ok" : "danger",
+        hint: `${resumo.registros_offline} embarque(s) sincronizado(s) da fila offline`,
+      },
+    ];
+  }, [metrics, resumo]);
 
   return (
     <div className={cx(styles, commonStyles, "onibus-page")}>
@@ -270,44 +376,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
         <LoadingState label="Calculando métricas técnicas de reconhecimento..." />
       ) : resumo ? (
         <>
-          <section className={cx(styles, commonStyles, "summary-strip")} aria-label="Resumo técnico">
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Acerto na 1ª tentativa</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {resumo.taxa_primeira_tentativa_pct}%
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                Até 3ª tentativa: {resumo.taxa_ate_terceira_tentativa_pct}% · Facial geral: {resumo.taxa_reconhecimento_facial_pct}%
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Tempo médio / pessoa</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {formatDurationMs(resumo.tempo_medio_ms)}
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                Referência operacional: até 3,00 s
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Recusas no período</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>{resumo.total_recusas}</strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {resumo.recusas_nao_reconhecido} não rec. · {resumo.recusas_ambiguo} ambíguos · {resumo.recusas_leituras_divergentes} diverg.
-              </span>
-            </div>
-            <div className={cx(styles, commonStyles, "summary-cell")}>
-              <span className={cx(styles, commonStyles, "summary-label")}>Offline e terminais</span>
-              <strong className={cx(styles, commonStyles, "summary-value")}>
-                {resumo.registros_offline}
-              </strong>
-              <span className={cx(styles, commonStyles, "summary-hint")}>
-                {resumo.terminais_sem_contato === 0
-                  ? "Todos os terminais pareados com contato recente"
-                  : `${resumo.terminais_sem_contato} terminal(is) sem contato`}
-              </span>
-            </div>
-          </section>
+          <OnibusKpiGrid items={kpiItems} ariaLabel="Resumo técnico de reconhecimento facial" />
 
           {/* Pessoas com falhas repetidas (candidatas a recadastro facial) */}
           <section className={cx(styles, commonStyles, "panel")}>

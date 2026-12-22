@@ -12,6 +12,8 @@ import styles from "./FaceOvalOverlay.module.css";
 
 export type OvalVisualTone = "neutral" | "ok" | "warn" | "error";
 
+export type OvalVisualSize = "compact" | "default" | "large";
+
 type Props = {
   tone: OvalVisualTone;
   /** Progresso da trava de estabilidade no intervalo [0, 1]. */
@@ -22,6 +24,8 @@ type Props = {
   flashKey?: number;
   /** Modo compacto reduz levemente o oval e desloca o centro para cima (telas com HUD inferior alto). */
   compact?: boolean;
+  /** Controla o porte do oval (`large` amplia a área útil no reconhecimento facial). */
+  size?: OvalVisualSize;
 };
 
 export function FaceOvalOverlay({
@@ -30,6 +34,7 @@ export function FaceOvalOverlay({
   direction = "FRONT",
   flashKey = 0,
   compact = false,
+  size,
 }: Props) {
   const maskId = useId();
   const [flashing, setFlashing] = useState(false);
@@ -41,11 +46,12 @@ export function FaceOvalOverlay({
     return () => window.clearTimeout(timer);
   }, [flashKey]);
 
+  const resolvedSize: OvalVisualSize = size ?? (compact ? "compact" : "default");
   const clampedProgress = Math.max(0, Math.min(1, progress));
   const cx = 200;
-  const cy = compact ? 222 : 244;
-  const rx = compact ? 114 : 128;
-  const ry = compact ? 152 : 172;
+  const cy = resolvedSize === "compact" ? 224 : resolvedSize === "large" ? 242 : 246;
+  const rx = resolvedSize === "compact" ? 132 : resolvedSize === "large" ? 166 : 142;
+  const ry = resolvedSize === "compact" ? 172 : resolvedSize === "large" ? 212 : 190;
 
   // Caminho elíptico começando às 12h no sentido horário (permite pathLength=100 exato sem rotacionar)
   const ovalPath = [
