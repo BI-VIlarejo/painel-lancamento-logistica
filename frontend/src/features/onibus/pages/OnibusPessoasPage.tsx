@@ -13,6 +13,7 @@ import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { onibusApi, parsePeopleCsv } from "../api";
 import { BiometriaModal } from "../components/BiometriaModal";
+import { ConvitesGestoresModal } from "../components/ConvitesGestoresModal";
 import { PinInput, copyTextSafely, generateSecureNumericPin } from "../components/PinInput";
 import type {
   OnibusBiometriaSituacao,
@@ -94,6 +95,7 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
 
   const [toggleTarget, setToggleTarget] = useState<{ pessoa: OnibusPessoa; nextActive: boolean } | null>(null);
   const [biometryTarget, setBiometryTarget] = useState<OnibusPessoa | null>(null);
+  const [convitesOpen, setConvitesOpen] = useState(false);
 
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvRawText, setCsvRawText] = useState("");
@@ -460,24 +462,33 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
               Ao inativar um cadastro, os templates biométricos vinculados são excluídos fisicamente no banco (LGPD).
             </p>
           </div>
-          {canAdmin && (
-            <div className={cx(styles, commonStyles, "toolbar-actions")}>
-              <button
-                type="button"
-                className={cx(styles, commonStyles, "button button-secondary")}
-                onClick={openCsvModal}
-              >
-                Importar CSV
-              </button>
-              <button
-                type="button"
-                className={cx(styles, commonStyles, "button button-primary")}
-                onClick={openCreateModal}
-              >
-                Nova pessoa
-              </button>
-            </div>
-          )}
+          <div className={cx(styles, commonStyles, "toolbar-actions")}>
+            <button
+              type="button"
+              className={cx(styles, commonStyles, "button button-secondary")}
+              onClick={() => setConvitesOpen(true)}
+            >
+              Links para Gestores
+            </button>
+            {canAdmin && (
+              <>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-secondary")}
+                  onClick={openCsvModal}
+                >
+                  Importar CSV
+                </button>
+                <button
+                  type="button"
+                  className={cx(styles, commonStyles, "button button-primary")}
+                  onClick={openCreateModal}
+                >
+                  Nova pessoa
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <div className={cx(styles, commonStyles, "filter-bar")}>
@@ -1167,6 +1178,16 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
             </div>
           </div>
         </div>
+      )}
+
+      {convitesOpen && (
+        <ConvitesGestoresModal
+          canAdmin={canAdmin}
+          onClose={() => {
+            setConvitesOpen(false);
+            void loadPeople();
+          }}
+        />
       )}
     </div>
   );

@@ -11,6 +11,9 @@ import type {
   OnibusBiometriaTesteRequest,
   OnibusBiometriaTesteResponse,
   OnibusBiometriaUpsertRequest,
+  OnibusConviteGestor,
+  OnibusConviteGestorCreate,
+  OnibusConviteGestorEmitido,
   OnibusGestaoCloseTripRequest,
   OnibusGestaoOpenTripRequest,
   OnibusIndicadoresFilters,
@@ -1526,4 +1529,83 @@ export const onibusDemoApi = {
       falhas_repetidas: [],
     };
   },
+
+  async listConvitesGestor(ativo?: boolean): Promise<OnibusConviteGestor[]> {
+    await pause();
+    return demoConvitesGestor.filter((item) => (ativo === undefined ? true : item.ativo === ativo));
+  },
+
+  async createConviteGestor(payload: OnibusConviteGestorCreate): Promise<OnibusConviteGestorEmitido> {
+    await pause();
+    const state = readState();
+    const rota = payload.id_rota_padrao
+      ? state.rotas.find((item) => item.id_rota === payload.id_rota_padrao)
+      : undefined;
+    const now = new Date().toISOString();
+    const id = demoConviteSeq++;
+    const rawToken = `demo-gestor-${generateUuid()}`;
+    const expiraEm = payload.expira_em_dias
+      ? new Date(Date.now() + payload.expira_em_dias * 86_400_000).toISOString()
+      : null;
+    const convite: OnibusConviteGestor = {
+      id_convite: id,
+      codigo_convite: generateUuid(),
+      nome_gestor: payload.nome_gestor.trim(),
+      setor_trabalho: payload.setor_trabalho?.trim() || null,
+      id_rota_padrao: payload.id_rota_padrao ?? null,
+      nome_rota_padrao: rota?.nome ?? null,
+      ativo: true,
+      expira_em: expiraEm,
+      revogado_em: null,
+      ultimo_uso_em: null,
+      total_cadastros: 0,
+      criado_por_nome: "Analista RH (Demo)",
+      criado_em: now,
+      atualizado_em: now,
+    };
+    demoConvitesGestor = [convite, ...demoConvitesGestor];
+    return {
+      convite,
+      token_acesso: rawToken,
+      caminho_relativo: `/onibus/cadastro?t=${rawToken}`,
+    };
+  },
+
+  async revokeConviteGestor(idConvite: number): Promise<OnibusConviteGestor> {
+    await pause();
+    const now = new Date().toISOString();
+    const target = demoConvitesGestor.find((item) => item.id_convite === idConvite);
+    if (!target) throw new Error("Link de gestor não encontrado.");
+    const updated: OnibusConviteGestor = {
+      ...target,
+      ativo: false,
+      revogado_em: now,
+      atualizado_em: now,
+    };
+    demoConvitesGestor = demoConvitesGestor.map((item) => (item.id_convite === idConvite ? updated : item));
+    return updated;
+  },
+
+  async regenerateConviteGestor(idConvite: number): Promise<OnibusConviteGestorEmitido> {
+    await pause();
+    const now = new Date().toISOString();
+    const target = demoConvitesGestor.find((item) => item.id_convite === idConvite);
+    if (!target) throw new Error("Link de gestor não encontrado.");
+    const rawToken = `demo-gestor-${generateUuid()}`;
+    const updated: OnibusConviteGestor = {
+      ...target,
+      ativo: true,
+      revogado_em: null,
+      atualizado_em: now,
+    };
+    demoConvitesGestor = demoConvitesGestor.map((item) => (item.id_convite === idConvite ? updated : item));
+    return {
+      convite: updated,
+      token_acesso: rawToken,
+      caminho_relativo: `/onibus/cadastro?t=${rawToken}`,
+    };
+  },
 };
+
+let demoConviteSeq = 1;
+let demoConvitesGestor: OnibusConviteGestor[] = [];

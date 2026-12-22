@@ -959,3 +959,68 @@ export type OnibusMetricasFilters = {
   ate?: string;
   id_veiculo?: number;
 };
+
+export type OnibusConviteGestor = {
+  id_convite: number;
+  codigo_convite: string;
+  nome_gestor: string;
+  setor_trabalho: string | null;
+  id_rota_padrao: number | null;
+  nome_rota_padrao: string | null;
+  ativo: boolean;
+  expira_em: string | null;
+  revogado_em: string | null;
+  ultimo_uso_em: string | null;
+  total_cadastros: number;
+  criado_por_nome: string | null;
+  criado_em: string;
+  atualizado_em: string;
+};
+
+export type OnibusConviteGestorCreate = {
+  nome_gestor: string;
+  setor_trabalho?: string | null;
+  id_rota_padrao?: number | null;
+  expira_em_dias?: number | null;
+};
+
+export type OnibusConviteGestorEmitido = {
+  convite: OnibusConviteGestor;
+  token_acesso: string;
+  caminho_relativo: string;
+};
+
+export type OnibusCadastroGestorContext = {
+  nome_gestor: string;
+  setor_trabalho: string | null;
+  setor_travado: boolean;
+  id_rota_padrao: number | null;
+  nome_rota_padrao: string | null;
+  expira_em: string | null;
+  rotas: OnibusTerminalRotaItem[];
+  versao_modelo_facial: string;
+  termo_lgpd_versao_padrao: string;
+};
+
+export type OnibusCadastroGestorPessoaRequest = {
+  nome_completo: string;
+  matricula?: string | null;
+  setor_trabalho?: string | null;
+  id_rota_habitual?: number | null;
+  imagens_base64: string[];
+  qualidade?: number[];
+  versao_modelo: string;
+  termo_lgpd_versao: string;
+};
+
+export type OnibusCadastroGestorPessoaResponse = {
+  id_pessoa: number;
+  codigo_pessoa: string;
+  nome_completo: string;
+  matricula: string;
+  setor_trabalho: string | null;
+  id_rota_habitual: number | null;
+  nome_rota_habitual: string | null;
+  quantidade_templates: number;
+  termo_lgpd_versao: string;
+};

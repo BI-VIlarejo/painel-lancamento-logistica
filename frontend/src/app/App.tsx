@@ -31,6 +31,7 @@ const OnibusCadastrosPage = lazy(() => import("../features/onibus/pages/OnibusCa
 const OnibusPessoasPage = lazy(() => import("../features/onibus/pages/OnibusPessoasPage").then((module) => ({ default: module.OnibusPessoasPage })));
 const OnibusTerminalPairPage = lazy(() => import("../features/onibus/pages/OnibusTerminalPairPage").then((module) => ({ default: module.OnibusTerminalPairPage })));
 const OnibusTerminalPage = lazy(() => import("../features/onibus/pages/OnibusTerminalPage").then((module) => ({ default: module.OnibusTerminalPage })));
+const OnibusGestorCadastroPage = lazy(() => import("../features/onibus/pages/OnibusGestorCadastroPage").then((module) => ({ default: module.OnibusGestorCadastroPage })));
 
 function PortalApp() {
   const { user, permissions, scopes, loading, bootstrapMessage, login, changePassword, resetPassword, logout } = useAuth();
@@ -233,5 +234,22 @@ function PortalApp() {
 }
 
 export function App() {
+  const rawPath = usePathname();
+  const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") || "/" : rawPath;
+
+  useEffect(() => {
+    if (path === "/onibus/cadastro") {
+      document.title = "Cadastro Facial · Vilarejo";
+    }
+  }, [path]);
+
+  if (path === "/onibus/cadastro") {
+    return (
+      <Suspense fallback={<LoadingState label="Abrindo cadastro facial..." />}>
+        <OnibusGestorCadastroPage />
+      </Suspense>
+    );
+  }
+
   return <AuthProvider><PortalApp /></AuthProvider>;
 }

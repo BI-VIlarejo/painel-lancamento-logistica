@@ -14,6 +14,9 @@ import type {
   OnibusBiometriaTesteRequest,
   OnibusBiometriaTesteResponse,
   OnibusBiometriaUpsertRequest,
+  OnibusConviteGestor,
+  OnibusConviteGestorCreate,
+  OnibusConviteGestorEmitido,
   OnibusGestaoCloseTripRequest,
   OnibusGestaoOpenTripRequest,
   OnibusIndicadoresFilters,
@@ -409,6 +412,33 @@ export const onibusApi = {
       }),
     );
   },
+
+  listConvitesGestor(ativo?: boolean): Promise<OnibusConviteGestor[]> {
+    if (isDemoMode) return onibusDemoApi.listConvitesGestor(ativo);
+    return apiRequest<OnibusConviteGestor[]>(withQuery("/onibus/convites-gestor", { ativo }));
+  },
+
+  createConviteGestor(payload: OnibusConviteGestorCreate): Promise<OnibusConviteGestorEmitido> {
+    if (isDemoMode) return onibusDemoApi.createConviteGestor(payload);
+    return apiRequest<OnibusConviteGestorEmitido>("/onibus/convites-gestor", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  revokeConviteGestor(idConvite: number): Promise<OnibusConviteGestor> {
+    if (isDemoMode) return onibusDemoApi.revokeConviteGestor(idConvite);
+    return apiRequest<OnibusConviteGestor>(`/onibus/convites-gestor/${idConvite}/revogar`, {
+      method: "POST",
+    });
+  },
+
+  regenerateConviteGestor(idConvite: number): Promise<OnibusConviteGestorEmitido> {
+    if (isDemoMode) return onibusDemoApi.regenerateConviteGestor(idConvite);
+    return apiRequest<OnibusConviteGestorEmitido>(`/onibus/convites-gestor/${idConvite}/regenerar`, {
+      method: "POST",
+    });
+  },
 };
 
 function parseCsvBool(raw: string | undefined, defaultValue: boolean): boolean {
@@ -672,6 +702,10 @@ export function formatTipoEvento(code: string): string {
     PENDENCIA_DESCARTADA: "Pendência descartada",
     EMBARQUE_FECHADO_NOVO_EMBARQUE: "Saída por novo embarque em outra viagem",
     EVIDENCIA_VISUALIZADA: "Foto de evidência visualizada",
+    PESSOA_CADASTRADA_GESTOR: "Colaborador cadastrado via link do gestor",
+    CONVITE_GESTOR_CRIADO: "Link exclusivo de gestor gerado",
+    CONVITE_GESTOR_REVOGADO: "Link exclusivo de gestor encerrado",
+    CONVITE_GESTOR_REGENERADO: "Link exclusivo de gestor renovado",
   };
   return labels[code] ?? code;
 }
