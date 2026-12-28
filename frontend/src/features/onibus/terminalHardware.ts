@@ -1,7 +1,6 @@
 /**
- * Utilitários de hardware do celular embarcado: áudio WebAudio (compatível com iOS),
- * Screen Wake Lock (mantém a tela acesa durante embarques), leitura de GPS e sugestão
- * automática da rota mais próxima do horário atual.
+ * Utilitários de hardware do celular embarcado: áudio WebAudio (compatível com iOS)
+ * e Screen Wake Lock (mantém a tela acesa durante os embarques).
  */
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -97,67 +96,4 @@ export class TerminalWakeLockController {
       this.sentinel = null;
     }
   }
-}
-
-export type GpsSample = {
-  lat: string;
-  lng: string;
-  precisao_m: string | null;
-  capturedAtMs: number;
-};
-
-export function formatCoord(value: number): string {
-  return value.toFixed(6);
-}
-
-export function requestCurrentGps(timeoutMs = 8000): Promise<GpsSample> {
-  if (!navigator.geolocation) {
-    return Promise.reject(new Error("GPS indisponível neste aparelho."));
-  }
-  return new Promise((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        resolve({
-          lat: formatCoord(position.coords.latitude),
-          lng: formatCoord(position.coords.longitude),
-          precisao_m: Number.isFinite(position.coords.accuracy)
-            ? position.coords.accuracy.toFixed(2)
-            : null,
-          capturedAtMs: Date.now(),
-        });
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          reject(new Error("Permissão de localização negada. Ative o GPS do celular para abrir a viagem."));
-        } else {
-          reject(new Error("Não foi possível obter a localização GPS. Verifique se o GPS está ligado."));
-        }
-      },
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 15_000 },
-    );
-  });
-}
-
-export function suggestClosestRouteId<T extends { id_rota: number; horario_previsto: string | null }>(
-  routes: T[],
-  now = new Date(),
-): number | null {
-  if (routes.length === 0) return null;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  let bestId = routes[0].id_rota;
-  let bestDiff = Number.POSITIVE_INFINITY;
-
-  for (const route of routes) {
-    if (!route.horario_previsto) continue;
-    const [hh, mm] = route.horario_previsto.split(":").map(Number);
-    if (Number.isNaN(hh) || Number.isNaN(mm)) continue;
-    const routeMinutes = hh * 60 + mm;
-    const rawDiff = Math.abs(routeMinutes - nowMinutes);
-    const circularDiff = Math.min(rawDiff, 1440 - rawDiff);
-    if (circularDiff < bestDiff) {
-      bestDiff = circularDiff;
-      bestId = route.id_rota;
-    }
-  }
-  return bestId;
 }

@@ -398,24 +398,6 @@
   background: #4ade80;
 }
 
-.camera-primary-btn {
-  min-height: 50px;
-  padding: 0 22px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--brand-navy);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
-}
-
-.camera-primary-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .camera-success-btn {
   min-height: 50px;
   padding: 0 22px;
@@ -644,7 +626,7 @@
   color: rgba(255, 255, 255, 0.95);
 }
 
-/* Cartões de fluxo (escolher rota, PIN, menu do motorista, resumo) */
+/* Cartões de fluxo (PIN, menu do motorista, resumo e cadastro) */
 .flow-panel {
   position: relative;
   z-index: 25;
@@ -680,67 +662,6 @@
   margin: 0;
   color: var(--muted);
   font-size: 13.5px;
-}
-
-.route-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.route-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
-  border: 2px solid #dbe4ec;
-  border-radius: 10px;
-  background: #fff;
-  color: var(--brand-navy);
-  cursor: pointer;
-  text-align: left;
-}
-
-.route-option-selected {
-  border-color: var(--brand-navy);
-  background: #eef4fa;
-}
-
-.route-option strong {
-  display: block;
-  font-size: 15px;
-  font-weight: 750;
-}
-
-.route-option small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.direction-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.direction-btn {
-  min-height: 48px;
-  border: 2px solid #dbe4ec;
-  border-radius: 10px;
-  background: #fff;
-  color: var(--brand-navy);
-  font-size: 14px;
-  font-weight: 750;
-  cursor: pointer;
-}
-
-.direction-btn-active {
-  border-color: var(--brand-navy);
-  background: var(--brand-navy);
-  color: #fff;
 }
 
 .kiosk-input {
@@ -1037,7 +958,6 @@
     gap: 8px;
   }
 
-  .camera-primary-btn,
   .camera-success-btn,
   .camera-secondary-btn {
     min-height: 44px;
@@ -1050,15 +970,5 @@
   .giant-tap-button {
     min-height: 148px;
     padding: 16px 14px;
-  }
-
-  .camera-oval {
-    top: 44%;
-    height: min(46dvh, 320px);
-  }
-
-  .camera-oval-compact {
-    top: 39%;
-    height: min(37dvh, 260px);
   }
 }

@@ -18,6 +18,7 @@ import {
   onibusApi,
 } from "../api";
 import { PessoasABordoPanel } from "../components/PessoasABordoPanel";
+import { OnibusTrajetoMap } from "../components/OnibusTrajetoMap";
 import type { OnibusPainelResponse } from "../types";
 
 type Props = {
@@ -34,12 +35,17 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [expandedTrips, setExpandedTrips] = useState<Record<number, boolean>>({});
+  const [mapVisibleTrips, setMapVisibleTrips] = useState<Record<number, boolean>>({});
+  const [liveRefreshTick, setLiveRefreshTick] = useState(0);
   const [tabVisible, setTabVisible] = useState(() =>
     typeof document === "undefined" ? true : document.visibilityState === "visible",
   );
   const lastFetchedAtRef = useRef<number>(0);
+  const inFlightRef = useRef(false);
 
   const fetchPainel = useCallback(async (isInitial = false) => {
+    if (!isInitial && inFlightRef.current) return;
+    inFlightRef.current = true;
     if (isInitial) {
       setLoading(true);
     } else {
@@ -49,10 +55,14 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
     try {
       const data = await onibusApi.getPainel();
       setPainel(data);
+      if (!isInitial) {
+        setLiveRefreshTick((prev) => prev + 1);
+      }
       lastFetchedAtRef.current = Date.now();
     } catch (err: unknown) {
       setError(messageFromApiError(err));
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
       setRefreshing(false);
     }
@@ -87,6 +97,10 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
 
   const toggleExpand = (idViagem: number, currentExpanded: boolean) => {
     setExpandedTrips((prev) => ({ ...prev, [idViagem]: !currentExpanded }));
+  };
+
+  const toggleMapVisible = (idViagem: number, currentVisible: boolean) => {
+    setMapVisibleTrips((prev) => ({ ...prev, [idViagem]: !currentVisible }));
   };
 
   if (loading && !painel) {
@@ -241,6 +255,7 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
           <div className={cx(styles, commonStyles, "trip-card-list")}>
             {openTrips.map((trip) => {
               const expanded = expandedTrips[trip.id_viagem] ?? true;
+              const mapVisible = mapVisibleTrips[trip.id_viagem] ?? openTrips.length <= 2;
               return (
                 <article className={cx(styles, commonStyles, "trip-card")} key={trip.codigo_viagem}>
                   <div className={cx(styles, commonStyles, "trip-card-header")}>
@@ -252,9 +267,11 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                             {trip.placa_veiculo}
                           </span>
                         )}
-                        <span className={cx(styles, commonStyles, `tag ${trip.sentido === "ENTRADA" ? "tag-blue" : "tag-navy"}`)}>
-                          {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
-                        </span>
+                        {trip.sentido && (
+                          <span className={cx(styles, commonStyles, `tag ${trip.sentido === "ENTRADA" ? "tag-blue" : "tag-navy"}`)}>
+                            {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                          </span>
+                        )}
                         {trip.abertura_por === "GESTAO" ? (
                           <span className={cx(styles, commonStyles, "tag tag-warning")}>Aberta pela gestão</span>
                         ) : (
@@ -269,7 +286,7 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                         )}
                       </div>
                       <div className={cx(styles, commonStyles, "trip-card-meta")}>
-                        <span><strong>Rota:</strong> {trip.nome_rota ?? "Sem rota"}</span>
+                        <span><strong>Rota:</strong> {trip.nome_rota ?? "Trajeto livre (Cobli)"}</span>
                         <span><strong>Motorista:</strong> {trip.nome_motorista}</span>
                         <span><strong>Início:</strong> {formatApiTime(trip.iniciada_em)}</span>
                         <span><strong>Fecha auto:</strong> {formatApiTime(trip.fecha_automatico_em)}</span>
@@ -293,6 +310,14 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                       <button
                         className={cx(styles, commonStyles, "button button-secondary")}
                         type="button"
+                        aria-expanded={mapVisible}
+                        onClick={() => toggleMapVisible(trip.id_viagem, mapVisible)}
+                      >
+                        {mapVisible ? "Ocultar mapa" : "Ver mapa ao vivo"}
+                      </button>
+                      <button
+                        className={cx(styles, commonStyles, "button button-secondary")}
+                        type="button"
                         aria-expanded={expanded}
                         onClick={() => toggleExpand(trip.id_viagem, expanded)}
                       >
@@ -307,6 +332,16 @@ export function OnibusAgoraPage({ canManual, canAdmin, onNavigate }: Props) {
                       </button>
                     </div>
                   </div>
+
+                  {mapVisible && (
+                    <OnibusTrajetoMap
+                      codigoViagem={trip.codigo_viagem}
+                      isLive
+                      height={460}
+                      refreshToken={liveRefreshTick}
+                      onNavigate={onNavigate}
+                    />
+                  )}
 
                   {expanded && (
                     <div className={cx(styles, commonStyles, "trip-card-body")}>

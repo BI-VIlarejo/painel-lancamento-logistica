@@ -14,6 +14,7 @@ import {
   formatMotivoManual,
   formatOrigemEmbarque,
 } from "../api";
+import { parseUtcTimestamp } from "../../../shared/dateTime";
 import type { OnibusPainelViagemItem } from "../types";
 
 type FlatPassengerRow = {
@@ -32,7 +33,7 @@ type FlatPassengerRow = {
   nome_veiculo: string;
   placa_veiculo: string | null;
   nome_rota: string | null;
-  sentido: "ENTRADA" | "SAIDA";
+  sentido: "ENTRADA" | "SAIDA" | null;
   nome_motorista: string;
 };
 
@@ -102,11 +103,12 @@ export function PessoasABordoPanel({
         });
       }
     }
-    rows.sort(
-      (a, b) =>
-        b.embarque_em.localeCompare(a.embarque_em)
-        || a.nome_completo.localeCompare(b.nome_completo, "pt-BR"),
-    );
+    rows.sort((a, b) => {
+      const tb = parseUtcTimestamp(b.embarque_em).getTime();
+      const ta = parseUtcTimestamp(a.embarque_em).getTime();
+      const diff = (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+      return diff || a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
+    });
     return rows;
   }, [trips]);
 
@@ -181,8 +183,8 @@ export function PessoasABordoPanel({
           row.setor_label,
           row.nome_veiculo,
           row.placa_veiculo ?? "",
-          row.nome_rota ?? "Sem rota",
-          row.sentido === "ENTRADA" ? "Entrada" : "Saída",
+          row.nome_rota ?? "Trajeto livre",
+          row.sentido === "ENTRADA" ? "Entrada" : row.sentido === "SAIDA" ? "Saída" : "",
           row.nome_motorista,
           formatApiTime(row.embarque_em),
           formatOrigemEmbarque(row.origem),
@@ -435,7 +437,8 @@ export function PessoasABordoPanel({
                           {row.placa_veiculo ? ` (${row.placa_veiculo})` : ""}
                         </strong>
                         <span className={cx(styles, commonStyles, "subtext")}>
-                          {row.nome_rota ?? "Sem rota"} · {row.sentido === "ENTRADA" ? "Entrada" : "Saída"} · Mot.:{" "}
+                          {row.nome_rota ?? "Trajeto livre"}
+                          {row.sentido ? ` · ${row.sentido === "ENTRADA" ? "Entrada" : "Saída"}` : ""} · Mot.:{" "}
                           {row.nome_motorista}
                         </span>
                       </td>
@@ -466,7 +469,7 @@ export function PessoasABordoPanel({
                           )}
                         </div>
                       </td>
-                      <td data-label="Viagem" className={cx(styles, commonStyles, "table-cell-right")}>
+                      <td data-card-actions="true" className={cx(styles, commonStyles, "table-cell-right")}>
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "table-action")}

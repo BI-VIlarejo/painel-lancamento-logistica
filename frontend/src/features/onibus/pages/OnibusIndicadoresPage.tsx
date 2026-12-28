@@ -5,7 +5,7 @@
  * desempenho por rota/horário, ranking de viagens por colaborador e exportações CSV.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
@@ -132,7 +132,10 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
     };
   }, []);
 
+  const indicadoresSeqRef = useRef(0);
+
   const loadIndicadores = useCallback(async () => {
+    const seq = ++indicadoresSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -143,11 +146,15 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         sentido: (sentido || undefined) as OnibusSentido | undefined,
         id_pessoa: idPessoa ? Number(idPessoa) : undefined,
       });
+      if (seq !== indicadoresSeqRef.current) return;
       setData(res);
     } catch (err: unknown) {
+      if (seq !== indicadoresSeqRef.current) return;
       setError(messageFromApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === indicadoresSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [de, ate, idRota, sentido, idPessoa]);
 
@@ -398,6 +405,14 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
 
     const kmNum = Number(data.km_total) || 0;
     const avgKmPerTrip = data.viagens.total_feitas > 0 ? kmNum / data.viagens.total_feitas : 0;
+    const plannedRoutesCount = data.por_rota.filter((r) => r.id_rota !== null).length;
+    const hasFreeTrips = data.por_rota.some((r) => r.id_rota === null);
+    const routesBadge =
+      plannedRoutesCount === 0
+        ? hasFreeTrips
+          ? "Trajeto livre (Cobli)"
+          : "Sem rotas"
+        : `${plannedRoutesCount} ${plannedRoutesCount === 1 ? "rota" : "rotas"}${hasFreeTrips ? " + livre" : ""}`;
 
     return [
       {
@@ -438,17 +453,17 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         id: "ocupacao",
         label: "Ocupação média / viagem",
         value: data.embarques.ocupacao_media_por_viagem.toLocaleString("pt-BR", { maximumFractionDigits: 1 }),
-        badge: `${data.por_rota.length} ${data.por_rota.length === 1 ? "rota" : "rotas"}`,
+        badge: routesBadge,
         tone: data.embarques.ocupacao_media_por_viagem > 0 ? "info" : "neutral",
         hint: `${data.por_dia.length} ${data.por_dia.length === 1 ? "dia" : "dias"} com movimentação registrada`,
       },
       {
         id: "km-total",
-        label: "KM total das rotas",
+        label: "KM total rodado",
         value: formatKm(data.km_total),
         badge: data.viagens.total_feitas > 0 ? `~${formatKm(avgKmPerTrip)} / viagem` : "Sem viagens",
         tone: "neutral",
-        hint: "Distância planejada acumulada nas viagens encerradas do período",
+        hint: "Distância real Cobli e rotas nas viagens encerradas do período",
       },
     ];
   }, [data]);
@@ -459,7 +474,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         <div>
           <h1 className={cx(styles, commonStyles, "page-title")}>Indicadores do Controle do Ônibus</h1>
           <p className={cx(styles, commonStyles, "page-subtitle")}>
-            Acompanhamento de cobertura biométrica, viagens realizadas, uso por colaborador e KM total das rotas.
+            Acompanhamento de cobertura biométrica, viagens realizadas, uso por colaborador e KM total rodado.
           </p>
         </div>
         <div className={cx(styles, commonStyles, "header-actions")}>
@@ -830,7 +845,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
             <div className={cx(styles, commonStyles, "panel-toolbar")}>
               <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
                 <h2>Desempenho por rota e horário</h2>
-                <p>Ocupação média por viagem, pessoas atendidas e KM total planejado por rota. Clique em "Ver pessoas" para listar quem embarcou na rota.</p>
+                <p>Ocupação média por viagem, pessoas atendidas e KM total (Cobli ou planejado). Clique em "Ver pessoas" para listar quem embarcou.</p>
               </div>
             </div>
             {data.por_rota.length === 0 ? (
@@ -885,7 +900,10 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               disabled={row.embarques === 0}
                               onClick={() =>
                                 openDrilldown({
-                                  title: `Pessoas na rota ${row.nome_rota}`,
+                                  title:
+                                    row.id_rota === null
+                                      ? "Pessoas em viagens de trajeto livre (Cobli)"
+                                      : `Pessoas na rota ${row.nome_rota}`,
                                   subtitle: `${formatIsoDateBr(data.periodo_de)} a ${formatIsoDateBr(data.periodo_ate)}${row.horario_previsto ? ` · Horário ${row.horario_previsto}` : ""}`,
                                   de: data.periodo_de,
                                   ate: data.periodo_ate,
@@ -1102,7 +1120,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                               {emb.placa_veiculo ? ` (${emb.placa_veiculo})` : ""}
                             </strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
-                              {emb.nome_rota ?? "Sem rota"} · {emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                              {emb.nome_rota ?? "Trajeto livre"}
+                              {emb.sentido ? ` · ${emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
                               {emb.nome_motorista ? ` · Mot.: ${emb.nome_motorista}` : ""}
                             </span>
                           </td>
@@ -1278,7 +1297,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                           <td data-label="Ônibus e Rota">
                             <strong>{emb.nome_veiculo}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
-                              {emb.nome_rota ?? "Sem rota"} · {emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                              {emb.nome_rota ?? "Trajeto livre"}
+                              {emb.sentido ? ` · ${emb.sentido === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
                             </span>
                           </td>
                           <td data-label="Origem">

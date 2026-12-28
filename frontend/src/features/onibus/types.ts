@@ -16,6 +16,8 @@ export type OnibusVeiculo = {
   codigo_veiculo: string;
   nome: string;
   placa: string | null;
+  cobli_vehicle_id?: string | null;
+  cobli_device_id?: string | null;
   capacidade: number | null;
   ativo: boolean;
   criado_em: string;
@@ -245,7 +247,7 @@ export type OnibusTerminalViagemAberta = {
   codigo_viagem: string;
   id_rota: number | null;
   nome_rota: string | null;
-  sentido: OnibusSentido;
+  sentido: OnibusSentido | null;
   id_pessoa_motorista: number;
   nome_motorista: string;
   abertura_por: string;
@@ -288,25 +290,6 @@ export type OnibusTerminalDriverConfirmResponse = {
   motivo: string | null;
 };
 
-export type OnibusTerminalRegisterPassengerRequest = {
-  token_motorista: string;
-  nome_completo: string;
-  imagens_base64?: string[];
-  vetores?: number[][];
-  qualidade?: number[];
-  versao_modelo: string;
-  termo_lgpd_versao?: string;
-};
-
-export type OnibusTerminalRegisterPassengerResponse = {
-  id_pessoa: number;
-  codigo_pessoa: string;
-  nome_completo: string;
-  matricula: string;
-  quantidade_templates: number;
-  termo_lgpd_versao: string;
-};
-
 export type OnibusUniversalCadastroPinStatus = {
   disponivel: boolean;
   configurado: boolean;
@@ -345,10 +328,10 @@ export type OnibusTerminalRegisterDriverResponse = {
 
 export type OnibusTerminalOpenTripRequest = {
   token_motorista: string;
-  id_rota: number;
-  sentido: OnibusSentido;
-  lat: string;
-  lng: string;
+  id_rota?: number | null;
+  sentido?: OnibusSentido | null;
+  lat?: string | null;
+  lng?: string | null;
   precisao_m?: string | null;
   chave_idempotencia: string;
 };
@@ -488,7 +471,7 @@ export type OnibusPainelViagemItem = {
   placa_veiculo: string | null;
   id_rota: number | null;
   nome_rota: string | null;
-  sentido: OnibusSentido;
+  sentido: OnibusSentido | null;
   distancia_km: string | number | null;
   id_pessoa_motorista: number;
   nome_motorista: string;
@@ -622,8 +605,8 @@ export type OnibusRegistroManualResponse = {
 
 export type OnibusGestaoOpenTripRequest = {
   id_veiculo: number;
-  id_rota: number;
-  sentido: OnibusSentido;
+  id_rota?: number | null;
+  sentido?: OnibusSentido | null;
   id_pessoa_motorista: number;
   motivo: string;
   chave_idempotencia?: string;
@@ -642,7 +625,7 @@ export type OnibusViagemSummaryItem = {
   id_rota: number | null;
   nome_rota: string | null;
   horario_previsto_rota: string | null;
-  sentido: OnibusSentido;
+  sentido: OnibusSentido | null;
   distancia_km: string | number | null;
   id_pessoa_motorista: number;
   nome_motorista: string;
@@ -729,6 +712,61 @@ export type OnibusViagemDetailResponse = {
   eventos: OnibusViagemEventoItem[];
 };
 
+export type OnibusTrajetoStatus =
+  | "SINCRONIZADO"
+  | "AO_VIVO"
+  | "SEM_PONTOS"
+  | "NAO_CONFIGURADO"
+  | "VEICULO_NAO_VINCULADO"
+  | "ERRO_COBLI";
+
+export type OnibusTrajetoPonto = {
+  lat: number;
+  lng: number;
+  capturado_em: string | null;
+  velocidade_kmh: number | null;
+};
+
+export type OnibusTrajetoParada = {
+  lat: number;
+  lng: number;
+  inicio_em: string | null;
+  duracao_seg: number | null;
+  cercas: string[];
+};
+
+export type OnibusTrajetoPosicaoAtual = {
+  lat: number;
+  lng: number;
+  velocidade_kmh: number | null;
+  ignicao_ligada: boolean | null;
+  direcao: number | null;
+  atualizado_em: string | null;
+  gps_ativo: boolean | null;
+};
+
+export type OnibusViagemTrajetoResponse = {
+  codigo_viagem: string;
+  disponivel: boolean;
+  ao_vivo: boolean;
+  status: OnibusTrajetoStatus;
+  mensagem: string | null;
+  fonte: string;
+  cobli_vehicle_id: string | null;
+  cobli_device_id: string | null;
+  janela_inicio_em: string | null;
+  janela_fim_em: string | null;
+  sincronizado_em: string | null;
+  distancia_km: string | number | null;
+  velocidade_media_kmh: string | number | null;
+  velocidade_max_kmh: string | number | null;
+  pontos_count: number;
+  paradas_count: number;
+  pontos: OnibusTrajetoPonto[];
+  paradas: OnibusTrajetoParada[];
+  posicao_atual: OnibusTrajetoPosicaoAtual | null;
+};
+
 export type OnibusPessoaUsoItem = {
   id_pessoa: number;
   nome_completo: string;
@@ -766,7 +804,7 @@ export type OnibusPessoaEmbarqueItem = {
   codigo_viagem: string;
   nome_veiculo: string;
   nome_rota: string | null;
-  sentido: OnibusSentido;
+  sentido: OnibusSentido | null;
   embarque_em: string;
   saida_em: string | null;
   modo_saida: string | null;
@@ -881,7 +919,7 @@ export type OnibusIndicadorEmbarqueItem = {
   nome_veiculo: string;
   placa_veiculo: string | null;
   nome_rota: string | null;
-  sentido: OnibusSentido;
+  sentido: OnibusSentido | null;
   nome_motorista: string | null;
   embarque_em: string;
   saida_em: string | null;

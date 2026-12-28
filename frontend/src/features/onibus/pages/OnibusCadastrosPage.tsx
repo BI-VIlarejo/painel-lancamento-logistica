@@ -84,6 +84,7 @@ export function OnibusCadastrosPage() {
   const [terminalForm, setTerminalForm] = useState<TerminalForm>(emptyTerminalForm);
 
   const [formError, setFormError] = useState("");
+  const [syncingCobliVehicleId, setSyncingCobliVehicleId] = useState<number | null>(null);
   const [toggleTarget, setToggleTarget] = useState<ToggleTarget | null>(null);
   const [pairingResult, setPairingResult] = useState<OnibusPairingCodeResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -97,6 +98,15 @@ export function OnibusCadastrosPage() {
   const [copiedUniversalPin, setCopiedUniversalPin] = useState(false);
   const [universalPinError, setUniversalPinError] = useState("");
   const [confirmClearUniversalPin, setConfirmClearUniversalPin] = useState(false);
+  const copiedPinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedPinTimerRef.current !== null) {
+        window.clearTimeout(copiedPinTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -227,6 +237,27 @@ export function OnibusCadastrosPage() {
     }
   };
 
+  const handleSyncVehicleCobli = async (item: OnibusVeiculo) => {
+    if (!item.placa) {
+      setLoadError(`Cadastre a placa do ônibus "${item.nome}" antes de vincular à Cobli.`);
+      return;
+    }
+    setSyncingCobliVehicleId(item.id_veiculo);
+    setLoadError("");
+    setNotice("");
+    try {
+      const updated = await onibusApi.syncVeiculoCobli(item.id_veiculo);
+      setVeiculos((prev) => prev.map((v) => (v.id_veiculo === updated.id_veiculo ? updated : v)));
+      setNotice(
+        `Ônibus "${updated.nome}" (${updated.placa}) vinculado ao rastreador Cobli ${updated.cobli_device_id ?? ""}.`,
+      );
+    } catch (error: unknown) {
+      setLoadError(messageFromApiError(error));
+    } finally {
+      setSyncingCobliVehicleId(null);
+    }
+  };
+
   const openRouteCreate = () => {
     setFormError("");
     setRouteForm(emptyRouteForm());
@@ -354,12 +385,8 @@ export function OnibusCadastrosPage() {
 
   const copyPairingCode = async () => {
     if (!pairingResult) return;
-    try {
-      await navigator.clipboard.writeText(pairingResult.codigo_pareamento);
-      setCopiedCode(true);
-    } catch {
-      setCopiedCode(false);
-    }
+    const copied = await copyTextSafely(pairingResult.codigo_pareamento);
+    setCopiedCode(copied);
   };
 
   const confirmToggle = async () => {
@@ -396,7 +423,7 @@ export function OnibusCadastrosPage() {
     else openTerminalCreate();
   };
 
-  const closeUniversalPinModal = () => {
+  const closeUniversalPinModal = useCallback(() => {
     setUniversalPinModalOpen(false);
     setUniversalPinValue("");
     setUniversalPinConfirm("");
@@ -404,7 +431,43 @@ export function OnibusCadastrosPage() {
     setSavedUniversalPin(null);
     setCopiedUniversalPin(false);
     setUniversalPinError("");
-  };
+  }, []);
+
+  const hasAnyModalOpen =
+    vehicleModal.open
+    || routeModal.open
+    || terminalModal.open
+    || Boolean(pairingResult)
+    || Boolean(toggleTarget)
+    || universalPinModalOpen
+    || confirmClearUniversalPin;
+
+  useEffect(() => {
+    if (!hasAnyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || saving) return;
+      if (confirmClearUniversalPin) setConfirmClearUniversalPin(false);
+      else if (universalPinModalOpen) closeUniversalPinModal();
+      else if (toggleTarget) setToggleTarget(null);
+      else if (pairingResult) setPairingResult(null);
+      else if (terminalModal.open) setTerminalModal({ open: false, editing: null });
+      else if (routeModal.open) setRouteModal({ open: false, editing: null });
+      else if (vehicleModal.open) setVehicleModal({ open: false, editing: null });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    hasAnyModalOpen,
+    saving,
+    confirmClearUniversalPin,
+    universalPinModalOpen,
+    toggleTarget,
+    pairingResult,
+    terminalModal.open,
+    routeModal.open,
+    vehicleModal.open,
+    closeUniversalPinModal,
+  ]);
 
   const openUniversalPinModal = () => {
     setUniversalPinValue("");
@@ -429,7 +492,13 @@ export function OnibusCadastrosPage() {
     const copied = await copyTextSafely(savedUniversalPin);
     if (copied) {
       setCopiedUniversalPin(true);
-      window.setTimeout(() => setCopiedUniversalPin(false), 2500);
+      if (copiedPinTimerRef.current !== null) {
+        window.clearTimeout(copiedPinTimerRef.current);
+      }
+      copiedPinTimerRef.current = window.setTimeout(() => {
+        setCopiedUniversalPin(false);
+        copiedPinTimerRef.current = null;
+      }, 2500);
     }
   };
 
@@ -586,9 +655,9 @@ export function OnibusCadastrosPage() {
             </h2>
             <p>
               {tab === "veiculos"
-                ? "Veículos disponíveis para vínculo com os terminais e abertura de viagens."
+                ? "Veículos disponíveis para vínculo com os terminais e rastreamento Cobli pela placa."
                 : tab === "rotas"
-                  ? "A distância em KM cadastrada aqui é usada para calcular a quilometragem total das viagens encerradas."
+                  ? "Rotas opcionais para viagens fixas; em viagens de trajeto livre, a quilometragem real é calculada automaticamente pela Cobli."
                   : "Gere um código de pareamento sem expiração (reutilizável até gerar outro) ou desative o terminal para revogar o acesso imediatamente."}
             </p>
           </div>
@@ -738,6 +807,7 @@ export function OnibusCadastrosPage() {
                   <tr>
                     <th>Ônibus</th>
                     <th>Placa</th>
+                    <th>Rastreador Cobli</th>
                     <th>Capacidade</th>
                     <th>Situação</th>
                     <th style={{ textAlign: "right" }}>Ações</th>
@@ -755,6 +825,20 @@ export function OnibusCadastrosPage() {
                       <td data-label="Placa">
                         <span className={cx(styles, commonStyles, "mono")}>{item.placa ?? "—"}</span>
                       </td>
+                      <td data-label="Rastreador Cobli">
+                        {item.cobli_device_id ? (
+                          <div>
+                            <span className={cx(styles, commonStyles, "tag tag-active")}>Vinculado</span>
+                            <span className={cx(styles, commonStyles, "subtext mono")}>
+                              {item.cobli_device_id}
+                            </span>
+                          </div>
+                        ) : item.placa ? (
+                          <span className={cx(styles, commonStyles, "tag tag-warning")}>Pendente vínculo</span>
+                        ) : (
+                          <span className={cx(styles, commonStyles, "subtext")}>Informe a placa</span>
+                        )}
+                      </td>
                       <td data-label="Capacidade"><span>{item.capacidade !== null ? `${item.capacidade} lugares` : "—"}</span></td>
                       <td data-label="Situação">
                         <span className={cx(styles, commonStyles, `tag ${item.ativo ? "tag-active" : "tag-inactive"}`)}>
@@ -763,6 +847,20 @@ export function OnibusCadastrosPage() {
                       </td>
                       <td data-card-actions="true">
                         <div className={cx(styles, commonStyles, "row-actions")}>
+                          {item.placa && item.ativo && (
+                            <button
+                              type="button"
+                              className={cx(styles, commonStyles, "table-action")}
+                              disabled={syncingCobliVehicleId === item.id_veiculo}
+                              onClick={() => void handleSyncVehicleCobli(item)}
+                            >
+                              {syncingCobliVehicleId === item.id_veiculo
+                                ? "Vinculando..."
+                                : item.cobli_device_id
+                                  ? "Revalidar Cobli"
+                                  : "Vincular Cobli"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={cx(styles, commonStyles, "table-action")}
@@ -789,7 +887,7 @@ export function OnibusCadastrosPage() {
           visibleRotas.length === 0 ? (
             <div className={cx(styles, commonStyles, "empty-state")}>
               <h3>Nenhuma rota encontrada</h3>
-              <p>Cadastre as rotas com horário previsto e distância em quilômetros para liberar as viagens.</p>
+              <p>O motorista já pode iniciar viagens livres sem rota fixa; cadastre rotas aqui apenas quando quiser vincular horários ou distâncias planejadas.</p>
             </div>
           ) : (
             <div className={cx(styles, commonStyles, "data-table-scroll data-table-scroll-cards")}>
@@ -955,7 +1053,15 @@ export function OnibusCadastrosPage() {
 
       {/* Modal Ônibus */}
       {vehicleModal.open && (
-        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="vehicle-modal-title">
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vehicle-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setVehicleModal({ open: false, editing: null });
+          }}
+        >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
               <div>
@@ -966,6 +1072,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={() => setVehicleModal({ open: false, editing: null })}
               >
                 ×
@@ -1032,7 +1139,15 @@ export function OnibusCadastrosPage() {
 
       {/* Modal Rota */}
       {routeModal.open && (
-        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="route-modal-title">
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="route-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setRouteModal({ open: false, editing: null });
+          }}
+        >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
               <div>
@@ -1043,6 +1158,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={() => setRouteModal({ open: false, editing: null })}
               >
                 ×
@@ -1128,7 +1244,15 @@ export function OnibusCadastrosPage() {
 
       {/* Modal Terminal */}
       {terminalModal.open && (
-        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="terminal-modal-title">
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="terminal-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setTerminalModal({ open: false, editing: null });
+          }}
+        >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
               <div>
@@ -1139,6 +1263,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={() => setTerminalModal({ open: false, editing: null })}
               >
                 ×
@@ -1196,7 +1321,15 @@ export function OnibusCadastrosPage() {
 
       {/* Modal Código de Pareamento (exibição única) */}
       {pairingResult && (
-        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="pairing-modal-title">
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pairing-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPairingResult(null);
+          }}
+        >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
               <div>
@@ -1258,7 +1391,15 @@ export function OnibusCadastrosPage() {
 
       {/* Modal confirmação de inativação / desativação */}
       {toggleTarget && (
-        <div className={cx(styles, commonStyles, "modal-backdrop")} role="dialog" aria-modal="true" aria-labelledby="toggle-modal-title">
+        <div
+          className={cx(styles, commonStyles, "modal-backdrop")}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="toggle-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setToggleTarget(null);
+          }}
+        >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
               <div>
@@ -1271,6 +1412,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={() => setToggleTarget(null)}
               >
                 ×
@@ -1322,6 +1464,9 @@ export function OnibusCadastrosPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="universal-pin-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) closeUniversalPinModal();
+          }}
         >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
@@ -1335,6 +1480,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={closeUniversalPinModal}
               >
                 ×
@@ -1450,6 +1596,9 @@ export function OnibusCadastrosPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="clear-universal-pin-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setConfirmClearUniversalPin(false);
+          }}
         >
           <div className={cx(styles, commonStyles, "modal-card")}>
             <div className={cx(styles, commonStyles, "modal-header")}>
@@ -1461,6 +1610,7 @@ export function OnibusCadastrosPage() {
                 type="button"
                 className={cx(styles, commonStyles, "modal-close")}
                 aria-label="Fechar"
+                disabled={saving}
                 onClick={() => setConfirmClearUniversalPin(false)}
               >
                 ×

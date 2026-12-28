@@ -62,6 +62,7 @@ import type {
   OnibusViagemListFilters,
   OnibusViagemPage,
   OnibusViagemSummaryItem,
+  OnibusViagemTrajetoResponse,
 } from "./types";
 
 const DEMO_ONIBUS_KEY = "lancamento-logistica:demo-onibus-v1";
@@ -328,6 +329,18 @@ export const onibusDemoApi = {
     }
     if ("capacidade" in payload) item.capacidade = payload.capacidade ?? null;
     if (payload.ativo !== undefined) item.ativo = payload.ativo;
+    item.atualizado_em = nowIso();
+    writeState(state);
+    return item;
+  },
+
+  async syncVeiculoCobli(id: number): Promise<OnibusVeiculo> {
+    await pause();
+    const state = readState();
+    const item = state.veiculos.find((v) => v.id_veiculo === id);
+    if (!item) throw new Error("Ônibus não encontrado.");
+    item.cobli_vehicle_id = "demo-cobli-vehicle-01";
+    item.cobli_device_id = "350424061493514";
     item.atualizado_em = nowIso();
     writeState(state);
     return item;
@@ -1223,10 +1236,10 @@ export const onibusDemoApi = {
       id_veiculo: payload.id_veiculo,
       nome_veiculo: v?.nome ?? "Ônibus",
       placa_veiculo: v?.placa ?? null,
-      id_rota: payload.id_rota,
+      id_rota: payload.id_rota ?? null,
       nome_rota: r?.nome ?? null,
       horario_previsto_rota: r?.horario_previsto ?? null,
-      sentido: payload.sentido,
+      sentido: payload.sentido ?? null,
       distancia_km: r?.distancia_km ?? null,
       id_pessoa_motorista: payload.id_pessoa_motorista,
       nome_motorista: m?.nome_completo ?? "Motorista",
@@ -1245,6 +1258,69 @@ export const onibusDemoApi = {
       a_bordo_count: 0,
       pendentes_count: 0,
     };
+  },
+
+  async getViagemTrajeto(codigoViagem: string): Promise<OnibusViagemTrajetoResponse> {
+    await pause();
+    const now = new Date();
+    const baseMs = now.getTime() - 25 * 60_000;
+    const rawCoords: Array<[number, number, number]> = [
+      [-22.527399, -41.975269, 0],
+      [-22.52561, -41.97214, 28],
+      [-22.52345, -41.96901, 42],
+      [-22.52081, -41.96588, 48],
+      [-22.51794, -41.96215, 51],
+      [-22.51422, -41.95874, 44],
+      [-22.50965, -41.95512, 38],
+      [-22.5051, -41.95198, 22],
+      [-22.50192, -41.94985, 0],
+    ];
+    return {
+      codigo_viagem: codigoViagem,
+      disponivel: true,
+      ao_vivo: false,
+      status: "SINCRONIZADO",
+      mensagem: null,
+      fonte: "COBLI",
+      cobli_vehicle_id: "demo-cobli-vehicle-01",
+      cobli_device_id: "350424061493514",
+      janela_inicio_em: new Date(baseMs).toISOString(),
+      janela_fim_em: now.toISOString(),
+      sincronizado_em: now.toISOString(),
+      distancia_km: "3.92",
+      velocidade_media_kmh: "39.0",
+      velocidade_max_kmh: "51.0",
+      pontos_count: rawCoords.length,
+      paradas_count: 1,
+      pontos: rawCoords.map(([lat, lng, speed], idx) => ({
+        lat,
+        lng,
+        capturado_em: new Date(baseMs + idx * 180_000).toISOString(),
+        velocidade_kmh: speed,
+      })),
+      paradas: [
+        {
+          lat: -22.527399,
+          lng: -41.975269,
+          inicio_em: new Date(baseMs).toISOString(),
+          duracao_seg: 95,
+          cercas: ["CD Vilarejo"],
+        },
+      ],
+      posicao_atual: {
+        lat: -22.50192,
+        lng: -41.94985,
+        velocidade_kmh: 22,
+        ignicao_ligada: true,
+        direcao: 42,
+        atualizado_em: now.toISOString(),
+        gps_ativo: true,
+      },
+    };
+  },
+
+  async syncViagemTrajeto(codigoViagem: string): Promise<OnibusViagemTrajetoResponse> {
+    return onibusDemoApi.getViagemTrajeto(codigoViagem);
   },
 
   async getViagemDetail(codigoViagem: string): Promise<OnibusViagemDetailResponse> {

@@ -61,6 +61,7 @@ import type {
   OnibusViagemListFilters,
   OnibusViagemPage,
   OnibusViagemSummaryItem,
+  OnibusViagemTrajetoResponse,
 } from "./types";
 
 function withQuery(path: string, params: Record<string, string | number | boolean | undefined>): string {
@@ -86,6 +87,10 @@ export const onibusApi = {
   updateVeiculo(id: number, payload: OnibusVeiculoUpdate): Promise<OnibusVeiculo> {
     if (isDemoMode) return onibusDemoApi.updateVeiculo(id, payload);
     return apiRequest<OnibusVeiculo>(`/onibus/veiculos/${id}`, { method: "PATCH", body: payload });
+  },
+  syncVeiculoCobli(id: number): Promise<OnibusVeiculo> {
+    if (isDemoMode) return onibusDemoApi.syncVeiculoCobli(id);
+    return apiRequest<OnibusVeiculo>(`/onibus/veiculos/${id}/vincular-cobli`, { method: "POST" });
   },
 
   listRotas(ativo?: boolean): Promise<OnibusRota[]> {
@@ -287,6 +292,30 @@ export const onibusApi = {
   getViagemDetail(codigoViagem: string): Promise<OnibusViagemDetailResponse> {
     if (isDemoMode) return onibusDemoApi.getViagemDetail(codigoViagem);
     return apiRequest<OnibusViagemDetailResponse>(`/onibus/viagens/${codigoViagem}`);
+  },
+
+  getViagemTrajeto(
+    codigoViagem: string,
+    signal?: AbortSignal,
+  ): Promise<OnibusViagemTrajetoResponse> {
+    if (isDemoMode) return onibusDemoApi.getViagemTrajeto(codigoViagem);
+    return apiRequest<OnibusViagemTrajetoResponse>(`/onibus/viagens/${codigoViagem}/trajeto`, {
+      signal,
+    });
+  },
+
+  syncViagemTrajeto(
+    codigoViagem: string,
+    signal?: AbortSignal,
+  ): Promise<OnibusViagemTrajetoResponse> {
+    if (isDemoMode) return onibusDemoApi.syncViagemTrajeto(codigoViagem);
+    return apiRequest<OnibusViagemTrajetoResponse>(
+      `/onibus/viagens/${codigoViagem}/trajeto/sincronizar`,
+      {
+        method: "POST",
+        signal,
+      },
+    );
   },
 
   closeTripGestao(
@@ -629,7 +658,9 @@ export function toBrDatetimeLocalInput(utcIso: string): string {
 
 export function brDatetimeLocalToIsoUtc(localValue: string): string {
   // America/Sao_Paulo não usa horário de verão (-03:00 fixo desde 2019).
-  const parsed = new Date(`${localValue}:00-03:00`);
+  // Normaliza para YYYY-MM-DDTHH:MM para não falhar caso o navegador inclua segundos.
+  const normalized = localValue.trim().slice(0, 16);
+  const parsed = new Date(`${normalized}:00-03:00`);
   return parsed.toISOString();
 }
 

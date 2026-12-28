@@ -24,8 +24,6 @@ import type {
   OnibusTerminalPairResponse,
   OnibusTerminalRegisterDriverRequest,
   OnibusTerminalRegisterDriverResponse,
-  OnibusTerminalRegisterPassengerRequest,
-  OnibusTerminalRegisterPassengerResponse,
   OnibusTerminalSyncItem,
   OnibusTerminalSyncResponse,
   OnibusTerminalUniversalPinAuthResponse,
@@ -208,25 +206,6 @@ export const terminalApi = {
     });
   },
 
-  async registerPassenger(
-    payload: OnibusTerminalRegisterPassengerRequest,
-  ): Promise<OnibusTerminalRegisterPassengerResponse> {
-    if (isDemoMode) {
-      return {
-        id_pessoa: Math.floor(200 + Math.random() * 800),
-        codigo_pessoa: generateUuid(),
-        nome_completo: payload.nome_completo.trim(),
-        matricula: "ONB-0099",
-        quantidade_templates: payload.imagens_base64?.length ?? payload.vetores?.length ?? 3,
-        termo_lgpd_versao: payload.termo_lgpd_versao ?? "v1.0",
-      };
-    }
-    return terminalFetch<OnibusTerminalRegisterPassengerResponse>("/onibus/terminal/passageiros", {
-      method: "POST",
-      body: payload,
-    });
-  },
-
   async authorizeUniversalDriverRegister(pin: string): Promise<OnibusTerminalUniversalPinAuthResponse> {
     if (isDemoMode) {
       try {
@@ -261,9 +240,14 @@ export const terminalApi = {
       demoTrip = {
         id_viagem: 1,
         codigo_viagem: generateUuid(),
-        id_rota: payload.id_rota,
-        nome_rota: payload.id_rota === 3 ? "Empresa → Centro · 18:00" : "Centro → Empresa · 08:00",
-        sentido: payload.sentido,
+        id_rota: payload.id_rota ?? null,
+        nome_rota:
+          payload.id_rota == null
+            ? null
+            : payload.id_rota === 3
+              ? "Empresa → Centro · 18:00"
+              : "Centro → Empresa · 08:00",
+        sentido: payload.sentido ?? null,
         id_pessoa_motorista: 1,
         nome_motorista: "Carlos Eduardo Mendes",
         abertura_por: "FACIAL",

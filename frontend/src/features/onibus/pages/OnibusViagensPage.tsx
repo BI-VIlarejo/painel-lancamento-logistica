@@ -5,7 +5,7 @@
  * lançar registros manuais avulsos e auditar embarques, recusas e eventos da viagem.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
@@ -32,6 +32,7 @@ import {
   todayIsoBr,
 } from "../api";
 import { EvidenciaModal, type EvidenciaPreviewTarget } from "../components/EvidenciaViewer";
+import { OnibusTrajetoMap, type MapBoardingMarker } from "../components/OnibusTrajetoMap";
 import type {
   OnibusMotivoManual,
   OnibusPessoa,
@@ -108,23 +109,61 @@ function TripDetailView({
   const [manualSaving, setManualSaving] = useState(false);
   const [manualError, setManualError] = useState("");
   const manualKeyRef = useRef<string>(generateUuid());
+  const detailSeqRef = useRef(0);
 
   const loadDetail = useCallback(async () => {
+    const seq = ++detailSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const data = await onibusApi.getViagemDetail(codigoViagem);
+      if (seq !== detailSeqRef.current) return;
       setDetail(data);
     } catch (err: unknown) {
+      if (seq !== detailSeqRef.current) return;
       setError(messageFromApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === detailSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [codigoViagem]);
 
   useEffect(() => {
+    setDetail(null);
     void loadDetail();
   }, [loadDetail]);
+
+  useEffect(() => {
+    if (!manualModalOpen && !closeModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || photoTarget) return;
+      if (manualModalOpen && !manualSaving) setManualModalOpen(false);
+      else if (closeModalOpen && !closeSaving) setCloseModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [manualModalOpen, manualSaving, closeModalOpen, closeSaving, photoTarget]);
+
+  const boardingMarkers = useMemo<MapBoardingMarker[]>(() => {
+    if (!detail) return [];
+    return detail.embarques
+      .filter(
+        (emb) =>
+          emb.latitude !== null
+          && emb.longitude !== null
+          && !emb.sem_localizacao
+          && Number.isFinite(Number(emb.latitude))
+          && Number.isFinite(Number(emb.longitude)),
+      )
+      .map((emb) => ({
+        id: emb.codigo_embarque,
+        nome: emb.nome_completo,
+        horario: formatApiTime(emb.embarque_em),
+        lat: Number(emb.latitude),
+        lng: Number(emb.longitude),
+      }));
+  }, [detail]);
 
   useEffect(() => {
     const trimmed = manualSearch.trim();
@@ -267,12 +306,14 @@ function TripDetailView({
           </button>
           <div className={cx(styles, commonStyles, "trip-card-title")}>
             <h1 className={cx(styles, commonStyles, "page-title")}>
-              {trip.nome_veiculo} · {trip.nome_rota ?? "Sem rota"}
+              {trip.nome_veiculo} · {trip.nome_rota ?? "Trajeto livre (Cobli)"}
             </h1>
             <TripStatusBadge trip={trip} />
-            <span className={cx(styles, commonStyles, `tag ${trip.sentido === "ENTRADA" ? "tag-blue" : "tag-navy"}`)}>
-              {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
-            </span>
+            {trip.sentido && (
+              <span className={cx(styles, commonStyles, `tag ${trip.sentido === "ENTRADA" ? "tag-blue" : "tag-navy"}`)}>
+                {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+              </span>
+            )}
           </div>
           <p className={cx(styles, commonStyles, "page-subtitle")}>
             Motorista: {trip.nome_motorista} · Início em {formatApiDateTime(trip.iniciada_em)}
@@ -357,6 +398,27 @@ function TripDetailView({
       </section>
 
       <section className={cx(styles, commonStyles, "panel")}>
+        <OnibusTrajetoMap
+          codigoViagem={trip.codigo_viagem}
+          isLive={!trip.encerrada_em}
+          height={560}
+          boardings={boardingMarkers}
+          onSynced={(synced) => {
+            if (synced.distancia_km !== null && synced.distancia_km !== undefined) {
+              const numKm = Number(synced.distancia_km);
+              if (Number.isFinite(numKm) && numKm >= 0.1) {
+                const rounded = Math.round(numKm * 10) / 10;
+                setDetail((prev) =>
+                  prev
+                    ? { ...prev, viagem: { ...prev.viagem, distancia_km: rounded } }
+                    : prev,
+                );
+              }
+            }
+          }}
+          onNavigate={onNavigate}
+        />
+
         <div className={cx(styles, commonStyles, "detail-section-grid")}>
           <div className={cx(styles, commonStyles, "detail-kv")}>
             <span>Abertura</span>
@@ -695,6 +757,7 @@ function TripDetailView({
                 className={cx(styles, commonStyles, "modal-close")}
                 type="button"
                 aria-label="Fechar"
+                disabled={manualSaving}
                 onClick={() => setManualModalOpen(false)}
               >
                 ×
@@ -849,6 +912,7 @@ function TripDetailView({
                 className={cx(styles, commonStyles, "modal-close")}
                 type="button"
                 aria-label="Fechar"
+                disabled={closeSaving}
                 onClick={() => setCloseModalOpen(false)}
               >
                 ×
@@ -906,6 +970,7 @@ export function OnibusViagensPage({ codigoViagem, canAdmin, canManual, canExport
   if (codigoViagem) {
     return (
       <TripDetailView
+        key={codigoViagem}
         codigoViagem={codigoViagem}
         canAdmin={canAdmin}
         canManual={canManual}
@@ -1033,21 +1098,30 @@ function TripListView({
 
   const openGestaoModal = () => {
     const activeBuses = veiculos.filter((v) => v.ativo);
-    const activeRoutes = rotas.filter((r) => r.ativo);
     openKeyRef.current = generateUuid();
     setOpenVeiculoId(activeBuses[0] ? String(activeBuses[0].id_veiculo) : "");
-    setOpenRotaId(activeRoutes[0] ? String(activeRoutes[0].id_rota) : "");
-    setOpenSentido(activeRoutes[0]?.sentido_padrao ?? "ENTRADA");
+    setOpenRotaId("");
+    setOpenSentido("ENTRADA");
     setOpenMotoristaId(motoristas[0] ? String(motoristas[0].id_pessoa) : "");
     setOpenMotivo("");
     setOpenError("");
     setOpenModal(true);
   };
 
+  useEffect(() => {
+    if (!openModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !openSaving) setOpenModal(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openModal, openSaving]);
+
   const handleOpenTripSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!openVeiculoId || !openRotaId || !openMotoristaId) {
-      setOpenError("Selecione ônibus, rota e motorista.");
+    const resolvedVeiculoId = openVeiculoId || (singleActiveBus ? String(singleActiveBus.id_veiculo) : "");
+    if (!resolvedVeiculoId || !openMotoristaId) {
+      setOpenError("Selecione ônibus e motorista.");
       return;
     }
     if (openMotivo.trim().length < 3) {
@@ -1057,11 +1131,12 @@ function TripListView({
     setOpenSaving(true);
     setOpenError("");
     try {
+      const hasRoute = Boolean(openRotaId);
       const created = await onibusApi.openTripGestao(
         {
-          id_veiculo: Number(openVeiculoId),
-          id_rota: Number(openRotaId),
-          sentido: openSentido,
+          id_veiculo: Number(resolvedVeiculoId),
+          id_rota: hasRoute ? Number(openRotaId) : null,
+          sentido: hasRoute ? openSentido : null,
           id_pessoa_motorista: Number(openMotoristaId),
           motivo: openMotivo.trim(),
         },
@@ -1285,7 +1360,8 @@ function TripListView({
                     <td data-label="Ônibus e Rota">
                       <strong>{trip.nome_veiculo}</strong>
                       <span className={cx(styles, commonStyles, "subtext")}>
-                        {trip.nome_rota ?? "Sem rota"} · {trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}
+                        {trip.nome_rota ?? "Trajeto livre (Cobli)"}
+                        {trip.sentido ? ` · ${trip.sentido === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
                       </span>
                     </td>
                     <td data-label="Motorista">
@@ -1376,6 +1452,7 @@ function TripListView({
                 className={cx(styles, commonStyles, "modal-close")}
                 type="button"
                 aria-label="Fechar"
+                disabled={openSaving}
                 onClick={() => setOpenModal(false)}
               >
                 ×
@@ -1430,9 +1507,8 @@ function TripListView({
 
               <div className={cx(styles, commonStyles, "field-grid-two")}>
                 <label className={cx(styles, commonStyles, "form-field")}>
-                  <span>Rota</span>
+                  <span>Rota (opcional — padrão Cobli livre)</span>
                   <select
-                    required
                     value={openRotaId}
                     onChange={(e) => {
                       const nextId = e.target.value;
@@ -1441,7 +1517,7 @@ function TripListView({
                       if (found) setOpenSentido(found.sentido_padrao);
                     }}
                   >
-                    <option value="">Selecione...</option>
+                    <option value="">Trajeto livre (GPS Cobli)</option>
                     {rotas
                       .filter((r) => r.ativo)
                       .map((r) => (
@@ -1452,16 +1528,18 @@ function TripListView({
                   </select>
                 </label>
 
-                <label className={cx(styles, commonStyles, "form-field")}>
-                  <span>Sentido</span>
-                  <select
-                    value={openSentido}
-                    onChange={(e) => setOpenSentido(e.target.value as OnibusSentido)}
-                  >
-                    <option value="ENTRADA">Entrada</option>
-                    <option value="SAIDA">Saída</option>
-                  </select>
-                </label>
+                {openRotaId && (
+                  <label className={cx(styles, commonStyles, "form-field")}>
+                    <span>Sentido</span>
+                    <select
+                      value={openSentido}
+                      onChange={(e) => setOpenSentido(e.target.value as OnibusSentido)}
+                    >
+                      <option value="ENTRADA">Entrada</option>
+                      <option value="SAIDA">Saída</option>
+                    </select>
+                  </label>
+                )}
               </div>
 
               <label className={cx(styles, commonStyles, "form-field")}>

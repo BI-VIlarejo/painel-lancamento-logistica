@@ -1,10 +1,11 @@
 /**
  * Aplicativo PWA do Terminal do Ônibus (`/onibus/terminal`).
  *
- * Opera em modo quiosque tela cheia mantendo stream de câmera persistente, WakeLock,
- * GPS e fila offline em `IndexedDB`. Controla abertura/encerramento de viagens (rosto ou
- * PIN pessoal do motorista), registro facial de embarques, lista a bordo, cadastro de
- * passageiros pelo motorista e cadastro de motoristas via PIN universal.
+ * Opera em modo quiosque tela cheia mantendo stream de câmera persistente, WakeLock e
+ * fila offline em `IndexedDB` (o trajeto GPS do ônibus é coletado pela integração Cobli).
+ * Controla abertura/encerramento direto de viagens (rosto ou PIN pessoal do motorista),
+ * registro facial contínuo de embarques, lista a bordo e cadastro de motoristas via PIN
+ * universal. O cadastro de passageiros é exclusivo do Portal RH e do link de gestores.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -40,12 +41,10 @@ import {
 } from "../terminalApi";
 import {
   playTerminalBeep,
-  requestCurrentGps,
-  suggestClosestRouteId,
   TerminalWakeLockController,
   unlockTerminalAudio,
 } from "../terminalHardware";
-import type { GpsSample } from "../terminalHardware";
+import { formatKm } from "../api";
 import {
   clearTerminalToken,
   countOfflineQueue,
@@ -57,7 +56,6 @@ import {
   saveCachedTerminalContext,
 } from "../terminalStorage";
 import type {
-  OnibusSentido,
   OnibusTerminalABordoItem,
   OnibusTerminalCloseTripResponse,
   OnibusTerminalContext,
@@ -75,28 +73,24 @@ type TerminalScreen =
   | "IDENTIFICANDO_MOTORISTA"
   | "MOTORISTA_PIN"
   | "CADASTRO_MOTORISTA_PIN"
-  | "ESCOLHER_ROTA"
   | "AGUARDANDO_PASSAGEIRO"
   | "RESULTADO"
   | "MENU_MOTORISTA"
   | "RESUMO_ENCERRAMENTO"
-  | "CADASTRAR_PASSAGEIRO_FORM"
-  | "CADASTRAR_PASSAGEIRO_CAPTURA"
-  | "CADASTRAR_PASSAGEIRO_SUCESSO";
+  | "CADASTRAR_MOTORISTA_FORM"
+  | "CADASTRAR_MOTORISTA_CAPTURA"
+  | "CADASTRAR_MOTORISTA_SUCESSO";
 
-type RegisterMode = "PASSAGEIRO" | "MOTORISTA";
-
-type RegisteredPersonSummary = {
-  mode: RegisterMode;
+type RegisteredDriverSummary = {
   nome_completo: string;
   matricula: string;
   quantidade_templates: number;
-  eh_passageiro?: boolean;
-  possui_pin?: boolean;
+  eh_passageiro: boolean;
+  possui_pin: boolean;
   offline?: boolean;
 };
 
-type DriverPurpose = "OPEN" | "CLOSE" | "REGISTER";
+type DriverPurpose = "OPEN" | "CLOSE";
 
 const TOTAL_REGISTER_POSES = GUIDED_ENROLLMENT_POSES.length;
 const BOARDING_RESULT_WAIT_MS = 1800;
@@ -158,14 +152,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [cameraFlashKey, setCameraFlashKey] = useState(0);
 
   const [driverPurpose, setDriverPurpose] = useState<DriverPurpose>("OPEN");
-  const [driverAuth, setDriverAuth] = useState<DriverAuthState | null>(null);
   const [driverFailCount, setDriverFailCount] = useState(0);
   const [driverPin, setDriverPin] = useState("");
   const [flowError, setFlowError] = useState("");
   const [busy, setBusy] = useState(false);
-
-  const [selectedRouteId, setSelectedRouteId] = useState<number | null>(null);
-  const [selectedSentido, setSelectedSentido] = useState<OnibusSentido>("ENTRADA");
 
   const [consecutiveBoardFails, setConsecutiveBoardFails] = useState(0);
   const [resultBanner, setResultBanner] = useState<ResultBanner | null>(null);
@@ -177,8 +167,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [closeSummary, setCloseSummary] = useState<OnibusTerminalCloseTripResponse | null>(null);
   const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
 
-  const [registerReturnScreen, setRegisterReturnScreen] = useState<"SEM_VIAGEM" | "MENU_MOTORISTA">("SEM_VIAGEM");
-  const [registerMode, setRegisterMode] = useState<RegisterMode>("PASSAGEIRO");
   const [universalCadastroPin, setUniversalCadastroPin] = useState("");
   const [driverRegisterAuthToken, setDriverRegisterAuthToken] = useState("");
   const [driverRegisterOfflineMode, setDriverRegisterOfflineMode] = useState(false);
@@ -194,7 +182,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [registerHoldProgress, setRegisterHoldProgress] = useState(0);
   const [registerInCooldown, setRegisterInCooldown] = useState(false);
   const [registerCaptureKey, setRegisterCaptureKey] = useState(0);
-  const [registeredPerson, setRegisteredPerson] = useState<RegisteredPersonSummary | null>(null);
+  const [registeredDriver, setRegisteredDriver] = useState<RegisteredDriverSummary | null>(null);
 
   const resetRegistrationFormFields = () => {
     setRegisterName("");
@@ -208,7 +196,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterDisplayedMessage("Encaixe o rosto dentro do oval.");
     setRegisterHoldProgress(0);
     setRegisterInCooldown(false);
-    setRegisteredPerson(null);
+    setRegisteredDriver(null);
     setFlowError("");
   };
 
@@ -216,7 +204,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const streamRef = useRef<MediaStream | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
   const handsFreeAbortRef = useRef<AbortController | null>(null);
-  const lastGpsRef = useRef<GpsSample | null>(null);
   const wakeLockRef = useRef<TerminalWakeLockController | null>(null);
   const resultTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
@@ -234,6 +221,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   screenRef.current = screen;
   consecutiveBoardFailsRef.current = consecutiveBoardFails;
   openTripIdRef.current = context?.viagem_aberta?.id_viagem ?? 0;
+
+  const stopCameraIfNoTrip = useCallback(() => {
+    if (!openTripIdRef.current) {
+      stopCameraStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
+    }
+  }, []);
 
   const ensureCameraWarm = useCallback(async (): Promise<HTMLVideoElement> => {
     const video = videoRef.current;
@@ -383,7 +377,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   }, [onNavigate, refreshContext]);
 
-  // Bootstrap: WakeLock + modelos locais + contexto + fila IndexedDB + watchPosition
+  // Bootstrap: WakeLock + modelos locais + contexto + fila IndexedDB
   useEffect(() => {
     if (!getTerminalToken()) {
       onNavigate("/onibus/terminal/parear");
@@ -401,22 +395,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     void ensureFaceModelsLoaded((stage) => setModelsLoadingMsg(stage))
       .then(() => setModelsLoadingMsg(""))
       .catch(() => setModelsLoadingMsg(""));
-
-    let geoWatchId: number | null = null;
-    if (navigator.geolocation) {
-      geoWatchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          lastGpsRef.current = {
-            lat: pos.coords.latitude.toFixed(6),
-            lng: pos.coords.longitude.toFixed(6),
-            precisao_m: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy.toFixed(2) : null,
-            capturedAtMs: Date.now(),
-          };
-        },
-        () => undefined,
-        { enableHighAccuracy: true, maximumAge: 30_000, timeout: 10_000 },
-      );
-    }
 
     const handleOnline = () => {
       setIsOnline(true);
@@ -437,9 +415,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.clearInterval(syncInterval);
-      if (geoWatchId !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(geoWatchId);
-      }
       if (resultTimerRef.current !== null) window.clearTimeout(resultTimerRef.current);
       scanAbortRef.current?.abort();
       handsFreeAbortRef.current?.abort();
@@ -448,9 +423,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     };
   }, [flushOfflineQueue, onNavigate, refreshContext]);
 
-  // Captura guiada estilo Gov.br das 3 poses (frontal, esquerda, direita) no cadastro pelo terminal
+  // Captura guiada estilo Gov.br das 3 poses (frontal, esquerda, direita) no cadastro de motorista
   useEffect(() => {
-    if (screen !== "CADASTRAR_PASSAGEIRO_CAPTURA" || busy || modelsLoadingMsg) {
+    if (screen !== "CADASTRAR_MOTORISTA_CAPTURA" || busy || modelsLoadingMsg) {
       return;
     }
     if (registerSamplesRef.current.length >= TOTAL_REGISTER_POSES) {
@@ -495,27 +470,31 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     };
   }, [screen, busy, modelsLoadingMsg, registerCaptureKey]);
 
-  // Monitora os 75 min e encerra a viagem na interface ao bater o limite de 90 min
+  const openTripCodigo = context?.viagem_aberta?.codigo_viagem ?? null;
+  const openTripAutoCloseAt = context?.viagem_aberta?.fecha_automatico_em ?? null;
+  const openTripId = context?.viagem_aberta?.id_viagem ?? 0;
+  const autoCloseLimitMin = context?.configuracao.fechamento_automatico_min ?? 90;
+
+  // Monitora o prazo restante e encerra a viagem na interface ao bater o limite configurado
   useEffect(() => {
-    const trip = context?.viagem_aberta;
-    if (!trip) {
+    if (!openTripCodigo || !openTripAutoCloseAt) {
       setMinutesLeft(null);
       autoExpiredTripRef.current = null;
       return;
     }
     const updateClock = () => {
-      const remaining = minutesRemainingUntil(trip.fecha_automatico_em);
+      const remaining = minutesRemainingUntil(openTripAutoCloseAt);
       setMinutesLeft(remaining);
-      if (remaining > 0 || autoExpiredTripRef.current === trip.codigo_viagem) {
+      if (remaining > 0 || autoExpiredTripRef.current === openTripCodigo) {
         return;
       }
-      autoExpiredTripRef.current = trip.codigo_viagem;
+      autoExpiredTripRef.current = openTripCodigo;
 
-      if (navigator.onLine && trip.id_viagem > 0) {
+      if (navigator.onLine && openTripId > 0) {
         void refreshContext();
       } else {
         setContext((prev) => {
-          if (!prev?.viagem_aberta || prev.viagem_aberta.codigo_viagem !== trip.codigo_viagem) {
+          if (!prev?.viagem_aberta || prev.viagem_aberta.codigo_viagem !== openTripCodigo) {
             return prev;
           }
           const next = { ...prev, viagem_aberta: null };
@@ -536,14 +515,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         }
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
-        setFlowError("Viagem encerrada automaticamente após o limite de 90 minutos.");
+        setFlowError(`Viagem encerrada automaticamente após o limite de ${autoCloseLimitMin} minutos.`);
         setScreen("SEM_VIAGEM");
       }
     };
     updateClock();
     const timer = window.setInterval(updateClock, 20_000);
     return () => window.clearInterval(timer);
-  }, [context?.viagem_aberta, refreshContext]);
+  }, [openTripCodigo, openTripAutoCloseAt, openTripId, autoCloseLimitMin, refreshContext]);
 
   const showResultAndReturn = useCallback(
     (banner: ResultBanner, returnScreen: TerminalScreen, durationMs = BOARDING_RESULT_WAIT_MS) => {
@@ -564,73 +543,165 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     [],
   );
 
-  const getFreshBoardingGps = useCallback((): GpsSample | null => {
-    const sample = lastGpsRef.current;
-    if (!sample) return null;
-    // Regra 5.10: usa a última posição somente se tiver até 2 minutos
-    if (Date.now() - sample.capturedAtMs > 120_000) return null;
-    return sample;
-  }, []);
+  const openTripImmediately = async (auth: DriverAuthState) => {
+    setFlowError("");
+    setBusy(true);
+    try {
+      // Decisão 1A + Cobli: abertura direta sem rota e sem exigir GPS do celular.
+      // O rastreamento completo rua a rua é consultado diretamente no rastreador Cobli do ônibus.
+      const key = generateUuid();
+
+      if (auth.mode === "ONLINE" && navigator.onLine) {
+        try {
+          const trip = await terminalApi.openTrip({
+            token_motorista: auth.token,
+            lat: null,
+            lng: null,
+            precisao_m: null,
+            chave_idempotencia: key,
+          });
+          setContext((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, viagem_aberta: trip };
+            saveCachedTerminalContext(next);
+            return next;
+          });
+          setConsecutiveBoardFails(0);
+          setHandsFreePaused(false);
+          playTerminalBeep("success");
+          setScreen("AGUARDANDO_PASSAGEIRO");
+          return;
+        } catch (err: unknown) {
+          if (!(err instanceof TerminalNetworkError)) throw err;
+          setIsOnline(false);
+        }
+      }
+
+      // Abertura offline direta (sem rota e sem trava de GPS)
+      if (!auth.imagensMotorista && !auth.pin) {
+        throw new Error(
+          "A conexão caiu após identificar o motorista. Volte e inicie novamente no modo offline (rosto ou PIN).",
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const queued = await enqueueOfflineItem({
+        tipo: "ABRIR_VIAGEM",
+        chave_idempotencia: key,
+        capturado_em: nowIso,
+        imagens_base64: auth.imagensMotorista ?? null,
+        versao_modelo: auth.imagensMotorista ? FACE_MODEL_VERSION : null,
+        matricula_motorista: auth.mode === "OFFLINE" ? (auth.matricula ?? null) : null,
+        pin_motorista: auth.pin ?? null,
+        id_rota: null,
+        sentido: null,
+        lat: null,
+        lng: null,
+        precisao_m: null,
+      });
+      setOfflineCount(queued);
+      setContext((prev) => {
+        if (!prev) return prev;
+        const limitMin = prev.configuracao.fechamento_automatico_min || 90;
+        const offlineTrip = {
+          id_viagem: -1,
+          codigo_viagem: key,
+          id_rota: null,
+          nome_rota: null,
+          sentido: null,
+          id_pessoa_motorista: -1,
+          nome_motorista: auth.nome,
+          abertura_por: auth.imagensMotorista ? "FACIAL" : "PIN",
+          iniciada_em: nowIso,
+          fecha_automatico_em: new Date(Date.now() + limitMin * 60_000).toISOString(),
+          a_bordo_count: 0,
+          pendentes_count: 0,
+        };
+        const next = { ...prev, viagem_aberta: offlineTrip };
+        saveCachedTerminalContext(next);
+        return next;
+      });
+      setConsecutiveBoardFails(0);
+      setHandsFreePaused(false);
+      playTerminalBeep("already");
+      setScreen("AGUARDANDO_PASSAGEIRO");
+    } catch (err: unknown) {
+      if (err instanceof TerminalAuthRevokedError) {
+        clearTerminalToken();
+        onNavigate("/onibus/terminal/parear");
+        return;
+      }
+      playTerminalBeep("error");
+      if (err instanceof ApiError && err.status === 409) {
+        // Outra origem (gestão ou outro terminal) já abriu viagem para este ônibus — sincroniza
+        await refreshContext();
+        setFlowError(err.message);
+        if (!openTripIdRef.current) {
+          stopCameraIfNoTrip();
+          setScreen("SEM_VIAGEM");
+        }
+        return;
+      }
+      stopCameraIfNoTrip();
+      setFlowError(messageFromApiError(err));
+      setScreen("SEM_VIAGEM");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const proceedAfterDriverAuth = async (auth: DriverAuthState, purpose: DriverPurpose) => {
-    setDriverAuth(auth);
     setDriverFailCount(0);
     setFlowError("");
 
     if (purpose === "OPEN") {
-      const routes = context?.rotas_ativas ?? [];
-      const suggestedId = suggestClosestRouteId(routes);
-      const suggestedRoute = routes.find((r) => r.id_rota === suggestedId) ?? routes[0] ?? null;
-      setSelectedRouteId(suggestedRoute?.id_rota ?? null);
-      setSelectedSentido(suggestedRoute?.sentido_padrao ?? "ENTRADA");
-      setScreen("ESCOLHER_ROTA");
-      return;
-    }
-
-    if (purpose === "REGISTER") {
-      setRegisterMode("PASSAGEIRO");
-      setDriverRegisterAuthToken("");
-      setDriverRegisterOfflineMode(false);
-      resetRegistrationFormFields();
-      setScreen("CADASTRAR_PASSAGEIRO_FORM");
+      await openTripImmediately(auth);
       return;
     }
 
     // Encerrar viagem imediatamente após confirmação do motorista
     setBusy(true);
     try {
-      const gps = getFreshBoardingGps();
-      if (auth.mode === "ONLINE") {
-        const summary = await terminalApi.closeTrip({
-          token_motorista: auth.token,
-          lat: gps?.lat ?? null,
-          lng: gps?.lng ?? null,
-        });
-        setCloseSummary(summary);
-        setContext((prev) => {
-          if (!prev) return prev;
-          const next = { ...prev, viagem_aberta: null };
-          saveCachedTerminalContext(next);
-          return next;
-        });
-        stopCameraStream(streamRef.current, videoRef.current);
-        streamRef.current = null;
-        playTerminalBeep("success");
-        setScreen("RESUMO_ENCERRAMENTO");
-        return;
+      if (auth.mode === "ONLINE" && navigator.onLine && openTripIdRef.current > 0) {
+        try {
+          const summary = await terminalApi.closeTrip({
+            token_motorista: auth.token,
+            lat: null,
+            lng: null,
+          });
+          setCloseSummary(summary);
+          setContext((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, viagem_aberta: null };
+            saveCachedTerminalContext(next);
+            return next;
+          });
+          stopCameraStream(streamRef.current, videoRef.current);
+          streamRef.current = null;
+          playTerminalBeep("success");
+          setScreen("RESUMO_ENCERRAMENTO");
+          return;
+        } catch (err: unknown) {
+          if (!(err instanceof TerminalNetworkError)) throw err;
+          setIsOnline(false);
+        }
       }
 
-      // Encerramento offline
+      // Encerramento offline (viagem aberta offline ou queda de sinal após identificar motorista)
+      if (!auth.imagensMotorista && !auth.pin) {
+        throw new Error(
+          "A conexão caiu após identificar o motorista. Volte e encerre novamente no modo offline (rosto ou PIN).",
+        );
+      }
       const item: OnibusTerminalSyncItem = {
         tipo: "ENCERRAR_VIAGEM",
         chave_idempotencia: generateUuid(),
         capturado_em: new Date().toISOString(),
         imagens_base64: auth.imagensMotorista ?? null,
         versao_modelo: auth.imagensMotorista ? FACE_MODEL_VERSION : null,
-        matricula_motorista: auth.matricula ?? null,
+        matricula_motorista: auth.mode === "OFFLINE" ? (auth.matricula ?? null) : null,
         pin_motorista: auth.pin ?? null,
-        lat: gps?.lat ?? null,
-        lng: gps?.lng ?? null,
+        lat: null,
+        lng: null,
       };
       const queued = await enqueueOfflineItem(item);
       setOfflineCount(queued);
@@ -669,9 +740,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     purpose: DriverPurpose,
     fallbackReturn?: "SEM_VIAGEM" | "MENU_MOTORISTA",
   ) => {
+    if (busy || scanAbortRef.current) return;
     const returnOnAbort =
-      fallbackReturn ?? (purpose === "OPEN" ? "SEM_VIAGEM" : purpose === "CLOSE" ? "MENU_MOTORISTA" : registerReturnScreen);
+      fallbackReturn ?? (purpose === "OPEN" ? "SEM_VIAGEM" : "MENU_MOTORISTA");
     unlockTerminalAudio();
+    const isNewPurpose = driverPurpose !== purpose;
+    const prevFailCount = isNewPurpose ? 0 : driverFailCount;
+    if (isNewPurpose) {
+      setDriverFailCount(0);
+    }
     setDriverPurpose(purpose);
     setFlowError("");
     setScanSecondsLeft(8);
@@ -730,8 +807,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           return;
         }
         playTerminalBeep("error");
-        const nextFails = driverFailCount + 1;
+        const nextFails = prevFailCount + 1;
         setDriverFailCount(nextFails);
+        stopCameraIfNoTrip();
         if (nextFails >= 3) {
           setFlowError("Rosto não reconhecido em 3 tentativas. Informe seu PIN de motorista.");
           setDriverPin("");
@@ -763,6 +841,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         return;
       }
       playTerminalBeep("error");
+      stopCameraIfNoTrip();
       const msg = err instanceof Error ? err.message : "Erro ao identificar motorista.";
       if (msg.toLowerCase().includes("câmera")) {
         setCameraError(msg);
@@ -776,20 +855,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   };
 
-  const startDriverRegisterFlow = (fromScreen: "SEM_VIAGEM" | "MENU_MOTORISTA") => {
-    unlockTerminalAudio();
-    setRegisterMode("PASSAGEIRO");
-    setDriverRegisterAuthToken("");
-    setDriverRegisterOfflineMode(false);
-    setRegisterReturnScreen(fromScreen);
-    setFlowError("");
-    void startDriverFaceScan("REGISTER", fromScreen);
-  };
-
   const startDriverRegistrationFlow = () => {
     unlockTerminalAudio();
-    setRegisterMode("MOTORISTA");
-    setRegisterReturnScreen("SEM_VIAGEM");
     setUniversalCadastroPin("");
     setDriverRegisterAuthToken("");
     setDriverRegisterOfflineMode(false);
@@ -810,10 +877,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setIsOnline(false);
       setDriverRegisterAuthToken("");
       setDriverRegisterOfflineMode(true);
-      setRegisterMode("MOTORISTA");
       resetRegistrationFormFields();
       playTerminalBeep("already");
-      setScreen("CADASTRAR_PASSAGEIRO_FORM");
+      setScreen("CADASTRAR_MOTORISTA_FORM");
       return;
     }
     setBusy(true);
@@ -822,9 +888,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       playTerminalBeep("success");
       setDriverRegisterAuthToken(auth.token_autorizacao);
       setDriverRegisterOfflineMode(false);
-      setRegisterMode("MOTORISTA");
       resetRegistrationFormFields();
-      setScreen("CADASTRAR_PASSAGEIRO_FORM");
+      setScreen("CADASTRAR_MOTORISTA_FORM");
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
@@ -835,10 +900,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setIsOnline(false);
         setDriverRegisterAuthToken("");
         setDriverRegisterOfflineMode(true);
-        setRegisterMode("MOTORISTA");
         resetRegistrationFormFields();
         playTerminalBeep("already");
-        setScreen("CADASTRAR_PASSAGEIRO_FORM");
+        setScreen("CADASTRAR_MOTORISTA_FORM");
         return;
       }
       playTerminalBeep("error");
@@ -854,25 +918,19 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setFlowError("");
     const cleanedName = registerName.trim();
     if (cleanedName.length < 2) {
-      setFlowError(
-        registerMode === "MOTORISTA"
-          ? "Informe o nome completo do motorista."
-          : "Informe o nome completo do passageiro.",
-      );
+      setFlowError("Informe o nome completo do motorista.");
       return;
     }
-    if (registerMode === "MOTORISTA") {
-      const personalPin = driverPersonalPin.trim();
-      const personalConfirm = driverPersonalPinConfirm.trim();
-      if (personalPin || personalConfirm) {
-        if (!/^[0-9]{6,8}$/.test(personalPin)) {
-          setFlowError("O PIN pessoal do motorista deve conter de 6 a 8 dígitos numéricos.");
-          return;
-        }
-        if (personalPin !== personalConfirm) {
-          setFlowError("A confirmação do PIN pessoal não confere.");
-          return;
-        }
+    const personalPin = driverPersonalPin.trim();
+    const personalConfirm = driverPersonalPinConfirm.trim();
+    if (personalPin || personalConfirm) {
+      if (!/^[0-9]{6,8}$/.test(personalPin)) {
+        setFlowError("O PIN pessoal do motorista deve conter de 6 a 8 dígitos numéricos.");
+        return;
+      }
+      if (personalPin !== personalConfirm) {
+        setFlowError("A confirmação do PIN pessoal não confere.");
+        return;
       }
     }
     if (!registerLgpdAccepted) {
@@ -888,7 +946,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setRegisterHoldProgress(0);
       setRegisterInCooldown(false);
       setRegisterCaptureKey((prev) => prev + 1);
-      setScreen("CADASTRAR_PASSAGEIRO_CAPTURA");
+      setScreen("CADASTRAR_MOTORISTA_CAPTURA");
     } catch (err: unknown) {
       setCameraError(err instanceof Error ? err.message : "Erro ao abrir a câmera frontal.");
       setScreen("ERRO_CAMERA");
@@ -906,18 +964,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterCaptureKey((prev) => prev + 1);
   };
 
-  const handleSaveRegisteredPerson = async (samplesOverride?: GuidedEnrollmentSample[]) => {
+  const handleSaveRegisteredDriver = async (samplesOverride?: GuidedEnrollmentSample[]) => {
     const samplesToSave = samplesOverride ?? registerSamples;
     if (samplesToSave.length < TOTAL_REGISTER_POSES) {
       setFlowError(`Aguarde concluir as ${TOTAL_REGISTER_POSES} poses guiadas antes de salvar.`);
       return;
     }
-    if (registerMode === "PASSAGEIRO" && !driverAuth) {
-      setFlowError("Identifique o motorista novamente para salvar o passageiro.");
-      setScreen(registerReturnScreen);
-      return;
-    }
-    if (registerMode === "MOTORISTA" && !driverRegisterAuthToken && !universalCadastroPin.trim()) {
+    if (!driverRegisterAuthToken && !universalCadastroPin.trim()) {
       setFlowError("Informe o PIN universal novamente para autorizar o cadastro do motorista.");
       setScreen("CADASTRO_MOTORISTA_PIN");
       return;
@@ -932,129 +985,75 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setIsOnline(false);
       const key = generateUuid();
       const capturedIso = new Date().toISOString();
-      if (registerMode === "MOTORISTA") {
-        const pinUniversal = universalCadastroPin.trim();
-        if (!pinUniversal) {
-          throw new Error("Sem internet e sem PIN universal em memória. Informe o PIN novamente.");
-        }
-        const queued = await enqueueOfflineItem({
-          tipo: "CADASTRAR_MOTORISTA",
-          chave_idempotencia: key,
-          capturado_em: capturedIso,
-          nome_completo: cleanedName,
-          imagens_base64: imagensBase64,
-          qualidade,
-          versao_modelo: FACE_MODEL_VERSION,
-          pin_universal_cadastro: pinUniversal,
-          pin_novo_motorista: personalPin,
-          eh_passageiro: driverAlsoPassenger,
-          termo_lgpd_versao: "v1.0",
-        });
-        setOfflineCount(queued);
-        setRegisteredPerson({
-          mode: "MOTORISTA",
-          nome_completo: cleanedName,
-          matricula: "Pendente (offline)",
-          quantidade_templates: imagensBase64.length,
-          eh_passageiro: driverAlsoPassenger,
-          possui_pin: Boolean(personalPin),
-          offline: true,
-        });
-      } else {
-        if (!driverAuth) {
-          throw new Error("Autorização do motorista ausente para salvar passageiro offline.");
-        }
-        if (!driverAuth.imagensMotorista && !driverAuth.pin) {
-          throw new Error(
-            "A conexão caiu após autenticar o motorista. Identifique o motorista novamente no modo offline.",
-          );
-        }
-        const queued = await enqueueOfflineItem({
-          tipo: "CADASTRAR_PASSAGEIRO",
-          chave_idempotencia: key,
-          capturado_em: capturedIso,
-          nome_completo: cleanedName,
-          imagens_base64: imagensBase64,
-          imagens_motorista_base64: driverAuth.imagensMotorista ?? null,
-          pin_motorista: driverAuth.pin ?? null,
-          qualidade,
-          versao_modelo: FACE_MODEL_VERSION,
-          termo_lgpd_versao: "v1.0",
-        });
-        setOfflineCount(queued);
-        setRegisteredPerson({
-          mode: "PASSAGEIRO",
-          nome_completo: cleanedName,
-          matricula: "Pendente (offline)",
-          quantidade_templates: imagensBase64.length,
-          offline: true,
-        });
+      const pinUniversal = universalCadastroPin.trim();
+      if (!pinUniversal) {
+        throw new Error("Sem internet e sem PIN universal em memória. Informe o PIN novamente.");
       }
+      const queued = await enqueueOfflineItem({
+        tipo: "CADASTRAR_MOTORISTA",
+        chave_idempotencia: key,
+        capturado_em: capturedIso,
+        nome_completo: cleanedName,
+        imagens_base64: imagensBase64,
+        qualidade,
+        versao_modelo: FACE_MODEL_VERSION,
+        pin_universal_cadastro: pinUniversal,
+        pin_novo_motorista: personalPin,
+        eh_passageiro: driverAlsoPassenger,
+        termo_lgpd_versao: "v1.0",
+      });
+      setOfflineCount(queued);
+      setRegisteredDriver({
+        nome_completo: cleanedName,
+        matricula: "Pendente (offline)",
+        quantidade_templates: imagensBase64.length,
+        eh_passageiro: driverAlsoPassenger,
+        possui_pin: Boolean(personalPin),
+        offline: true,
+      });
       playTerminalBeep("already");
       if (!context?.viagem_aberta) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
       }
-      setScreen("CADASTRAR_PASSAGEIRO_SUCESSO");
+      setScreen("CADASTRAR_MOTORISTA_SUCESSO");
     };
 
     setBusy(true);
     setFlowError("");
     try {
       const shouldQueueOffline =
-        !navigator.onLine ||
-        (registerMode === "MOTORISTA" && (driverRegisterOfflineMode || !driverRegisterAuthToken)) ||
-        (registerMode === "PASSAGEIRO" && driverAuth?.mode !== "ONLINE");
+        !navigator.onLine || driverRegisterOfflineMode || !driverRegisterAuthToken;
 
       if (shouldQueueOffline) {
         await enqueueOfflineRegistration();
         return;
       }
 
-      if (registerMode === "MOTORISTA") {
-        const created = await terminalApi.registerDriver({
-          token_autorizacao: driverRegisterAuthToken,
-          nome_completo: cleanedName,
-          pin: personalPin,
-          eh_passageiro: driverAlsoPassenger,
-          imagens_base64: imagensBase64,
-          qualidade,
-          versao_modelo: FACE_MODEL_VERSION,
-          termo_lgpd_versao: "v1.0",
-        });
-        setRegisteredPerson({
-          mode: "MOTORISTA",
-          nome_completo: created.nome_completo,
-          matricula: created.matricula,
-          quantidade_templates: created.quantidade_templates,
-          eh_passageiro: created.eh_passageiro,
-          possui_pin: created.possui_pin,
-          offline: false,
-        });
-      } else {
-        if (!driverAuth || driverAuth.mode !== "ONLINE") return;
-        const created = await terminalApi.registerPassenger({
-          token_motorista: driverAuth.token,
-          nome_completo: cleanedName,
-          imagens_base64: imagensBase64,
-          qualidade,
-          versao_modelo: FACE_MODEL_VERSION,
-          termo_lgpd_versao: "v1.0",
-        });
-        setRegisteredPerson({
-          mode: "PASSAGEIRO",
-          nome_completo: created.nome_completo,
-          matricula: created.matricula,
-          quantidade_templates: created.quantidade_templates,
-          offline: false,
-        });
-      }
+      const created = await terminalApi.registerDriver({
+        token_autorizacao: driverRegisterAuthToken,
+        nome_completo: cleanedName,
+        pin: personalPin,
+        eh_passageiro: driverAlsoPassenger,
+        imagens_base64: imagensBase64,
+        qualidade,
+        versao_modelo: FACE_MODEL_VERSION,
+        termo_lgpd_versao: "v1.0",
+      });
+      setRegisteredDriver({
+        nome_completo: created.nome_completo,
+        matricula: created.matricula,
+        quantidade_templates: created.quantidade_templates,
+        eh_passageiro: created.eh_passageiro,
+        possui_pin: created.possui_pin,
+        offline: false,
+      });
       playTerminalBeep("success");
       if (!context?.viagem_aberta) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
       }
-      setScreen("CADASTRAR_PASSAGEIRO_SUCESSO");
+      setScreen("CADASTRAR_MOTORISTA_SUCESSO");
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
@@ -1077,14 +1076,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           stopCameraStream(streamRef.current, videoRef.current);
           streamRef.current = null;
         }
-        if (registerMode === "MOTORISTA") {
-          setDriverRegisterAuthToken("");
-          setFlowError("A autorização do PIN universal expirou. Informe o PIN universal novamente.");
-          setScreen("CADASTRO_MOTORISTA_PIN");
-        } else {
-          setFlowError("A confirmação do motorista expirou. Identifique-se novamente para cadastrar.");
-          setScreen(registerReturnScreen);
-        }
+        setDriverRegisterAuthToken("");
+        setFlowError("A autorização do PIN universal expirou. Informe o PIN universal novamente.");
+        setScreen("CADASTRO_MOTORISTA_PIN");
         return;
       }
       playTerminalBeep("error");
@@ -1144,116 +1138,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   };
 
-  const handleConfirmOpenTrip = async () => {
-    if (!driverAuth || selectedRouteId === null) {
-      setFlowError("Selecione uma rota para iniciar a viagem.");
-      return;
-    }
-    setFlowError("");
-    setBusy(true);
-    try {
-      // Regra 5.10: GPS obrigatório para abrir viagem
-      let gps: GpsSample;
-      try {
-        gps = await requestCurrentGps(8000);
-        lastGpsRef.current = gps;
-      } catch (gpsErr: unknown) {
-        const recent = getFreshBoardingGps();
-        if (!recent) {
-          throw gpsErr;
-        }
-        gps = recent;
-      }
-
-      const key = generateUuid();
-      if (driverAuth.mode === "ONLINE" && navigator.onLine) {
-        try {
-          const trip = await terminalApi.openTrip({
-            token_motorista: driverAuth.token,
-            id_rota: selectedRouteId,
-            sentido: selectedSentido,
-            lat: gps.lat,
-            lng: gps.lng,
-            precisao_m: gps.precisao_m,
-            chave_idempotencia: key,
-          });
-          setContext((prev) => {
-            if (!prev) return prev;
-            const next = { ...prev, viagem_aberta: trip };
-            saveCachedTerminalContext(next);
-            return next;
-          });
-          setConsecutiveBoardFails(0);
-          setHandsFreePaused(false);
-          playTerminalBeep("success");
-          setScreen("AGUARDANDO_PASSAGEIRO");
-          return;
-        } catch (err: unknown) {
-          if (!(err instanceof TerminalNetworkError)) throw err;
-          setIsOnline(false);
-        }
-      }
-
-      // Abertura offline (Regra 5.9)
-      if (!driverAuth.imagensMotorista && !driverAuth.pin) {
-        throw new Error(
-          "A conexão caiu após identificar o motorista. Volte e inicie novamente no modo offline (rosto ou PIN).",
-        );
-      }
-      const routeObj = context?.rotas_ativas.find((r) => r.id_rota === selectedRouteId);
-      const nowIso = new Date().toISOString();
-      const queued = await enqueueOfflineItem({
-        tipo: "ABRIR_VIAGEM",
-        chave_idempotencia: key,
-        capturado_em: nowIso,
-        imagens_base64: driverAuth.imagensMotorista ?? null,
-        versao_modelo: driverAuth.imagensMotorista ? FACE_MODEL_VERSION : null,
-        matricula_motorista: driverAuth.mode === "OFFLINE" ? (driverAuth.matricula ?? null) : null,
-        pin_motorista: driverAuth.pin ?? null,
-        id_rota: selectedRouteId,
-        sentido: selectedSentido,
-        lat: gps.lat,
-        lng: gps.lng,
-        precisao_m: gps.precisao_m,
-      });
-      setOfflineCount(queued);
-      setContext((prev) => {
-        if (!prev) return prev;
-        const offlineTrip = {
-          id_viagem: -1,
-          codigo_viagem: key,
-          id_rota: selectedRouteId,
-          nome_rota: routeObj?.nome ?? "Rota selecionada",
-          sentido: selectedSentido,
-          id_pessoa_motorista: -1,
-          nome_motorista: driverAuth.nome,
-          abertura_por: driverAuth.imagensMotorista ? "FACIAL" : "PIN",
-          iniciada_em: nowIso,
-          fecha_automatico_em: new Date(Date.now() + 90 * 60_000).toISOString(),
-          a_bordo_count: 0,
-          pendentes_count: 0,
-        };
-        const next = { ...prev, viagem_aberta: offlineTrip };
-        saveCachedTerminalContext(next);
-        return next;
-      });
-      setConsecutiveBoardFails(0);
-      setHandsFreePaused(false);
-      playTerminalBeep("already");
-      setScreen("AGUARDANDO_PASSAGEIRO");
-    } catch (err: unknown) {
-      if (err instanceof TerminalAuthRevokedError) {
-        clearTerminalToken();
-        onNavigate("/onibus/terminal/parear");
-        return;
-      }
-      playTerminalBeep("error");
-      setFlowError(messageFromApiError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const submitPassengerBoardingFrames = useCallback(
     async (captured: TwoFramesCaptureResult) => {
       setHandsFreeSubmitting(true);
@@ -1262,45 +1146,59 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
       const attemptNumber = consecutiveBoardFailsRef.current + 1;
       const isFinalAttempt = attemptNumber >= 3;
-      const gps = getFreshBoardingGps();
       const key = generateUuid();
       const capturedIso = new Date().toISOString();
 
       const enqueueOfflineBoarding = async () => {
         setIsOnline(false);
-        const queued = await enqueueOfflineItem({
-          tipo: "EMBARQUE",
-          chave_idempotencia: key,
-          capturado_em: capturedIso,
-          imagens_base64: captured.imagensBase64,
-          versao_modelo: FACE_MODEL_VERSION,
-          lat: gps?.lat ?? null,
-          lng: gps?.lng ?? null,
-          precisao_m: gps?.precisao_m ?? null,
-          duracao_ms: captured.duracaoMs,
-        });
-        setOfflineCount(queued);
-        setConsecutiveBoardFails(0);
-        setContext((prev) => {
-          if (!prev?.viagem_aberta) return prev;
-          return {
-            ...prev,
-            viagem_aberta: {
-              ...prev.viagem_aberta,
-              a_bordo_count: prev.viagem_aberta.a_bordo_count + 1,
+        try {
+          const queued = await enqueueOfflineItem({
+            tipo: "EMBARQUE",
+            chave_idempotencia: key,
+            capturado_em: capturedIso,
+            imagens_base64: captured.imagensBase64,
+            versao_modelo: FACE_MODEL_VERSION,
+            lat: null,
+            lng: null,
+            precisao_m: null,
+            duracao_ms: captured.duracaoMs,
+          });
+          setOfflineCount(queued);
+          setConsecutiveBoardFails(0);
+          setContext((prev) => {
+            if (!prev?.viagem_aberta) return prev;
+            const next = {
+              ...prev,
+              viagem_aberta: {
+                ...prev.viagem_aberta,
+                a_bordo_count: prev.viagem_aberta.a_bordo_count + 1,
+              },
+            };
+            saveCachedTerminalContext(next);
+            return next;
+          });
+          playTerminalBeep("already");
+          showResultAndReturn(
+            {
+              tone: "offline",
+              title: "Registrado (sem internet)",
+              subtitle: "Confirmação pendente — será sincronizado automaticamente.",
             },
-          };
-        });
-        playTerminalBeep("already");
-        showResultAndReturn(
-          {
-            tone: "offline",
-            title: "Registrado (sem internet)",
-            subtitle: "Confirmação pendente — será sincronizado automaticamente.",
-          },
-          "AGUARDANDO_PASSAGEIRO",
-          BOARDING_RESULT_WAIT_MS,
-        );
+            "AGUARDANDO_PASSAGEIRO",
+            BOARDING_RESULT_WAIT_MS,
+          );
+        } catch {
+          playTerminalBeep("error");
+          showResultAndReturn(
+            {
+              tone: "error",
+              title: "Armazenamento offline indisponível",
+              subtitle: "Não foi possível salvar no aparelho. Tente novamente com sinal.",
+            },
+            "AGUARDANDO_PASSAGEIRO",
+            BOARDING_RESULT_WAIT_MS,
+          );
+        }
       };
 
       try {
@@ -1313,9 +1211,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         const res = await terminalApi.board({
           imagens_base64: captured.imagensBase64,
           versao_modelo: FACE_MODEL_VERSION,
-          lat: gps?.lat ?? null,
-          lng: gps?.lng ?? null,
-          precisao_m: gps?.precisao_m ?? null,
+          lat: null,
+          lng: null,
+          precisao_m: null,
           capturado_em: capturedIso,
           duracao_ms: captured.duracaoMs,
           chave_idempotencia: key,
@@ -1415,7 +1313,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setScanHoldProgress(0);
       }
     },
-    [getFreshBoardingGps, onNavigate, refreshContext, showResultAndReturn],
+    [onNavigate, refreshContext, showResultAndReturn],
   );
 
   const openTripCode = context?.viagem_aberta?.codigo_viagem ?? null;
@@ -1549,10 +1447,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const cancelActiveScan = () => {
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
+    stopCameraIfNoTrip();
     if (driverPurpose === "CLOSE") {
       setScreen("MENU_MOTORISTA");
-    } else if (driverPurpose === "REGISTER") {
-      setScreen(registerReturnScreen);
     } else {
       setScreen("SEM_VIAGEM");
     }
@@ -1564,15 +1461,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const showCameraOverlay =
     isHandsFreeActive ||
     screen === "IDENTIFICANDO_MOTORISTA" ||
-    screen === "CADASTRAR_PASSAGEIRO_CAPTURA";
+    screen === "CADASTRAR_MOTORISTA_CAPTURA";
   const showAutoCloseWarning =
     Boolean(openTrip) && minutesLeft !== null && minutesLeft <= 15 && minutesLeft > 0;
 
-  const isRegisterCapture = screen === "CADASTRAR_PASSAGEIRO_CAPTURA";
+  const isRegisterCapture = screen === "CADASTRAR_MOTORISTA_CAPTURA";
   const registerDone = registerSamples.length >= TOTAL_REGISTER_POSES;
   const activeRegisterPose = GUIDED_ENROLLMENT_POSES[registerSamples.length] ?? null;
 
-  saveRegisteredPersonRef.current = handleSaveRegisteredPerson;
+  saveRegisteredPersonRef.current = handleSaveRegisteredDriver;
 
   // Salva automaticamente assim que as 3 poses guiadas forem capturadas sem exigir novo clique
   useEffect(() => {
@@ -1600,9 +1497,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     : modelsLoadingMsg
       ? modelsLoadingMsg
       : busy
-        ? registerMode === "MOTORISTA"
-          ? "Salvando motorista..."
-          : "Salvando passageiro..."
+        ? "Salvando motorista..."
         : registerDone
           ? `${TOTAL_REGISTER_POSES} poses concluídas! Finalizando cadastro...`
           : registerDisplayedMessage;
@@ -1640,7 +1535,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           <strong>{context?.nome_veiculo ?? context?.apelido ?? "Terminal do Ônibus"}</strong>
           <span>
             {openTrip
-              ? `${openTrip.nome_rota ?? "Rota ativa"} · ${openTrip.sentido === "ENTRADA" ? "Entrada" : "Saída"}`
+              ? openTrip.nome_rota
+                ? `${openTrip.nome_rota}${openTrip.sentido ? ` · ${openTrip.sentido === "ENTRADA" ? "Entrada" : "Saída"}` : ""}`
+                : "Viagem em andamento · Trajeto via Cobli"
               : context?.apelido ?? "Aguardando viagem"}
           </span>
         </div>
@@ -1699,7 +1596,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       {showAutoCloseWarning && (
         <div className={cx(styles, commonStyles, "kiosk-banner kiosk-banner-warn")} role="status">
           <span>
-            Aviso: a viagem será encerrada automaticamente em {minutesLeft} min (limite de 90 min).
+            Aviso: a viagem será encerrada automaticamente em {minutesLeft} min (limite de {autoCloseLimitMin} min).
           </span>
         </div>
       )}
@@ -1744,9 +1641,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                         : screen === "IDENTIFICANDO_MOTORISTA"
                           ? driverPurpose === "CLOSE"
                             ? "Encerrar viagem · Motorista"
-                            : driverPurpose === "REGISTER"
-                              ? "Cadastrar passageiro · Motorista"
-                              : "Iniciar viagem · Motorista"
+                            : "Iniciar viagem · Motorista"
                           : "Reconhecimento facial"}
                   </span>
                   {isHandsFreeActive && openTrip ? (
@@ -1824,7 +1719,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                             disabled={busy}
                             onClick={() => {
                               registerAutoSaveRef.current = true;
-                              void handleSaveRegisteredPerson();
+                              void handleSaveRegisteredDriver();
                             }}
                           >
                             Tentar salvar ({registerSamples.length})
@@ -1846,7 +1741,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                           disabled={busy}
                           onClick={() => {
                             setFlowError("");
-                            setScreen("CADASTRAR_PASSAGEIRO_FORM");
+                            setScreen("CADASTRAR_MOTORISTA_FORM");
                           }}
                         >
                           Voltar
@@ -1869,8 +1764,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                           <button
                             type="button"
                             className={cx(styles, commonStyles, "camera-secondary-btn")}
+                            disabled={busy}
                             onClick={() => {
                               scanAbortRef.current?.abort();
+                              scanAbortRef.current = null;
+                              stopCameraIfNoTrip();
                               setFlowError("");
                               setDriverPin("");
                               setScreen("MOTORISTA_PIN");
@@ -1882,6 +1780,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                         <button
                           type="button"
                           className={cx(styles, commonStyles, "camera-secondary-btn")}
+                          disabled={busy}
                           onClick={cancelActiveScan}
                         >
                           Cancelar
@@ -1956,6 +1855,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "giant-tap-button")}
+                  disabled={busy}
                   onClick={() => void startDriverFaceScan("OPEN")}
                 >
                   <span className={cx(styles, commonStyles, "giant-tap-icon")} aria-hidden="true">
@@ -1973,6 +1873,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                     type="button"
                     className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                     style={{ flex: "0 0 auto" }}
+                    disabled={busy}
                     onClick={() => {
                       unlockTerminalAudio();
                       setDriverPurpose("OPEN");
@@ -1987,14 +1888,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                     type="button"
                     className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                     style={{ flex: "0 0 auto" }}
-                    onClick={() => startDriverRegisterFlow("SEM_VIAGEM")}
-                  >
-                    Cadastrar novo passageiro (motorista)
-                  </button>
-                  <button
-                    type="button"
-                    className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                    style={{ flex: "0 0 auto" }}
+                    disabled={busy}
                     onClick={startDriverRegistrationFlow}
                   >
                     Cadastrar motorista
@@ -2011,9 +1905,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               <h2>
                 {driverPurpose === "CLOSE"
                   ? "Confirmar encerramento (PIN)"
-                  : driverPurpose === "REGISTER"
-                    ? "Autorizar cadastro de passageiro (PIN)"
-                    : "Identificação do motorista (PIN)"}
+                  : "Identificação do motorista (PIN)"}
               </h2>
               <p>Informe o PIN numérico de 6 a 8 dígitos cadastrado pelo RH.</p>
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
@@ -2037,13 +1929,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                   onClick={() =>
-                    setScreen(
-                      driverPurpose === "CLOSE"
-                        ? "MENU_MOTORISTA"
-                        : driverPurpose === "REGISTER"
-                          ? registerReturnScreen
-                          : "SEM_VIAGEM",
-                    )
+                    setScreen(driverPurpose === "CLOSE" ? "MENU_MOTORISTA" : "SEM_VIAGEM")
                   }
                 >
                   Voltar
@@ -2105,92 +1991,6 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 </button>
               </div>
             </form>
-          </div>
-        )}
-
-        {screen === "ESCOLHER_ROTA" && (
-          <div className={cx(styles, commonStyles, "flow-panel")}>
-            <div className={cx(styles, commonStyles, "flow-card")}>
-              <div>
-                <h2>Escolher rota da viagem</h2>
-                <p>
-                  Motorista: <strong>{driverAuth?.nome}</strong> · A rota mais próxima do horário atual vem pré-selecionada.
-                </p>
-              </div>
-
-              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
-
-              <div className={cx(styles, commonStyles, "route-list")}>
-                {(context?.rotas_ativas ?? []).map((rota) => (
-                  <button
-                    key={rota.id_rota}
-                    type="button"
-                    className={cx(
-                      styles,
-                      commonStyles,
-                      `route-option${selectedRouteId === rota.id_rota ? " route-option-selected" : ""}`,
-                    )}
-                    onClick={() => {
-                      setSelectedRouteId(rota.id_rota);
-                      setSelectedSentido(rota.sentido_padrao);
-                    }}
-                  >
-                    <div>
-                      <strong>{rota.nome}</strong>
-                      <small>
-                        {rota.horario_previsto ? `Horário ${rota.horario_previsto} · ` : ""}
-                        {rota.pontos ?? "Rota padrão"}
-                      </small>
-                    </div>
-                    <strong>{rota.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}</strong>
-                  </button>
-                ))}
-              </div>
-
-              <div className={cx(styles, commonStyles, "direction-row")}>
-                <button
-                  type="button"
-                  className={cx(
-                    styles,
-                    commonStyles,
-                    `direction-btn${selectedSentido === "ENTRADA" ? " direction-btn-active" : ""}`,
-                  )}
-                  onClick={() => setSelectedSentido("ENTRADA")}
-                >
-                  Entrada (ida)
-                </button>
-                <button
-                  type="button"
-                  className={cx(
-                    styles,
-                    commonStyles,
-                    `direction-btn${selectedSentido === "SAIDA" ? " direction-btn-active" : ""}`,
-                  )}
-                  onClick={() => setSelectedSentido("SAIDA")}
-                >
-                  Saída (volta)
-                </button>
-              </div>
-
-              <div className={cx(styles, commonStyles, "kiosk-actions-row")}>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                  disabled={busy}
-                  onClick={() => setScreen("SEM_VIAGEM")}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "kiosk-btn-primary")}
-                  disabled={busy || selectedRouteId === null}
-                  onClick={() => void handleConfirmOpenTrip()}
-                >
-                  {busy ? "Obtendo GPS e abrindo..." : "Iniciar viagem"}
-                </button>
-              </div>
-            </div>
           </div>
         )}
 
@@ -2324,6 +2124,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-danger")}
+                  disabled={busy}
                   onClick={() => void startDriverFaceScan("CLOSE")}
                 >
                   Encerrar viagem (facial)
@@ -2335,14 +2136,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                   style={{ flex: "0 0 auto" }}
-                  onClick={() => startDriverRegisterFlow("MENU_MOTORISTA")}
-                >
-                  Cadastrar novo passageiro
-                </button>
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "kiosk-btn-secondary")}
-                  style={{ flex: "0 0 auto" }}
+                  disabled={busy}
                   onClick={() => {
                     unlockTerminalAudio();
                     setDriverPurpose("CLOSE");
@@ -2380,8 +2174,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   <strong>{closeSummary.pendentes_count}</strong>
                 </div>
                 <div className={cx(styles, commonStyles, "summary-tile")}>
-                  <span>KM da rota</span>
-                  <strong>{closeSummary.distancia_km ? `${closeSummary.distancia_km} km` : "—"}</strong>
+                  <span>KM da viagem</span>
+                  <strong>{closeSummary.distancia_km ? formatKm(closeSummary.distancia_km) : "—"}</strong>
                 </div>
               </div>
 
@@ -2400,38 +2194,25 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           </div>
         )}
 
-        {screen === "CADASTRAR_PASSAGEIRO_FORM" && (
+        {screen === "CADASTRAR_MOTORISTA_FORM" && (
           <div className={cx(styles, commonStyles, "flow-panel")}>
             <form
               className={cx(styles, commonStyles, "flow-card")}
               onSubmit={(event) => void handleAdvanceRegisterToCapture(event)}
             >
               <div>
-                <h2>
-                  {registerMode === "MOTORISTA" ? "Cadastrar novo motorista" : "Cadastrar novo passageiro"}
-                </h2>
+                <h2>Cadastrar novo motorista</h2>
                 <p>
-                  {registerMode === "MOTORISTA" ? (
-                    <>
-                      {driverRegisterOfflineMode
-                        ? "Modo offline · O PIN universal será validado pelo servidor assim que a conexão voltar. Informe o nome completo, um PIN pessoal opcional e capture as 3 poses faciais."
-                        : "Autorizado pelo PIN universal · Informe o nome completo, um PIN pessoal opcional e capture as 3 poses faciais (matrícula automática)."}
-                    </>
-                  ) : (
-                    <>
-                      Motorista: <strong>{driverAuth?.nome ?? "Autorizado"}</strong>
-                      {driverAuth?.mode === "OFFLINE"
-                        ? " · Modo offline (será sincronizado automaticamente quando voltar o sinal)."
-                        : " · Informe o nome completo e capture as 3 poses faciais (matrícula automática)."}
-                    </>
-                  )}
+                  {driverRegisterOfflineMode
+                    ? "Modo offline · O PIN universal será validado pelo servidor assim que a conexão voltar. Informe o nome completo, um PIN pessoal opcional e capture as 3 poses faciais."
+                    : "Autorizado pelo PIN universal · Informe o nome completo, um PIN pessoal opcional e capture as 3 poses faciais (matrícula automática)."}
                 </p>
               </div>
 
               {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
-                {registerMode === "MOTORISTA" ? "Nome completo do motorista *" : "Nome completo do passageiro *"}
+                Nome completo do motorista *
                 <input
                   className={cx(styles, commonStyles, "kiosk-input")}
                   type="text"
@@ -2441,51 +2222,47 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   maxLength={160}
                   value={registerName}
                   onChange={(event) => setRegisterName(event.target.value)}
-                  placeholder={registerMode === "MOTORISTA" ? "Ex.: João da Silva" : "Ex.: Maria Souza"}
+                  placeholder="Ex.: João da Silva"
                 />
               </label>
 
-              {registerMode === "MOTORISTA" && (
-                <>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
-                      PIN pessoal de acesso (opcional)
-                      <PinInput
-                        inputClassName={cx(styles, commonStyles, "kiosk-input")}
-                        autoComplete="new-password"
-                        maxLength={8}
-                        visible={driverPersonalPinVisible}
-                        onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
-                        value={driverPersonalPin}
-                        onChange={setDriverPersonalPin}
-                        placeholder="6 a 8 dígitos"
-                      />
-                    </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
-                      Confirmar PIN pessoal
-                      <PinInput
-                        inputClassName={cx(styles, commonStyles, "kiosk-input")}
-                        autoComplete="new-password"
-                        maxLength={8}
-                        visible={driverPersonalPinVisible}
-                        onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
-                        value={driverPersonalPinConfirm}
-                        onChange={setDriverPersonalPinConfirm}
-                        placeholder="Repita se informado"
-                      />
-                    </label>
-                  </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                  PIN pessoal de acesso (opcional)
+                  <PinInput
+                    inputClassName={cx(styles, commonStyles, "kiosk-input")}
+                    autoComplete="new-password"
+                    maxLength={8}
+                    visible={driverPersonalPinVisible}
+                    onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
+                    value={driverPersonalPin}
+                    onChange={setDriverPersonalPin}
+                    placeholder="6 a 8 dígitos"
+                  />
+                </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
+                  Confirmar PIN pessoal
+                  <PinInput
+                    inputClassName={cx(styles, commonStyles, "kiosk-input")}
+                    autoComplete="new-password"
+                    maxLength={8}
+                    visible={driverPersonalPinVisible}
+                    onToggleVisible={() => setDriverPersonalPinVisible((prev) => !prev)}
+                    value={driverPersonalPinConfirm}
+                    onChange={setDriverPersonalPinConfirm}
+                    placeholder="Repita se informado"
+                  />
+                </label>
+              </div>
 
-                  <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
-                    <input
-                      type="checkbox"
-                      checked={driverAlsoPassenger}
-                      onChange={(event) => setDriverAlsoPassenger(event.target.checked)}
-                    />
-                    <span>Também embarca como passageiro em outras viagens</span>
-                  </label>
-                </>
-              )}
+              <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
+                <input
+                  type="checkbox"
+                  checked={driverAlsoPassenger}
+                  onChange={(event) => setDriverAlsoPassenger(event.target.checked)}
+                />
+                <span>Também embarca como passageiro em outras viagens</span>
+              </label>
 
               <label className={cx(styles, commonStyles, "kiosk-checkbox")}>
                 <input
@@ -2494,9 +2271,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   onChange={(event) => setRegisterLgpdAccepted(event.target.checked)}
                 />
                 <span>
-                  {registerMode === "MOTORISTA"
-                    ? "O motorista está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados."
-                    : "O passageiro está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados."}
+                  O motorista está ciente do termo LGPD (v1.0): nenhuma foto do cadastro é guardada, apenas os vetores matemáticos criptografados.
                 </span>
               </label>
 
@@ -2513,13 +2288,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                       stopCameraStream(streamRef.current, videoRef.current);
                       streamRef.current = null;
                     }
-                    setScreen(
-                      registerMode === "MOTORISTA"
-                        ? "SEM_VIAGEM"
-                        : openTrip
-                          ? "AGUARDANDO_PASSAGEIRO"
-                          : "SEM_VIAGEM",
-                    );
+                    setScreen("SEM_VIAGEM");
                   }}
                 >
                   Cancelar
@@ -2535,63 +2304,49 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           </div>
         )}
 
-        {screen === "CADASTRAR_PASSAGEIRO_SUCESSO" && registeredPerson && (
+        {screen === "CADASTRAR_MOTORISTA_SUCESSO" && registeredDriver && (
           <div className={cx(styles, commonStyles, "flow-panel")}>
             <div className={cx(styles, commonStyles, "flow-card register-success-card")}>
               <div
                 className={cx(
                   styles,
                   commonStyles,
-                  `register-success-badge${registeredPerson.offline ? " register-success-badge-offline" : ""}`,
+                  `register-success-badge${registeredDriver.offline ? " register-success-badge-offline" : ""}`,
                 )}
                 aria-hidden="true"
               >
-                {registeredPerson.offline ? "•" : "✓"}
+                {registeredDriver.offline ? "•" : "✓"}
               </div>
               <div>
                 <h2>
-                  {registeredPerson.offline
-                    ? registeredPerson.mode === "MOTORISTA"
-                      ? "Motorista salvo offline!"
-                      : "Passageiro salvo offline!"
-                    : registeredPerson.mode === "MOTORISTA"
-                      ? "Motorista cadastrado!"
-                      : "Passageiro cadastrado!"}
+                  {registeredDriver.offline ? "Motorista salvo offline!" : "Motorista cadastrado!"}
                 </h2>
                 <p>
-                  {registeredPerson.offline ? (
+                  {registeredDriver.offline ? (
                     <>
-                      <strong>{registeredPerson.nome_completo}</strong> foi gravado na fila offline deste aparelho e será sincronizado automaticamente assim que o sinal voltar.
-                    </>
-                  ) : registeredPerson.mode === "MOTORISTA" ? (
-                    <>
-                      <strong>{registeredPerson.nome_completo}</strong> já pode iniciar viagens por reconhecimento facial
-                      {registeredPerson.possui_pin ? " ou PIN pessoal." : "."}
+                      <strong>{registeredDriver.nome_completo}</strong> foi gravado na fila offline deste aparelho e será sincronizado automaticamente assim que o sinal voltar.
                     </>
                   ) : (
                     <>
-                      <strong>{registeredPerson.nome_completo}</strong> já está pronto para embarcar por reconhecimento facial.
+                      <strong>{registeredDriver.nome_completo}</strong> já pode iniciar viagens por reconhecimento facial
+                      {registeredDriver.possui_pin ? " ou PIN pessoal." : "."}
                     </>
                   )}
                 </p>
                 <div className={cx(styles, commonStyles, "register-success-meta")}>
                   <span>
-                    {registeredPerson.offline
+                    {registeredDriver.offline
                       ? "Sincronização pendente"
-                      : `Matrícula ${registeredPerson.matricula}`}
+                      : `Matrícula ${registeredDriver.matricula}`}
                   </span>
                   <span>·</span>
-                  <span>{registeredPerson.quantidade_templates} poses</span>
-                  {registeredPerson.mode === "MOTORISTA" && (
+                  <span>{registeredDriver.quantidade_templates} poses</span>
+                  <span>·</span>
+                  <span>{registeredDriver.possui_pin ? "PIN pessoal ativo" : "Somente biometria facial"}</span>
+                  {registeredDriver.eh_passageiro && (
                     <>
                       <span>·</span>
-                      <span>{registeredPerson.possui_pin ? "PIN pessoal ativo" : "Somente biometria facial"}</span>
-                      {registeredPerson.eh_passageiro && (
-                        <>
-                          <span>·</span>
-                          <span>Também passageiro</span>
-                        </>
-                      )}
+                      <span>Também passageiro</span>
                     </>
                   )}
                 </div>
@@ -2603,37 +2358,25 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   className={cx(styles, commonStyles, "kiosk-btn-primary")}
                   onClick={() => {
                     resetRegistrationFormFields();
-                    setScreen("CADASTRAR_PASSAGEIRO_FORM");
+                    setScreen("CADASTRAR_MOTORISTA_FORM");
                   }}
                 >
-                  {registeredPerson.mode === "MOTORISTA"
-                    ? "Cadastrar outro motorista"
-                    : "Cadastrar outro passageiro"}
+                  Cadastrar outro motorista
                 </button>
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-secondary")}
                   style={{ flex: "0 0 auto" }}
                   onClick={() => {
-                    setRegisteredPerson(null);
+                    setRegisteredDriver(null);
                     setUniversalCadastroPin("");
                     setDriverRegisterAuthToken("");
                     setDriverRegisterOfflineMode(false);
                     setFlowError("");
-                    setScreen(
-                      registeredPerson.mode === "MOTORISTA"
-                        ? "SEM_VIAGEM"
-                        : openTrip
-                          ? "AGUARDANDO_PASSAGEIRO"
-                          : "SEM_VIAGEM",
-                    );
+                    setScreen("SEM_VIAGEM");
                   }}
                 >
-                  {registeredPerson.mode === "MOTORISTA"
-                    ? "Voltar ao início"
-                    : openTrip
-                      ? "Voltar aos embarques"
-                      : "Voltar ao início"}
+                  Voltar ao início
                 </button>
               </div>
             </div>
