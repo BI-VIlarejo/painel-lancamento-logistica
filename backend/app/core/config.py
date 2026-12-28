@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     onibus_driver_token_ttl_seconds: int = Field(default=300, ge=15, le=600)
     onibus_pairing_ttl_minutes: int = Field(default=0, ge=0, le=525_600)
     onibus_pairing_reusable: bool = True
+    cobli_api_key: str | None = Field(default=None, repr=False)
+    token_api_cobli: str | None = Field(default=None, repr=False)
+    cobli_api_base_url: str = "https://api.cobli.co"
+    cobli_timeout_seconds: int = Field(default=12, ge=3, le=60)
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> Settings:
@@ -98,6 +102,11 @@ class Settings(BaseSettings):
 
         if self.session_cookie_samesite == "none" and not self.session_cookie_is_secure:
             raise ValueError("SameSite=None exige SESSION_COOKIE_SECURE=true.")
+
+        if not is_development and not self.cobli_api_base_url.strip().lower().startswith(
+            "https://"
+        ):
+            raise ValueError("COBLI_API_BASE_URL deve usar https:// fora do ambiente local.")
 
         if self.use_db_tunnel:
             if not self.op_logistica_database_url:
@@ -154,6 +163,14 @@ class Settings(BaseSettings):
         if self.onibus_biometria_key is not None:
             return _decode_aes256_key(self.onibus_biometria_key)
         return _LOCAL_BIOMETRIA_KEY
+
+    @property
+    def effective_cobli_api_key(self) -> str | None:
+        """Retorna a chave da API Cobli configurada via COBLI_API_KEY ou TOKEN_API_COBLI."""
+        for raw in (self.cobli_api_key, self.token_api_cobli):
+            if raw and raw.strip():
+                return raw.strip()
+        return None
 
 
 @lru_cache

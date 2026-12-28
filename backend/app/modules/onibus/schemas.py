@@ -130,6 +130,8 @@ class OnibusVeiculoResponse(BaseModel):
     codigo_veiculo: UUID
     nome: str
     placa: str | None
+    cobli_vehicle_id: str | None = None
+    cobli_device_id: str | None = None
     capacidade: int | None
     ativo: bool
     criado_em: datetime
@@ -712,7 +714,7 @@ class OnibusTerminalViagemAberta(BaseModel):
     codigo_viagem: UUID
     id_rota: int | None
     nome_rota: str | None
-    sentido: OnibusSentido
+    sentido: OnibusSentido | None = None
     id_pessoa_motorista: int
     nome_motorista: str
     abertura_por: str
@@ -852,23 +854,6 @@ class _OnibusTerminalBiometryRegisterBase(_BiometryEnrollmentPayloadBase):
         return _clean_required_text(value, "Nome completo", min_length=2)
 
 
-class OnibusTerminalRegisterPassengerRequest(_OnibusTerminalBiometryRegisterBase):
-    """Cadastro rápido de passageiro (nome + biometria) feito pelo motorista no terminal."""
-
-    token_motorista: str = Field(min_length=10, max_length=400)
-
-
-class OnibusTerminalRegisterPassengerResponse(BaseModel):
-    """Confirmação do passageiro cadastrado pelo motorista no terminal."""
-
-    id_pessoa: int
-    codigo_pessoa: UUID
-    nome_completo: str
-    matricula: str
-    quantidade_templates: int
-    termo_lgpd_versao: str
-
-
 class OnibusTerminalRegisterDriverRequest(_OnibusTerminalBiometryRegisterBase):
     """Cadastro de novo motorista pelo aplicativo com autorização por PIN universal."""
 
@@ -901,15 +886,15 @@ class OnibusTerminalRegisterDriverResponse(BaseModel):
 
 
 class OnibusTerminalOpenTripRequest(BaseModel):
-    """Abertura de viagem no terminal (GPS obrigatório — Regra 5.10)."""
+    """Abertura direta de viagem no terminal (Decisão 1A: rota, sentido e GPS opcionais)."""
 
     model_config = ConfigDict(extra="forbid")
 
     token_motorista: str = Field(min_length=10, max_length=400)
-    id_rota: int = Field(ge=1)
-    sentido: OnibusSentido
-    lat: Decimal = Field(ge=Decimal("-90"), le=Decimal("90"))
-    lng: Decimal = Field(ge=Decimal("-180"), le=Decimal("180"))
+    id_rota: int | None = Field(default=None, ge=1)
+    sentido: OnibusSentido | None = None
+    lat: Decimal | None = Field(default=None, ge=Decimal("-90"), le=Decimal("90"))
+    lng: Decimal | None = Field(default=None, ge=Decimal("-180"), le=Decimal("180"))
     precisao_m: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("50000"))
     chave_idempotencia: UUID
 
@@ -1156,7 +1141,7 @@ class OnibusPainelViagemItem(BaseModel):
     placa_veiculo: str | None
     id_rota: int | None
     nome_rota: str | None
-    sentido: OnibusSentido
+    sentido: OnibusSentido | None = None
     distancia_km: Decimal | None
     id_pessoa_motorista: int
     nome_motorista: str
@@ -1353,8 +1338,8 @@ class OnibusGestaoOpenTripRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id_veiculo: int = Field(ge=1)
-    id_rota: int = Field(ge=1)
-    sentido: OnibusSentido
+    id_rota: int | None = Field(default=None, ge=1)
+    sentido: OnibusSentido | None = None
     id_pessoa_motorista: int = Field(ge=1)
     motivo: str = Field(min_length=3, max_length=300)
     chave_idempotencia: UUID | None = None
@@ -1389,7 +1374,7 @@ class OnibusViagemSummaryItem(BaseModel):
     id_rota: int | None
     nome_rota: str | None
     horario_previsto_rota: str | None
-    sentido: OnibusSentido
+    sentido: OnibusSentido | None = None
     distancia_km: Decimal | None
     id_pessoa_motorista: int
     nome_motorista: str
@@ -1416,6 +1401,71 @@ class OnibusViagemPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+type OnibusTrajetoStatus = Literal[
+    "SINCRONIZADO",
+    "AO_VIVO",
+    "SEM_PONTOS",
+    "NAO_CONFIGURADO",
+    "VEICULO_NAO_VINCULADO",
+    "ERRO_COBLI",
+]
+
+
+class OnibusTrajetoPonto(BaseModel):
+    """Coordenada georreferenciada real da trilha GPS da Cobli."""
+
+    lat: float
+    lng: float
+    capturado_em: datetime | None = None
+    velocidade_kmh: float | None = None
+
+
+class OnibusTrajetoParada(BaseModel):
+    """Parada detectada pela Cobli ao longo do trajeto da viagem."""
+
+    lat: float
+    lng: float
+    inicio_em: datetime | None = None
+    duracao_seg: int | None = None
+    cercas: list[str] = Field(default_factory=list)
+
+
+class OnibusTrajetoPosicaoAtual(BaseModel):
+    """Telemetria instantânea do ônibus na Cobli para acompanhamento ao vivo."""
+
+    lat: float
+    lng: float
+    velocidade_kmh: float | None = None
+    ignicao_ligada: bool | None = None
+    direcao: float | None = None
+    atualizado_em: datetime | None = None
+    gps_ativo: bool | None = None
+
+
+class OnibusViagemTrajetoResponse(BaseModel):
+    """Trajeto real da viagem (Cobli) para renderização no mapa interativo do Portal."""
+
+    codigo_viagem: UUID
+    disponivel: bool
+    ao_vivo: bool
+    status: OnibusTrajetoStatus
+    mensagem: str | None = None
+    fonte: str = "COBLI"
+    cobli_vehicle_id: str | None = None
+    cobli_device_id: str | None = None
+    janela_inicio_em: datetime | None = None
+    janela_fim_em: datetime | None = None
+    sincronizado_em: datetime | None = None
+    distancia_km: Decimal | None = None
+    velocidade_media_kmh: Decimal | None = None
+    velocidade_max_kmh: Decimal | None = None
+    pontos_count: int = 0
+    paradas_count: int = 0
+    pontos: list[OnibusTrajetoPonto] = Field(default_factory=list)
+    paradas: list[OnibusTrajetoParada] = Field(default_factory=list)
+    posicao_atual: OnibusTrajetoPosicaoAtual | None = None
 
 
 class OnibusViagemEmbarqueItem(BaseModel):
@@ -1510,7 +1560,7 @@ class OnibusPessoaEmbarqueItem(BaseModel):
     codigo_viagem: UUID
     nome_veiculo: str
     nome_rota: str | None
-    sentido: OnibusSentido
+    sentido: OnibusSentido | None = None
     embarque_em: datetime
     saida_em: datetime | None
     modo_saida: str | None
@@ -1635,7 +1685,7 @@ class OnibusIndicadorEmbarqueItem(BaseModel):
     nome_veiculo: str
     placa_veiculo: str | None
     nome_rota: str | None
-    sentido: OnibusSentido
+    sentido: OnibusSentido | None = None
     nome_motorista: str | None
     embarque_em: datetime
     saida_em: datetime | None

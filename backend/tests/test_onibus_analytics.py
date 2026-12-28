@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
@@ -142,7 +142,10 @@ class OnibusAnalyticsAndTripsTests(TestCase):
             )
 
         patches = [
-            patch("app.api.v1.dependencies.access_control_service.require_permission", side_effect=authorize),
+            patch(
+                "app.api.v1.dependencies.access_control_service.require_permission",
+                side_effect=authorize,
+            ),
             patch("app.api.v1.dependencies.get_settings", return_value=self.settings),
             patch("app.modules.onibus.service.get_settings", return_value=self.settings),
             patch("app.modules.onibus.terminal_service.get_settings", return_value=self.settings),
@@ -315,7 +318,8 @@ class OnibusAnalyticsAndTripsTests(TestCase):
         self.assertEqual(close_g.status_code, 200, close_g.text)
         self.assertEqual(close_g.json()["encerrada_por"], "GESTAO")
 
-        # 2) Viagem 2: aberta pelo terminal, 1 facial (Ana), 1 recusa + manual (Bruno -> 2ª falha -> falha repetida!)
+        # 2) Viagem 2: aberta pelo terminal, 1 facial (Ana), 1 recusa + manual
+        # (Bruno -> 2ª falha -> falha repetida!)
         drv_tok = self.client.post(
             "/onibus/terminal/motorista-pin",
             headers=ctx["term_headers"],
@@ -427,7 +431,7 @@ class OnibusAnalyticsAndTripsTests(TestCase):
         self.assertEqual(met["resumo"]["embarques_manuais"], 2)
         self.assertEqual(met["resumo"]["total_recusas"], 1)
         self.assertEqual(met["resumo"]["tempo_medio_ms"], 1800)
-        # Bruno teve 2 registros manuais NAO_RECONHECIDO em 2 viagens -> aparece em falhas_repetidas!
+        # Bruno teve 2 registros manuais NAO_RECONHECIDO em 2 viagens -> entra em falhas_repetidas!
         self.assertEqual(len(met["falhas_repetidas"]), 1)
         self.assertEqual(met["falhas_repetidas"][0]["matricula"], "P002")
         self.assertEqual(met["falhas_repetidas"][0]["viagens_com_falha"], 2)
@@ -437,7 +441,11 @@ class OnibusAnalyticsAndTripsTests(TestCase):
         self.assertEqual(tent_resp.json()["total"], 1)
 
         # CSVs: UTF-8 BOM + ';' + saneamento de '=Centro...' + auditoria EXPORTACAO_CSV
-        for path in ("/onibus/viagens/export.csv", "/onibus/pessoas/uso/export.csv", "/onibus/indicadores/export.csv"):
+        for path in (
+            "/onibus/viagens/export.csv",
+            "/onibus/pessoas/uso/export.csv",
+            "/onibus/indicadores/export.csv",
+        ):
             csv_resp = self.client.get(path)
             self.assertEqual(csv_resp.status_code, 200, csv_resp.text)
             self.assertTrue(csv_resp.content.startswith(b"\xef\xbb\xbf"))
@@ -512,7 +520,8 @@ class OnibusAnalyticsAndTripsTests(TestCase):
         )
         self.assertEqual(close_term.status_code, 200, close_term.text)
 
-        # 2) Viagem aberta pela gestão cuja rota ficou sem vínculo (id_rota = None) com embarque manual (Bruno - Expedição)
+        # 2) Viagem aberta pela gestão cuja rota ficou sem vínculo (id_rota = None)
+        # com embarque manual (Bruno - Expedição)
         open_no_route = self.client.post(
             "/onibus/viagens",
             headers={**self.csrf_headers, "Idempotency-Key": str(uuid4())},

@@ -132,7 +132,9 @@ class OnibusCadastrosRouterTests(TestCase):
         self.client.cookies.set(self.settings.session_cookie_name, "test-session-onibus")
         self.headers = {
             "Origin": "http://localhost:5173",
-            "X-CSRF-Token": create_csrf_token("test-session-onibus", self.settings.session_signing_key),
+            "X-CSRF-Token": create_csrf_token(
+                "test-session-onibus", self.settings.session_signing_key
+            ),
         }
 
         def authorize(_db, *, id_usuario, permission_code):
@@ -148,8 +150,12 @@ class OnibusCadastrosRouterTests(TestCase):
             "app.api.v1.dependencies.access_control_service.require_permission",
             side_effect=authorize,
         )
-        dep_settings_patch = patch("app.api.v1.dependencies.get_settings", return_value=self.settings)
-        svc_settings_patch = patch("app.modules.onibus.service.get_settings", return_value=self.settings)
+        dep_settings_patch = patch(
+            "app.api.v1.dependencies.get_settings", return_value=self.settings
+        )
+        svc_settings_patch = patch(
+            "app.modules.onibus.service.get_settings", return_value=self.settings
+        )
         auth_patch.start()
         dep_settings_patch.start()
         svc_settings_patch.start()
@@ -439,12 +445,22 @@ class OnibusCadastrosRouterTests(TestCase):
         # Cria 1 pessoa ativa e 1 inativa antes da importação
         p1 = self.client.post(
             "/onibus/pessoas",
-            json={"nome_completo": "Ana Antiga", "matricula": "100", "eh_passageiro": True, "eh_motorista": False},
+            json={
+                "nome_completo": "Ana Antiga",
+                "matricula": "100",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
             headers=self.headers,
         ).json()
         p2 = self.client.post(
             "/onibus/pessoas",
-            json={"nome_completo": "Bruno Inativo", "matricula": "200", "eh_passageiro": True, "eh_motorista": False},
+            json={
+                "nome_completo": "Bruno Inativo",
+                "matricula": "200",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
             headers=self.headers,
         ).json()
         self.client.patch(
@@ -461,9 +477,28 @@ class OnibusCadastrosRouterTests(TestCase):
                 "confirmar": False,
                 "reativar_inativos": False,
                 "itens": [
-                    {"linha": 2, "nome_completo": "Ana Atualizada", "matricula": "100", "setor_trabalho": "CD", "eh_passageiro": True, "eh_motorista": False},
-                    {"linha": 3, "nome_completo": "Bruno Voltou", "matricula": "200", "eh_passageiro": True, "eh_motorista": False},
-                    {"linha": 4, "nome_completo": "Carla Nova", "matricula": "300", "eh_passageiro": True, "eh_motorista": False},
+                    {
+                        "linha": 2,
+                        "nome_completo": "Ana Atualizada",
+                        "matricula": "100",
+                        "setor_trabalho": "CD",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
+                    {
+                        "linha": 3,
+                        "nome_completo": "Bruno Voltou",
+                        "matricula": "200",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
+                    {
+                        "linha": 4,
+                        "nome_completo": "Carla Nova",
+                        "matricula": "300",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
                 ],
             },
             headers=self.headers,
@@ -482,8 +517,20 @@ class OnibusCadastrosRouterTests(TestCase):
                 "confirmar": True,
                 "reativar_inativos": False,
                 "itens": [
-                    {"linha": 2, "nome_completo": "Bruno Voltou", "matricula": "200", "eh_passageiro": True, "eh_motorista": False},
-                    {"linha": 3, "nome_completo": "Carla Nova", "matricula": "300", "eh_passageiro": True, "eh_motorista": False},
+                    {
+                        "linha": 2,
+                        "nome_completo": "Bruno Voltou",
+                        "matricula": "200",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
+                    {
+                        "linha": 3,
+                        "nome_completo": "Carla Nova",
+                        "matricula": "300",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
                 ],
             },
             headers=self.headers,
@@ -499,9 +546,28 @@ class OnibusCadastrosRouterTests(TestCase):
                 "confirmar": True,
                 "reativar_inativos": True,
                 "itens": [
-                    {"linha": 2, "nome_completo": "Ana Atualizada", "matricula": "100", "setor_trabalho": "CD", "eh_passageiro": True, "eh_motorista": False},
-                    {"linha": 3, "nome_completo": "Bruno Voltou", "matricula": "200", "eh_passageiro": True, "eh_motorista": False},
-                    {"linha": 4, "nome_completo": "Carla Nova", "matricula": "300", "eh_passageiro": True, "eh_motorista": False},
+                    {
+                        "linha": 2,
+                        "nome_completo": "Ana Atualizada",
+                        "matricula": "100",
+                        "setor_trabalho": "CD",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
+                    {
+                        "linha": 3,
+                        "nome_completo": "Bruno Voltou",
+                        "matricula": "200",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
+                    {
+                        "linha": 4,
+                        "nome_completo": "Carla Nova",
+                        "matricula": "300",
+                        "eh_passageiro": True,
+                        "eh_motorista": False,
+                    },
                 ],
             },
             headers=self.headers,
@@ -516,7 +582,12 @@ class OnibusCadastrosRouterTests(TestCase):
         # Cria pessoa ativa para busca
         self.client.post(
             "/onibus/pessoas",
-            json={"nome_completo": "Marcos Pereira", "matricula": "MP-99", "eh_passageiro": True, "eh_motorista": False},
+            json={
+                "nome_completo": "Marcos Pereira",
+                "matricula": "MP-99",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
             headers=self.headers,
         )
 
@@ -538,14 +609,20 @@ class OnibusCadastrosRouterTests(TestCase):
         # SUPERVISAO não pode listar nem administrar cadastros
         self.assertEqual(self.client.get("/onibus/veiculos").status_code, 403)
         self.assertEqual(
-            self.client.post("/onibus/veiculos", json={"nome": "Bloqueado"}, headers=self.headers).status_code,
+            self.client.post(
+                "/onibus/veiculos", json={"nome": "Bloqueado"}, headers=self.headers
+            ).status_code,
             403,
         )
 
     def test_auto_matricula_generation_when_omitted(self):
         r1 = self.client.post(
             "/onibus/pessoas",
-            json={"nome_completo": "Sem Matricula Um", "eh_passageiro": True, "eh_motorista": False},
+            json={
+                "nome_completo": "Sem Matricula Um",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
             headers=self.headers,
         )
         self.assertEqual(r1.status_code, 201, r1.text)

@@ -26,16 +26,18 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.mysql import MEDIUMBLOB, VARBINARY
+from sqlalchemy.dialects.mysql import LONGTEXT, MEDIUMBLOB, VARBINARY
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeEngine
 
 from app.core.orm import Base
 
 
-def _pk_bigint():
+def _pk_bigint() -> TypeEngine[int]:
     """Retorna ``BigInteger`` no MySQL e ``Integer`` no SQLite para suportar autoincrement."""
     return BigInteger().with_variant(Integer, "sqlite")
 
@@ -50,12 +52,15 @@ class OnibusVeiculo(Base):
             name="ck_op_log_onibus_veic_cap",
         ),
         Index("ix_op_log_onibus_veic_ativo", "ativo", "nome"),
+        Index("ix_op_log_onibus_veic_cobli_dev", "cobli_device_id"),
     )
 
     id_veiculo: Mapped[int] = mapped_column(_pk_bigint(), primary_key=True, autoincrement=True)
     codigo_veiculo: Mapped[str] = mapped_column(CHAR(36), nullable=False, unique=True)
     nome: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
     placa: Mapped[str | None] = mapped_column(String(10), nullable=True, unique=True)
+    cobli_vehicle_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cobli_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     capacidade: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     ativo: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("1")
@@ -262,7 +267,10 @@ class OnibusViagem(Base):
 
     __tablename__ = "op_logistica_onibus_viagem"
     __table_args__ = (
-        CheckConstraint("sentido IN ('ENTRADA', 'SAIDA')", name="ck_op_log_onibus_viag_sentido"),
+        CheckConstraint(
+            "sentido IS NULL OR sentido IN ('ENTRADA', 'SAIDA')",
+            name="ck_op_log_onibus_viag_sentido",
+        ),
         CheckConstraint(
             "distancia_km IS NULL OR distancia_km > 0",
             name="ck_op_log_onibus_viag_dist",
@@ -308,7 +316,7 @@ class OnibusViagem(Base):
         ForeignKey("op_logistica_onibus_rota.id_rota", name="fk_op_log_onibus_viag_rota"),
         nullable=True,
     )
-    sentido: Mapped[str] = mapped_column(String(10), nullable=False)
+    sentido: Mapped[str | None] = mapped_column(String(10), nullable=True)
     distancia_km: Mapped[Decimal | None] = mapped_column(Numeric(6, 1), nullable=True)
     id_pessoa_motorista: Mapped[int] = mapped_column(
         BigInteger,
@@ -616,3 +624,56 @@ class OnibusConviteGestor(Base):
     )
     criado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class OnibusViagemTrajeto(Base):
+    """Snapshot do trajeto GPS real (Cobli) por viagem para mapa no Portal e KM real."""
+
+    __tablename__ = "op_logistica_onibus_viagem_trajeto"
+    __table_args__ = (
+        CheckConstraint("fonte IN ('COBLI')", name="ck_op_log_onibus_traj_fonte"),
+        CheckConstraint("distancia_km >= 0", name="ck_op_log_onibus_traj_dist"),
+        CheckConstraint("pontos_count >= 0", name="ck_op_log_onibus_traj_pts"),
+        CheckConstraint("paradas_count >= 0", name="ck_op_log_onibus_traj_stops"),
+        Index("ix_op_log_onibus_traj_sync", "finalizado", "sincronizado_em"),
+    )
+
+    id_trajeto: Mapped[int] = mapped_column(_pk_bigint(), primary_key=True, autoincrement=True)
+    id_viagem: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "op_logistica_onibus_viagem.id_viagem",
+            name="fk_op_log_onibus_traj_viagem",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+        unique=True,
+    )
+    fonte: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="COBLI", server_default=text("'COBLI'")
+    )
+    cobli_vehicle_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cobli_device_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    janela_inicio_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    janela_fim_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    distancia_km: Mapped[Decimal] = mapped_column(
+        Numeric(7, 2), nullable=False, default=Decimal("0.00"), server_default=text("0.00")
+    )
+    velocidade_media_kmh: Mapped[Decimal | None] = mapped_column(Numeric(5, 1), nullable=True)
+    velocidade_max_kmh: Mapped[Decimal | None] = mapped_column(Numeric(5, 1), nullable=True)
+    pontos_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    paradas_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    pontos_json: Mapped[str] = mapped_column(
+        Text().with_variant(LONGTEXT, "mysql"), nullable=False
+    )
+    paradas_json: Mapped[str] = mapped_column(
+        Text().with_variant(LONGTEXT, "mysql"), nullable=False
+    )
+    sincronizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    finalizado: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )

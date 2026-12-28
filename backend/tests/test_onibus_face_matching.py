@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1.dependencies import get_current_auth_context
 from app.core.config import Settings
 from app.core.database import get_db
-from app.core.exceptions import PermissionDeniedError, register_exception_handlers
+from app.core.exceptions import register_exception_handlers
 from app.core.orm import Base
 from app.core.security import create_csrf_token
 from app.model_registry import CORE_OPERATIONAL_TABLES  # noqa: F401
@@ -126,7 +126,7 @@ class FaceMatchingAlgorithmTests(TestCase):
         self.assertGreater(result.distancia_melhor, 0.50)
 
     def test_marks_ambiguous_when_margin_is_not_met(self):
-        # Probe em x=0.23 fica a 0.19 de Alice (0.04) e 0.22 de Bruno (0.45) -> diferença 0.03 < 0.06
+        # Probe em x=0.23 fica a 0.19 de Alice (0.04) e 0.22 de Bruno (0.45) -> diff 0.03 < 0.06
         result = match_two_readings(
             [_vec(0.23), _vec(0.23)],
             self.candidates,
@@ -202,7 +202,10 @@ class OnibusBiometryRouterTests(TestCase):
                 ),
             )
 
-        p1 = patch("app.api.v1.dependencies.access_control_service.require_permission", side_effect=authorize)
+        p1 = patch(
+            "app.api.v1.dependencies.access_control_service.require_permission",
+            side_effect=authorize,
+        )
         p2 = patch("app.api.v1.dependencies.get_settings", return_value=self.settings)
         p3 = patch("app.modules.onibus.service.get_settings", return_value=self.settings)
         p1.start()
@@ -216,7 +219,14 @@ class OnibusBiometryRouterTests(TestCase):
         self.db.close()
         self.engine.dispose()
 
-    def _create_person(self, nome: str, matricula: str, *, passageiro: bool = True, motorista: bool = False) -> int:
+    def _create_person(
+        self,
+        nome: str,
+        matricula: str,
+        *,
+        passageiro: bool = True,
+        motorista: bool = False,
+    ) -> int:
         resp = self.client.post(
             "/onibus/pessoas",
             json={
@@ -232,7 +242,9 @@ class OnibusBiometryRouterTests(TestCase):
 
     def test_biometry_encryption_test_role_isolation_model_mismatch_delete_and_refusal(self):
         pass_id = self._create_person("Maria Passageira", "P-100", passageiro=True, motorista=False)
-        driver_id = self._create_person("Carlos Motorista", "M-200", passageiro=False, motorista=True)
+        driver_id = self._create_person(
+            "Carlos Motorista", "M-200", passageiro=False, motorista=True
+        )
 
         # Versão de modelo diferente deve ser recusada (422)
         bad_model = self.client.put(
@@ -381,4 +393,8 @@ class OnibusBiometryRouterTests(TestCase):
             select(OnibusEvento).where(OnibusEvento.entidade_id == pass_id)
         ).all()
         event_types = {evt.tipo_evento for evt in events}
-        self.assertTrue({"BIOMETRIA_CADASTRADA", "BIOMETRIA_RECUSADA", "BIOMETRIA_EXCLUIDA"}.issubset(event_types))
+        self.assertTrue(
+            {"BIOMETRIA_CADASTRADA", "BIOMETRIA_RECUSADA", "BIOMETRIA_EXCLUIDA"}.issubset(
+                event_types
+            )
+        )

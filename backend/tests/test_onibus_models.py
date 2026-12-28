@@ -22,8 +22,8 @@ from app.modules.onibus.models import (
     OnibusRota,
     OnibusTemplateFacial,
     OnibusTerminal,
-    OnibusViagem,
     OnibusVeiculo,
+    OnibusViagem,
 )
 
 

@@ -148,7 +148,10 @@ class OnibusTerminalFlowTests(TestCase):
             )
 
         patches = [
-            patch("app.api.v1.dependencies.access_control_service.require_permission", side_effect=authorize),
+            patch(
+                "app.api.v1.dependencies.access_control_service.require_permission",
+                side_effect=authorize,
+            ),
             patch("app.api.v1.dependencies.get_settings", return_value=self.settings),
             patch("app.modules.onibus.service.get_settings", return_value=self.settings),
             patch("app.modules.onibus.terminal_service.get_settings", return_value=self.settings),
@@ -302,7 +305,9 @@ class OnibusTerminalFlowTests(TestCase):
         # Código com prazo explícito expirado (ex.: gerado com TTL > 0) continua sendo rejeitado
         term_row = self.db.get(OnibusTerminal, self.terminal["id_terminal"])
         assert term_row is not None
-        term_row.pareamento_expira_em = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+        term_row.pareamento_expira_em = (
+            datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+        )
         self.db.commit()
         self.assertEqual(
             self.client.post("/onibus/terminal/parear", json={"codigo": rotated_code}).status_code,
@@ -311,21 +316,28 @@ class OnibusTerminalFlowTests(TestCase):
         term_row.pareamento_expira_em = None
         self.db.commit()
 
-        # Contexto funciona enquanto ativo e revoga na hora ao desativar terminal (apagando o código também)
-        self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 200)
+        # Contexto funciona enquanto ativo e revoga na hora ao desativar terminal (apaga código)
+        self.assertEqual(
+            self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 200
+        )
         self.client.patch(
             f"/onibus/terminais/{self.terminal['id_terminal']}",
             json={"ativo": False},
             headers=self.rh_headers,
         )
-        self.assertEqual(self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 401)
+        self.assertEqual(
+            self.client.get("/onibus/terminal/contexto", headers=term_headers).status_code, 401
+        )
         self.assertEqual(
             self.client.post("/onibus/terminal/parear", json={"codigo": rotated_code}).status_code,
             401,
         )
 
         # Rate limit após 3 falhas totais (2 acima + 1 abaixo, configurado em setUp) -> 429
-        self.assertEqual(self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-8888"}).status_code, 429)
+        self.assertEqual(
+            self.client.post("/onibus/terminal/parear", json={"codigo": "ZZZZ-8888"}).status_code,
+            429,
+        )
 
     def test_full_trip_facial_and_pin_boarding_evidence_and_close(self):
         term_headers = self._pair()
@@ -510,7 +522,7 @@ class OnibusTerminalFlowTests(TestCase):
         term_headers = self._pair()
         base_time = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=30)
 
-        # 1) Sincronização offline em ordem: abre viagem -> embarca Ana -> falha desconhecido -> reenvio idempotente
+        # 1) Sync offline em ordem: abre viagem -> embarca Ana -> falha -> reenvio idempotente
         open_key = str(uuid4())
         board_key = str(uuid4())
         fail_key = str(uuid4())
@@ -579,7 +591,9 @@ class OnibusTerminalFlowTests(TestCase):
         summary_close = terminal_service.run_maintenance(self.db, now=future_95m)
         self.assertEqual(summary_close["viagens_fechadas"], 1)
         # Rodar novamente é idempotente (0 fechadas)
-        self.assertEqual(terminal_service.run_maintenance(self.db, now=future_95m)["viagens_fechadas"], 0)
+        self.assertEqual(
+            terminal_service.run_maintenance(self.db, now=future_95m)["viagens_fechadas"], 0
+        )
 
         viagem = self.db.scalars(select(OnibusViagem)).first()
         assert viagem is not None
@@ -606,23 +620,8 @@ class OnibusTerminalFlowTests(TestCase):
         ).all()
         self.assertEqual(len(sys_events), 1)
 
-    def test_driver_register_passenger_with_biometry_and_duplicate_face_block(self):
+    def test_terminal_passenger_registration_is_disabled_online_and_offline(self):
         term_headers = self._pair()
-
-        # Sem token válido de motorista -> 401
-        bad_token = self.client.post(
-            "/onibus/terminal/passageiros",
-            json={
-                "token_motorista": "token-invalido-1234567890",
-                "nome_completo": "Carla Nova",
-                "vetores": [_vec(9.10), _vec(9.11), _vec(9.12)],
-                "qualidade": ["0.91", "0.92", "0.93"],
-                "versao_modelo": MODEL_VERSION,
-                "termo_lgpd_versao": "v1.0",
-            },
-            headers=term_headers,
-        )
-        self.assertEqual(bad_token.status_code, 401)
 
         # Motorista se autentica por PIN
         pin_resp = self.client.post(
@@ -633,8 +632,8 @@ class OnibusTerminalFlowTests(TestCase):
         self.assertEqual(pin_resp.status_code, 200, pin_resp.text)
         driver_token = pin_resp.json()["token_motorista"]
 
-        # Cadastro válido: somente nome + 3 amostras biométricas -> gera ONB-0001 e só papel passageiro
-        created = self.client.post(
+        # Rota online de cadastro de passageiro pelo terminal foi removida (404)
+        removed = self.client.post(
             "/onibus/terminal/passageiros",
             json={
                 "token_motorista": driver_token,
@@ -646,86 +645,49 @@ class OnibusTerminalFlowTests(TestCase):
             },
             headers=term_headers,
         )
-        self.assertEqual(created.status_code, 201, created.text)
-        data = created.json()
-        self.assertEqual(data["nome_completo"], "Carla Nova")
-        self.assertEqual(data["matricula"], "ONB-0001")
-        self.assertEqual(data["quantidade_templates"], 3)
+        self.assertEqual(removed.status_code, 404)
 
-        # Confere no painel RH que foi criada estritamente como passageira (nunca motorista)
-        detail = self.client.get(f"/onibus/pessoas/{data['id_pessoa']}", headers=self.rh_headers)
-        self.assertEqual(detail.status_code, 200, detail.text)
-        person = detail.json()
-        self.assertTrue(person["eh_passageiro"])
-        self.assertFalse(person["eh_motorista"])
-        self.assertEqual(person["biometria_situacao"], "CADASTRADA")
-
-        # Rosto duplicado (da recém-cadastrada Carla) é bloqueado com 409 biometria_duplicada
-        dup_passenger = self.client.post(
-            "/onibus/terminal/passageiros",
+        # Item legado CADASTRAR_PASSAGEIRO na fila offline é recusado isoladamente
+        # sem impedir os demais itens do mesmo lote (ex.: abertura de viagem).
+        base_time = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=2)
+        sync = self.client.post(
+            "/onibus/terminal/sincronizar",
             json={
-                "token_motorista": driver_token,
-                "nome_completo": "Outra Pessoa Mesmo Rosto",
-                "vetores": [_vec(9.105), _vec(9.112), _vec(9.118)],
-                "qualidade": ["0.90", "0.91", "0.92"],
-                "versao_modelo": MODEL_VERSION,
-                "termo_lgpd_versao": "v1.0",
+                "itens": [
+                    {
+                        "tipo": "CADASTRAR_PASSAGEIRO",
+                        "chave_idempotencia": str(uuid4()),
+                        "capturado_em": base_time.isoformat() + "Z",
+                        "nome_completo": "Carla Offline Bloqueada",
+                        "vetores": [_vec(9.10), _vec(9.11), _vec(9.12)],
+                        "qualidade": ["0.91", "0.92", "0.93"],
+                        "pin_motorista": "482910",
+                        "versao_modelo": MODEL_VERSION,
+                        "termo_lgpd_versao": "v1.0",
+                    },
+                    {
+                        "tipo": "ABRIR_VIAGEM",
+                        "chave_idempotencia": str(uuid4()),
+                        "capturado_em": (base_time + timedelta(seconds=10)).isoformat() + "Z",
+                        "matricula_motorista": "MOT-01",
+                        "pin_motorista": "482910",
+                        "id_rota": self.rota["id_rota"],
+                        "sentido": "ENTRADA",
+                    },
+                ]
             },
             headers=term_headers,
         )
-        self.assertEqual(dup_passenger.status_code, 409)
-        self.assertEqual(dup_passenger.json()["error"]["code"], "biometria_duplicada")
-
-        # Rosto do próprio motorista também é bloqueado como duplicado
-        dup_driver = self.client.post(
-            "/onibus/terminal/passageiros",
-            json={
-                "token_motorista": driver_token,
-                "nome_completo": "Motorista Duplicado",
-                "vetores": [_vec(5.00), _vec(5.01), _vec(5.02)],
-                "qualidade": ["0.90", "0.91", "0.92"],
-                "versao_modelo": MODEL_VERSION,
-                "termo_lgpd_versao": "v1.0",
-            },
-            headers=term_headers,
+        self.assertEqual(sync.status_code, 200, sync.text)
+        body = sync.json()
+        self.assertEqual(body["recusados"], 1)
+        self.assertEqual(body["processados"], 1)
+        self.assertEqual(body["itens"][0]["status"], "RECUSADO")
+        self.assertEqual(
+            body["itens"][0]["codigo_erro"],
+            "cadastro_passageiro_terminal_desativado",
         )
-        self.assertEqual(dup_driver.status_code, 409)
-        self.assertEqual(dup_driver.json()["error"]["code"], "biometria_duplicada")
-
-        # Passageira recém-cadastrada já consegue embarcar imediatamente em uma viagem aberta
-        opened = self.client.post(
-            "/onibus/terminal/viagens",
-            json={
-                "token_motorista": driver_token,
-                "id_rota": self.rota["id_rota"],
-                "sentido": "ENTRADA",
-                "lat": "-22.371200",
-                "lng": "-41.785100",
-                "chave_idempotencia": str(uuid4()),
-            },
-            headers=term_headers,
-        )
-        self.assertEqual(opened.status_code, 201, opened.text)
-
-        board = self.client.post(
-            "/onibus/terminal/embarques",
-            json={
-                "leituras": [_vec(9.105), _vec(9.115)],
-                "versao_modelo": MODEL_VERSION,
-                "chave_idempotencia": str(uuid4()),
-            },
-            headers=term_headers,
-        )
-        self.assertEqual(board.status_code, 201, board.text)
-        self.assertEqual(board.json()["nome_completo"], "Carla Nova")
-
-        # Auditoria gravou evento do terminal com origem TERMINAL_MOTORISTA
-        reg_events = self.db.scalars(
-            select(OnibusEvento).where(OnibusEvento.tipo_evento == "PESSOA_CADASTRADA_TERMINAL")
-        ).all()
-        self.assertEqual(len(reg_events), 1)
-        self.assertEqual(reg_events[0].id_terminal_ator, self.terminal["id_terminal"])
-        self.assertEqual(reg_events[0].detalhes["origem"], "TERMINAL_MOTORISTA")
+        self.assertEqual(body["itens"][1]["status"], "PROCESSADO")
 
     def test_driver_pin_only_without_matricula(self):
         term_headers = self._pair()

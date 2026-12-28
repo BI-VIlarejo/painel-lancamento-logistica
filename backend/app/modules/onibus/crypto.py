@@ -75,7 +75,7 @@ class DriverConfirmationPayload:
 
 def _validate_aes_key(key: bytes) -> None:
     """Garante que a chave simétrica recebida possui exatamente 32 bytes (AES-256)."""
-    if not isinstance(key, (bytes, bytearray)) or len(key) != AES_KEY_SIZE_BYTES:
+    if not isinstance(key, bytes | bytearray) or len(key) != AES_KEY_SIZE_BYTES:
         raise CryptoError("Chave AES-256 deve ter exatamente 32 bytes.")
 
 

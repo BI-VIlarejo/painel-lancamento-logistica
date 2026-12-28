@@ -40,13 +40,7 @@ from .crypto import (
     hash_secret_sha256,
     normalize_pairing_code,
 )
-from .models import (
-    OnibusPessoa,
-    OnibusRota,
-    OnibusTemplateFacial,
-    OnibusTerminal,
-    OnibusVeiculo,
-)
+from .models import OnibusPessoa, OnibusRota, OnibusTemplateFacial, OnibusTerminal, OnibusVeiculo
 from .schemas import (
     OnibusBiometriaRecusaRequest,
     OnibusBiometriaSituacao,
@@ -173,6 +167,8 @@ def _veiculo_response(veiculo: OnibusVeiculo) -> OnibusVeiculoResponse:
         codigo_veiculo=UUID(veiculo.codigo_veiculo),
         nome=veiculo.nome,
         placa=veiculo.placa,
+        cobli_vehicle_id=veiculo.cobli_vehicle_id,
+        cobli_device_id=veiculo.cobli_device_id,
         capacidade=veiculo.capacidade,
         ativo=veiculo.ativo,
         criado_em=veiculo.criado_em,
@@ -268,7 +264,7 @@ def list_veiculos(
     try:
         _require_onibus_scope(db, access)
         return [_veiculo_response(item) for item in repository.list_veiculos(db, ativo=ativo)]
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -313,7 +309,7 @@ def create_veiculo(
         )
         db.commit()
         return _veiculo_response(veiculo)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -349,7 +345,14 @@ def update_veiculo(
                 is not None
             ):
                 raise ConflictError("Já existe outro ônibus cadastrado com essa placa.")
-            veiculo.placa = payload.placa
+            if veiculo.placa != payload.placa:
+                veiculo.placa = payload.placa
+                # Placa mudou: limpa vínculo Cobli antigo para re-resolver pela nova placa.
+                veiculo.cobli_vehicle_id = None
+                veiculo.cobli_device_id = None
+                from . import cobli_service
+
+                cobli_service.invalidate_vehicle_live_cache(db, veiculo.id_veiculo)
         if "capacidade" in fields:
             veiculo.capacidade = payload.capacidade
         if "ativo" in fields and payload.ativo is not None:
@@ -371,7 +374,7 @@ def update_veiculo(
         )
         db.commit()
         return _veiculo_response(veiculo)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -396,7 +399,7 @@ def list_rotas(
     try:
         _require_onibus_scope(db, access)
         return [_rota_response(item) for item in repository.list_rotas(db, ativo=ativo)]
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -446,7 +449,7 @@ def create_rota(
         )
         db.commit()
         return _rota_response(rota)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -499,7 +502,7 @@ def update_rota(
         )
         db.commit()
         return _rota_response(rota)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -525,7 +528,7 @@ def list_terminais(
         _require_onibus_scope(db, access)
         rows = repository.list_terminais(db, ativo=ativo)
         return [_terminal_response(term, nome_veiculo=bus_name) for term, bus_name in rows]
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -574,7 +577,7 @@ def create_terminal(
         )
         db.commit()
         return _terminal_response(terminal, nome_veiculo=bus_name)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -649,7 +652,7 @@ def update_terminal(
             bus = repository.get_veiculo(db, terminal.id_veiculo)
             bus_name = bus.nome if bus else None
         return _terminal_response(terminal, nome_veiculo=bus_name)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -711,7 +714,7 @@ def generate_terminal_pairing_code(
             expira_em=expira_em,
             reutilizavel=settings.onibus_pairing_reusable,
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except SQLAlchemyError as exc:
@@ -749,7 +752,7 @@ def get_universal_cadastro_pin_status(
             atualizado_em=config.atualizado_em,
             atualizado_por_nome=repository.get_usuario_nome_by_id(db, config.atualizado_por),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -796,7 +799,7 @@ def _update_universal_cadastro_pin(
             atualizado_em=config.atualizado_em,
             atualizado_por_nome=repository.get_usuario_nome_by_id(db, config.atualizado_por),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+    except ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError:
         db.rollback()
         raise
     except SQLAlchemyError as exc:
@@ -868,7 +871,7 @@ def list_pessoas(
             for row in rows
         ]
         return OnibusPessoaPage(items=items, total=total, limit=limit, offset=offset)
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -898,7 +901,7 @@ def search_active_pessoas(
             )
             for row in rows
         ]
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -927,7 +930,7 @@ def get_pessoa(
             nome_rota_habitual=rota.nome if rota else None,
             quantidade_templates=templates_count.get(pessoa.id_pessoa, 0),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -999,7 +1002,7 @@ def create_pessoa(
             nome_rota_habitual=rota_nome,
             quantidade_templates=0,
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -1114,7 +1117,7 @@ def update_pessoa(
             nome_rota_habitual=rota.nome if rota else None,
             quantidade_templates=templates_count.get(pessoa.id_pessoa, 0),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -1187,7 +1190,7 @@ def set_driver_pin(
             nome_rota_habitual=rota.nome if rota else None,
             quantidade_templates=templates_count.get(pessoa.id_pessoa, 0),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except SQLAlchemyError as exc:
@@ -1400,7 +1403,7 @@ def import_pessoas_csv(
             erros=0,
             itens=results,
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError):
+    except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
     except IntegrityError as exc:

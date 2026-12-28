@@ -15,15 +15,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.exceptions import (
-    APIError,
-    ConflictError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import APIError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.modules.access_control.service import AuthorizationContext
 
-from . import repository, service, terminal_service
+from . import cobli_service, repository, service, terminal_service
 from .crypto import CryptoError, decrypt_evidence_jpeg
 from .models import OnibusEmbarque, OnibusTentativa, OnibusTerminal, OnibusViagem
 from .schemas import (
@@ -1171,9 +1166,11 @@ def open_trip_gestao(
         if veiculo is None or not veiculo.ativo:
             raise NotFoundError("Ônibus não encontrado ou inativo.")
 
-        rota = repository.get_rota(db, payload.id_rota)
-        if rota is None or not rota.ativo:
-            raise NotFoundError("Rota não encontrada ou inativa.")
+        rota = None
+        if payload.id_rota is not None:
+            rota = repository.get_rota(db, payload.id_rota)
+            if rota is None or not rota.ativo:
+                raise NotFoundError("Rota não encontrada ou inativa.")
 
         driver = repository.get_pessoa(db, payload.id_pessoa_motorista)
         if driver is None or not driver.ativo or not driver.eh_motorista:
@@ -1184,6 +1181,11 @@ def open_trip_gestao(
         if repository.get_open_viagem_by_motorista(db, driver.id_pessoa) is not None:
             raise ConflictError("Este motorista já possui uma viagem aberta.")
 
+        resolved_sentido = (
+            payload.sentido
+            if payload.sentido is not None
+            else (rota.sentido_padrao if rota is not None else None)
+        )
         viagem = repository.add_viagem(
             db,
             OnibusViagem(
@@ -1191,9 +1193,9 @@ def open_trip_gestao(
                 chave_idempotencia=str(effective_key),
                 id_veiculo=veiculo.id_veiculo,
                 id_terminal=None,
-                id_rota=rota.id_rota,
-                sentido=payload.sentido,
-                distancia_km=rota.distancia_km,
+                id_rota=rota.id_rota if rota is not None else None,
+                sentido=resolved_sentido,
+                distancia_km=rota.distancia_km if rota is not None else None,
                 id_pessoa_motorista=driver.id_pessoa,
                 abertura_por="GESTAO",
                 iniciada_em=now,
@@ -1210,7 +1212,7 @@ def open_trip_gestao(
             detalhes={
                 "codigo_viagem": viagem.codigo_viagem,
                 "id_veiculo": veiculo.id_veiculo,
-                "id_rota": rota.id_rota,
+                "id_rota": rota.id_rota if rota is not None else None,
                 "id_pessoa_motorista": driver.id_pessoa,
                 "motivo": payload.motivo,
             },
@@ -1272,6 +1274,7 @@ def close_trip_gestao(
             },
         )
         db.commit()
+        cobli_service.invalidate_trip_live_cache(viagem.id_viagem)
         return _hydrate_viagem_summaries(db, [viagem])[0]
     except APIError:
         db.rollback()

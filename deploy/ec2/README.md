@@ -42,8 +42,8 @@ Depois que a Infra confirmar a instância, região, acesso administrativo, ALB/p
 
 1. Instale/valide Docker Engine e Docker Compose na EC2. O usuário de deploy precisa executar Docker sem `sudo` e gravar no diretório configurado em `EC2_DEPLOY_DIR`.
 2. No diretório `EC2_DEPLOY_DIR`, crie `.env` com a credencial de runtime e os valores aprovados. Mantenha o proprietário como o usuário de deploy e use modo `0600`.
-3. Confirme saída HTTPS da EC2 para GHCR e Docker Hub. A instância precisa baixar a imagem da API e `nginx:alpine`.
-4. Na primeira implantação, prepare o diretório de deploy; o workflow copia `compose.yaml` e `nginx.conf` para ele.
+3. Confirme saída HTTPS (TCP 443) da EC2 para GHCR, Docker Hub e `api.cobli.co` (trajeto real e telemetria dos ônibus; configure `COBLI_API_KEY` no `.env` da EC2).
+4. Na primeira implantação (e antes de qualquer deploy que inclua novas colunas/tabelas), aplique as migrations do catálogo `logistica` pelo `VilarejoBI` (`alembic --name logistica upgrade head`) antes de atualizar os containers.
 
 ## Publicar e implantar a imagem
 

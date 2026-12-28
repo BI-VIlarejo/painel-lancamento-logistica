@@ -2,7 +2,7 @@
 
 Ações idempotentes:
 - Fecha viagens abertas há mais de ONIBUS_FECHAMENTO_AUTOMATICO_MIN (90 min) com saída automática.
-- Apaga fotos de evidência expiradas (15 dias), preservando embarques/tentativas via ON DELETE SET NULL.
+- Apaga fotos de evidência expiradas (15 dias), preservando embarques via ON DELETE SET NULL.
 - Marca como VENCIDA pendências de viagens encerradas há mais de 24 horas.
 
 Uso:

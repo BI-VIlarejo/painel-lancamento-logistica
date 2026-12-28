@@ -494,19 +494,27 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
         self.assertTrue(ident.json()["reconhecido"])
         driver_token = ident.json()["token_motorista"]
 
-        # 3) Motorista cadastra passageira online via imagens_base64
-        reg_pass = self.client.post(
-            "/onibus/terminal/passageiros",
+        # 3) Passageira cadastrada via Portal RH com biometria 512D
+        p_resp = self.client.post(
+            "/onibus/pessoas",
             json={
-                "token_motorista": driver_token,
                 "nome_completo": "Lucia Passageira",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(p_resp.status_code, 201, p_resp.text)
+        reg_pass = self.client.put(
+            f"/onibus/pessoas/{p_resp.json()['id_pessoa']}/biometria",
+            json={
                 "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
                 "versao_modelo": MODEL_512D,
                 "termo_lgpd_versao": "v1.0",
             },
-            headers=term_headers,
+            headers=self.rh_headers,
         )
-        self.assertEqual(reg_pass.status_code, 201, reg_pass.text)
+        self.assertEqual(reg_pass.status_code, 200, reg_pass.text)
 
         # 4) Abre viagem e embarca passageira enviando APENAS imagens_base64 (sem evidencia_jpeg)
         opened = self.client.post(
@@ -552,9 +560,32 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
         board_blur_key = str(uuid4())
         close_key = str(uuid4())
 
+        # Passageira já cadastrada previamente pelo RH (terminal não cadastra passageiros)
+        p_resp = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Maria Embarque",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(p_resp.status_code, 201, p_resp.text)
+        pass_id = p_resp.json()["id_pessoa"]
+        bio_resp = self.client.put(
+            f"/onibus/pessoas/{pass_id}/biometria",
+            json={
+                "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
+                "versao_modelo": MODEL_512D,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(bio_resp.status_code, 200, bio_resp.text)
+
         # Fluxo completo feito 100% offline na garagem e sincronizado em um único lote cronológico:
-        # 1) Cadastra motorista -> 2) Cadastra passageiro (autorizado pelo novo motorista via rosto)
-        # -> 3) Abre viagem -> 4) Embarca passageiro -> 5) Embarque borrado vira pendência
+        # 1) Cadastra motorista -> 2) Item legado CADASTRAR_PASSAGEIRO (recusado sem travar lote)
+        # -> 3) Abre viagem -> 4) Embarca passageira -> 5) Embarque borrado vira pendência
         # -> 6) Encerra viagem
         batch = {
             "itens": [
@@ -574,8 +605,8 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
                     "tipo": "CADASTRAR_PASSAGEIRO",
                     "chave_idempotencia": pass_key,
                     "capturado_em": (base_time + timedelta(minutes=1)).isoformat() + "Z",
-                    "nome_completo": "Maria Embarque",
-                    "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
+                    "nome_completo": "Bloqueado Terminal",
+                    "imagens_base64": [self.img_other_1, self.img_other_1, self.img_other_1],
                     "imagens_motorista_base64": [self.img_driver_1, self.img_driver_2],
                     "versao_modelo": MODEL_512D,
                     "termo_lgpd_versao": "v1.0",
@@ -620,34 +651,38 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
         resp = self.client.post("/onibus/terminal/sincronizar", json=batch, headers=term_headers)
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
-        self.assertEqual(body["processados"], 5)
+        self.assertEqual(body["processados"], 4)
         self.assertEqual(body["ja_processados"], 0)
-        self.assertEqual(body["recusados"], 1)
+        self.assertEqual(body["recusados"], 2)
 
         self.assertEqual(body["itens"][0]["status"], "PROCESSADO")
         self.assertTrue(body["itens"][0]["matricula"].startswith("ONB-"))
-        self.assertEqual(body["itens"][1]["status"], "PROCESSADO")
+        self.assertEqual(body["itens"][1]["status"], "RECUSADO")
+        self.assertEqual(
+            body["itens"][1]["codigo_erro"],
+            "cadastro_passageiro_terminal_desativado",
+        )
         self.assertEqual(body["itens"][2]["status"], "PROCESSADO")
         self.assertEqual(body["itens"][3]["status"], "PROCESSADO")
         self.assertEqual(body["itens"][4]["status"], "RECUSADO")
         self.assertEqual(body["itens"][4]["codigo_erro"], "extracao_facial_falhou")
         self.assertEqual(body["itens"][5]["status"], "PROCESSADO")
 
-        # Confirma que os cadastros gravaram codigo_pessoa == chave_idempotencia
+        # Confirma motorista gravado (codigo_pessoa == chave_idempotencia) e bloqueado não salvo
         driver_row = self.db.scalars(
             select(OnibusPessoa).where(OnibusPessoa.codigo_pessoa == driver_key)
         ).first()
-        pass_row = self.db.scalars(
+        blocked_row = self.db.scalars(
             select(OnibusPessoa).where(OnibusPessoa.codigo_pessoa == pass_key)
         ).first()
-        assert driver_row is not None and pass_row is not None
+        assert driver_row is not None
         self.assertTrue(driver_row.eh_motorista)
-        self.assertTrue(pass_row.eh_passageiro)
+        self.assertIsNone(blocked_row)
 
         # Confirma embarque gravado + evidência reaproveitada + tentativa PENDENTE para foto borrada
         embs = self.db.scalars(select(OnibusEmbarque)).all()
         self.assertEqual(len(embs), 1)
-        self.assertEqual(embs[0].id_pessoa, pass_row.id_pessoa)
+        self.assertEqual(embs[0].id_pessoa, pass_id)
         self.assertIsNotNone(embs[0].id_evidencia)
 
         pend = self.db.scalars(
@@ -657,14 +692,14 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
         self.assertEqual(pend[0].motivo, "NAO_RECONHECIDO")
         self.assertIsNotNone(pend[0].id_evidencia)
 
-        # Reenvio idempotente dos 4 primeiros itens devolve 4 JA_PROCESSADO sem duplicar nada
+        # Reenvio idempotente dos itens válidos devolve 3 JA_PROCESSADO sem duplicar nada
         retry = self.client.post(
             "/onibus/terminal/sincronizar",
-            json={"itens": batch["itens"][:4]},
+            json={"itens": [batch["itens"][0], batch["itens"][2], batch["itens"][3]]},
             headers=term_headers,
         )
         self.assertEqual(retry.status_code, 200, retry.text)
-        self.assertEqual(retry.json()["ja_processados"], 4)
+        self.assertEqual(retry.json()["ja_processados"], 3)
         self.assertEqual(retry.json()["processados"], 0)
 
         # Terminal reserva (id_veiculo=None) também consegue sincronizar cadastro offline,
@@ -701,7 +736,7 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
             ],
         )
 
-    def test_online_boarding_extraction_failure_creates_pending_and_duplicate_has_no_orphan_evidence(
+    def test_online_boarding_extraction_failure_creates_pending_without_orphan_evidence(
         self,
     ) -> None:
         term_headers = self._pair()
@@ -724,18 +759,30 @@ class OnibusGhostFaceNetIntegrationTests(TestCase):
         )
         driver_auth = self.client.post(
             "/onibus/terminal/identificar-motorista",
-            json={"imagens_base64": [self.img_driver_1, self.img_driver_2], "versao_modelo": MODEL_512D},
-            headers=term_headers,
-        ).json()
-        self.client.post(
-            "/onibus/terminal/passageiros",
             json={
-                "token_motorista": driver_auth["token_motorista"],
-                "nome_completo": "Passageiro Regressao",
-                "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
+                "imagens_base64": [self.img_driver_1, self.img_driver_2],
                 "versao_modelo": MODEL_512D,
             },
             headers=term_headers,
+        ).json()
+        p_reg = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Passageiro Regressao",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(p_reg.status_code, 201, p_reg.text)
+        self.client.put(
+            f"/onibus/pessoas/{p_reg.json()['id_pessoa']}/biometria",
+            json={
+                "imagens_base64": [self.img_pass_1, self.img_pass_2, self.img_pass_3],
+                "versao_modelo": MODEL_512D,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
         )
 
         # Abre viagem com horário UTC fixo (14:30 UTC == 11:30 BRT)

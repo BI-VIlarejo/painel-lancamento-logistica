@@ -156,7 +156,7 @@ def list_convites_gestor(
             )
             for row in rows
         ]
-    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+    except ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError:
         raise
     except SQLAlchemyError as exc:
         raise _db_unavailable(db, exc) from exc
@@ -225,7 +225,7 @@ def create_convite_gestor(
             token_acesso=raw_token,
             caminho_relativo=_build_relative_link(raw_token),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+    except ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -281,7 +281,7 @@ def revoke_convite_gestor(
             nome_rota_padrao=rota.nome if rota else None,
             criado_por_nome=criado_por_nome,
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+    except ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError:
         db.rollback()
         raise
     except SQLAlchemyError as exc:
@@ -341,7 +341,7 @@ def regenerate_convite_gestor(
             token_acesso=raw_token,
             caminho_relativo=_build_relative_link(raw_token),
         )
-    except (ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError):
+    except ConflictError, NotFoundError, PermissionDeniedError, ServiceUnavailableError:
         db.rollback()
         raise
     except IntegrityError as exc:
@@ -458,12 +458,15 @@ def register_cadastro_gestor_pessoa(
             raise APIError(
                 status_code=401,
                 code="convite_gestor_invalido",
-                message="Este link de cadastro foi encerrado ou expirou. Solicite um novo link ao RH.",
+                message=(
+                    "Este link de cadastro foi encerrado ou expirou. "
+                    "Solicite um novo link ao RH."
+                ),
             )
 
         expected_version = service.ensure_expected_model_version(payload.versao_modelo)
 
-        # Quando o link do RH define o setor do gestor, trava esse setor para evitar erros de digitação.
+        # Quando o link do RH define o setor do gestor, trava esse setor contra erros de digitação.
         resolved_setor = convite.setor_trabalho or payload.setor_trabalho
 
         rota_nome: str | None = None
@@ -572,7 +575,9 @@ def register_cadastro_gestor_pessoa(
                         "versao_modelo": expected_version,
                         "termo_lgpd_versao": payload.termo_lgpd_versao,
                         "origem_extracao": (
-                            "SERVIDOR_ONNX" if payload.imagens_base64 is not None else "VETOR_DIRETO"
+                            "SERVIDOR_ONNX"
+                            if payload.imagens_base64 is not None
+                            else "VETOR_DIRETO"
                         ),
                     },
                 )
@@ -593,7 +598,8 @@ def register_cadastro_gestor_pessoa(
                 if payload.matricula is None and attempt < max_attempts:
                     continue
                 raise ConflictError(
-                    "Já existe um cadastro com esta matrícula ou conflito momentâneo. Tente novamente."
+                    "Já existe um cadastro com esta matrícula ou conflito momentâneo. "
+                    "Tente novamente."
                 ) from exc
 
         raise ConflictError("Conflito momentâneo ao gerar matrícula. Tente novamente.")

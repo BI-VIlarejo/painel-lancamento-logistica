@@ -15,7 +15,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, Response, status
 
 from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_permission
 from app.modules.access_control.catalog import PermissionCode
@@ -23,6 +23,7 @@ from app.modules.access_control.service import AuthorizationContext
 
 from . import (
     analytics_service,
+    cobli_service,
     convite_gestor_service,
     management_service,
     service,
@@ -85,8 +86,6 @@ from .schemas import (
     OnibusTerminalPairResponse,
     OnibusTerminalRegisterDriverRequest,
     OnibusTerminalRegisterDriverResponse,
-    OnibusTerminalRegisterPassengerRequest,
-    OnibusTerminalRegisterPassengerResponse,
     OnibusTerminalResponse,
     OnibusTerminalSyncRequest,
     OnibusTerminalSyncResponse,
@@ -102,6 +101,7 @@ from .schemas import (
     OnibusViagemPage,
     OnibusViagemStatusFiltro,
     OnibusViagemSummaryItem,
+    OnibusViagemTrajetoResponse,
 )
 
 router = APIRouter(prefix="/onibus", tags=["Ônibus"])
@@ -178,6 +178,19 @@ def update_veiculo(
     """Atualiza ou inativa um ônibus cadastrado."""
     _no_store(response)
     return service.update_veiculo(db, id_veiculo=id_veiculo, payload=payload, access=access)
+
+
+@router.post("/veiculos/{id_veiculo}/vincular-cobli", response_model=OnibusVeiculoResponse)
+def sync_veiculo_cobli(
+    id_veiculo: int,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
+) -> OnibusVeiculoResponse:
+    """Cruza a placa do ônibus na API da Cobli e grava o vínculo do rastreador."""
+    _no_store(response)
+    return cobli_service.sync_veiculo_cobli(db, id_veiculo=id_veiculo, access=access)
 
 
 # ---------------------------------------------------------------------------
@@ -652,22 +665,6 @@ def identify_driver_pin(
 
 
 @router.post(
-    "/terminal/passageiros",
-    response_model=OnibusTerminalRegisterPassengerResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def register_terminal_passenger(
-    payload: OnibusTerminalRegisterPassengerRequest,
-    db: DatabaseSession,
-    response: Response,
-    terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
-) -> OnibusTerminalRegisterPassengerResponse:
-    """Cadastra novo passageiro (nome + biometria) autorizado pelo motorista no terminal."""
-    _no_store(response)
-    return terminal_service.register_passenger(db, terminal=terminal, payload=payload)
-
-
-@router.post(
     "/terminal/cadastro-motorista/autorizar",
     response_model=OnibusTerminalUniversalPinAuthResponse,
 )
@@ -713,7 +710,7 @@ def open_terminal_trip(
     response: Response,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalViagemAberta:
-    """Abre a viagem do ônibus usando o token do motorista e GPS obrigatório."""
+    """Abre a viagem do ônibus usando o token do motorista (rota e GPS opcionais — 1A)."""
     _no_store(response)
     return terminal_service.open_trip(db, terminal=terminal, payload=payload)
 
@@ -751,11 +748,18 @@ def close_terminal_trip(
     payload: OnibusTerminalCloseTripRequest,
     db: DatabaseSession,
     response: Response,
+    background_tasks: BackgroundTasks,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalCloseTripResponse:
     """Encerra a viagem atual com confirmação do motorista e saída automática de todos a bordo."""
     _no_store(response)
-    return terminal_service.close_current_trip(db, terminal=terminal, payload=payload)
+    summary, closed_viagem_id = terminal_service.close_current_trip_with_id(
+        db,
+        terminal=terminal,
+        payload=payload,
+    )
+    background_tasks.add_task(cobli_service.sync_viagem_trajeto_in_background, closed_viagem_id)
+    return summary
 
 
 @router.post("/terminal/sincronizar", response_model=OnibusTerminalSyncResponse)
@@ -1005,6 +1009,44 @@ def get_viagem_detail(
     )
 
 
+@router.get("/viagens/{codigo_viagem}/trajeto", response_model=OnibusViagemTrajetoResponse)
+def get_viagem_trajeto(
+    codigo_viagem: UUID,
+    db: DatabaseSession,
+    response: Response,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusViagemTrajetoResponse:
+    """Retorna o trajeto real da viagem (Cobli): ao vivo ou snapshot salvo se encerrada."""
+    _no_store(response)
+    return cobli_service.get_viagem_trajeto(
+        db,
+        codigo_viagem=codigo_viagem,
+        access=access,
+        forcar_sync=False,
+    )
+
+
+@router.post(
+    "/viagens/{codigo_viagem}/trajeto/sincronizar",
+    response_model=OnibusViagemTrajetoResponse,
+)
+def sync_viagem_trajeto(
+    codigo_viagem: UUID,
+    db: DatabaseSession,
+    response: Response,
+    _csrf: CsrfProtectedAuth,
+    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+) -> OnibusViagemTrajetoResponse:
+    """Força a ressincronização do trajeto Cobli da viagem (com proteção CSRF e cooldown)."""
+    _no_store(response)
+    return cobli_service.get_viagem_trajeto(
+        db,
+        codigo_viagem=codigo_viagem,
+        access=access,
+        forcar_sync=True,
+    )
+
+
 @router.post(
     "/viagens/{codigo_viagem}/encerrar",
     response_model=OnibusViagemSummaryItem,
@@ -1014,17 +1056,20 @@ def close_trip_gestao(
     payload: OnibusGestaoCloseTripRequest,
     db: DatabaseSession,
     response: Response,
+    background_tasks: BackgroundTasks,
     _csrf: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),  # noqa: B008
 ) -> OnibusViagemSummaryItem:
     """Encerra viagem aberta pela gestão com motivo obrigatório."""
     _no_store(response)
-    return management_service.close_trip_gestao(
+    summary = management_service.close_trip_gestao(
         db,
         codigo_viagem=codigo_viagem,
         payload=payload,
         access=access,
     )
+    background_tasks.add_task(cobli_service.sync_viagem_trajeto_in_background, summary.id_viagem)
+    return summary
 
 
 # ---------------------------------------------------------------------------

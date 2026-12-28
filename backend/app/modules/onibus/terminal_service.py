@@ -32,7 +32,7 @@ from app.core.exceptions import (
 )
 from app.core.security import hash_password, verify_password
 
-from . import face_extractor, face_matching, repository, service
+from . import cobli_service, face_extractor, face_matching, repository, service
 from .crypto import (
     CryptoError,
     DriverConfirmationPayload,
@@ -70,8 +70,6 @@ from .schemas import (
     OnibusTerminalPairResponse,
     OnibusTerminalRegisterDriverRequest,
     OnibusTerminalRegisterDriverResponse,
-    OnibusTerminalRegisterPassengerRequest,
-    OnibusTerminalRegisterPassengerResponse,
     OnibusTerminalRotaItem,
     OnibusTerminalSyncItem,
     OnibusTerminalSyncItemResult,
@@ -178,7 +176,7 @@ def _prepare_evidence_jpeg_from_image(image_b64: str) -> str | None:
                         return base64.b64encode(encoded_bytes).decode("ascii")
             finally:
                 rgb.close()
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
+    except UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError:
         return None
     finally:
         Image.MAX_IMAGE_PIXELS = previous_limit
@@ -305,6 +303,7 @@ def auto_close_expired_trips(db: Session, *, now: datetime | None = None) -> int
                 "limite_minutos": timeout_min,
             },
         )
+        cobli_service.invalidate_trip_live_cache(viagem.id_viagem)
         closed_count += 1
 
     db.flush()
@@ -322,10 +321,12 @@ def run_maintenance(db: Session, *, now: datetime | None = None) -> dict[str, in
             closed_before=current - timedelta(hours=24),
         )
         db.commit()
+        trajetos_cobli = cobli_service.sync_pending_closed_trips_maintenance(db, now=current)
         return {
             "viagens_fechadas": viagens_fechadas,
             "evidencias_removidas": evidencias_removidas,
             "pendencias_vencidas": pendencias_vencidas,
+            "trajetos_cobli_sincronizados": trajetos_cobli,
         }
     except SQLAlchemyError as exc:
         raise _db_unavailable(db, exc) from exc
@@ -853,58 +854,6 @@ def _create_terminal_person_with_biometry(
     return pessoa, len(template_rows)
 
 
-def register_passenger(
-    db: Session,
-    *,
-    terminal: OnibusTerminal,
-    payload: OnibusTerminalRegisterPassengerRequest,
-) -> OnibusTerminalRegisterPassengerResponse:
-    """Cadastra passageiro (nome + 3 a 5 imagens/vetores) sob autorização do motorista."""
-    try:
-        token_payload = _verify_driver_token(terminal, payload.token_motorista)
-        driver = repository.get_pessoa(db, token_payload.id_pessoa_motorista)
-        if driver is None or not driver.ativo or not driver.eh_motorista:
-            raise ConflictError("Motorista não está ativo ou não possui papel de motorista.")
-
-        pessoa, template_count = _create_terminal_person_with_biometry(
-            db,
-            terminal=terminal,
-            nome_completo=payload.nome_completo,
-            eh_passageiro=True,
-            eh_motorista=False,
-            pin_motorista=None,
-            imagens_base64=payload.imagens_base64,
-            vetores=payload.vetores,
-            qualidade=payload.qualidade,
-            versao_modelo=payload.versao_modelo,
-            termo_lgpd_versao=payload.termo_lgpd_versao,
-            tipo_evento="PESSOA_CADASTRADA_TERMINAL",
-            detalhes_evento={
-                "origem": "TERMINAL_MOTORISTA",
-                "id_pessoa_motorista": driver.id_pessoa,
-                "nome_motorista": driver.nome_completo,
-                "matricula_motorista": driver.matricula,
-                "metodo_autorizacao": token_payload.metodo,
-            },
-        )
-        return OnibusTerminalRegisterPassengerResponse(
-            id_pessoa=pessoa.id_pessoa,
-            codigo_pessoa=UUID(pessoa.codigo_pessoa),
-            nome_completo=pessoa.nome_completo,
-            matricula=pessoa.matricula,
-            quantidade_templates=template_count,
-            termo_lgpd_versao=payload.termo_lgpd_versao,
-        )
-    except APIError:
-        db.rollback()
-        raise
-    except IntegrityError as exc:
-        db.rollback()
-        raise ConflictError("Conflito ao gerar matrícula automática. Tente novamente.") from exc
-    except SQLAlchemyError as exc:
-        raise _db_unavailable(db, exc) from exc
-
-
 def authorize_universal_driver_register(
     db: Session,
     *,
@@ -1013,7 +962,7 @@ def open_trip(
     terminal: OnibusTerminal,
     payload: OnibusTerminalOpenTripRequest,
 ) -> OnibusTerminalViagemAberta:
-    """Abre viagem idempotente validando token do motorista, GPS obrigatório e unicidade."""
+    """Abre viagem idempotente validando token do motorista e unicidade (rota/GPS opcionais)."""
     try:
         now = _now()
         auto_close_expired_trips(db, now=now)
@@ -1039,9 +988,11 @@ def open_trip(
         if driver is None or not driver.ativo or not driver.eh_motorista:
             raise ConflictError("Motorista não está ativo ou não possui papel de motorista.")
 
-        rota = repository.get_rota(db, payload.id_rota)
-        if rota is None or not rota.ativo:
-            raise NotFoundError("Rota selecionada não encontrada ou inativa.")
+        rota = None
+        if payload.id_rota is not None:
+            rota = repository.get_rota(db, payload.id_rota)
+            if rota is None or not rota.ativo:
+                raise NotFoundError("Rota selecionada não encontrada ou inativa.")
 
         open_bus_trip = repository.get_open_viagem_by_veiculo(db, bus.id_veiculo)
         if open_bus_trip is not None:
@@ -1059,6 +1010,11 @@ def open_trip(
                 f"{_format_brt_hhmm(open_driver_trip.iniciada_em)}."
             )
 
+        resolved_sentido = (
+            payload.sentido
+            if payload.sentido is not None
+            else (rota.sentido_padrao if rota is not None else None)
+        )
         viagem = repository.add_viagem(
             db,
             OnibusViagem(
@@ -1066,9 +1022,9 @@ def open_trip(
                 chave_idempotencia=str(payload.chave_idempotencia),
                 id_veiculo=bus.id_veiculo,
                 id_terminal=terminal.id_terminal,
-                id_rota=rota.id_rota,
-                sentido=payload.sentido,
-                distancia_km=rota.distancia_km,
+                id_rota=rota.id_rota if rota is not None else None,
+                sentido=resolved_sentido,
+                distancia_km=rota.distancia_km if rota is not None else None,
                 id_pessoa_motorista=driver.id_pessoa,
                 abertura_por=token_payload.metodo,
                 iniciada_em=now,
@@ -1123,13 +1079,13 @@ def list_a_bordo(db: Session, *, terminal: OnibusTerminal) -> list[OnibusTermina
         raise _db_unavailable(db, exc) from exc
 
 
-def close_current_trip(
+def close_current_trip_with_id(
     db: Session,
     *,
     terminal: OnibusTerminal,
     payload: OnibusTerminalCloseTripRequest,
-) -> OnibusTerminalCloseTripResponse:
-    """Encerra a viagem aberta do ônibus, registra saída dos passageiros e devolve o resumo."""
+) -> tuple[OnibusTerminalCloseTripResponse, int]:
+    """Encerra a viagem aberta do ônibus, registra saída dos passageiros e devolve resumo + id."""
     try:
         now = _now()
         if auto_close_expired_trips(db, now=now) > 0:
@@ -1157,23 +1113,42 @@ def close_current_trip(
         )
         total_passageiros = repository.count_total_embarques_for_viagem(db, viagem.id_viagem)
         pendentes = repository.count_pending_tentativas_for_viagem(db, viagem.id_viagem)
+        closed_id = viagem.id_viagem
+        closed_codigo = UUID(viagem.codigo_viagem)
+        closed_inicio = viagem.iniciada_em
+        closed_km = viagem.distancia_km
         db.commit()
+        cobli_service.invalidate_trip_live_cache(closed_id)
 
-        duracao_min = max(1, int((now - viagem.iniciada_em).total_seconds() // 60))
-        return OnibusTerminalCloseTripResponse(
-            codigo_viagem=UUID(viagem.codigo_viagem),
-            iniciada_em=viagem.iniciada_em,
-            encerrada_em=now,
-            duracao_minutos=duracao_min,
-            total_passageiros=total_passageiros,
-            pendentes_count=pendentes,
-            distancia_km=viagem.distancia_km,
+        duracao_min = max(1, int((now - closed_inicio).total_seconds() // 60))
+        return (
+            OnibusTerminalCloseTripResponse(
+                codigo_viagem=closed_codigo,
+                iniciada_em=closed_inicio,
+                encerrada_em=now,
+                duracao_minutos=duracao_min,
+                total_passageiros=total_passageiros,
+                pendentes_count=pendentes,
+                distancia_km=closed_km,
+            ),
+            closed_id,
         )
     except APIError:
         db.rollback()
         raise
     except SQLAlchemyError as exc:
         raise _db_unavailable(db, exc) from exc
+
+
+def close_current_trip(
+    db: Session,
+    *,
+    terminal: OnibusTerminal,
+    payload: OnibusTerminalCloseTripRequest,
+) -> OnibusTerminalCloseTripResponse:
+    """Encerra a viagem aberta do ônibus e devolve o resumo (compatível com chamadas diretas)."""
+    summary, _ = close_current_trip_with_id(db, terminal=terminal, payload=payload)
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -1305,7 +1280,7 @@ def register_boarding(
         evidence_b64 = payload.evidencia_jpeg
         if evidence_b64 is None and payload.imagens_base64:
             evidence_b64 = _prepare_evidence_jpeg_from_image(payload.imagens_base64[0])
-        # Valida o JPEG antes do matching, mas só persiste no banco se houver tentativa ou novo embarque
+        # Valida o JPEG antes do matching, mas só persiste se houver tentativa ou novo embarque
         # (evita fotos órfãs em leituras duplicadas JA_REGISTRADO).
         evidence_bytes = _decode_evidence_jpeg_bytes(evidence_b64)
 
@@ -1723,100 +1698,6 @@ def _sync_offline_register_driver(
         )
 
 
-def _sync_offline_register_passenger(
-    db: Session,
-    *,
-    terminal: OnibusTerminal,
-    item: OnibusTerminalSyncItem,
-    captured: datetime,
-) -> OnibusTerminalSyncItemResult:
-    """Processa item ``CADASTRAR_PASSAGEIRO`` da fila offline (autorizado pelo motorista)."""
-    existing = repository.get_pessoa_by_codigo(db, str(item.chave_idempotencia))
-    if existing is not None:
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="JA_PROCESSADO",
-            matricula=existing.matricula,
-        )
-
-    if not item.nome_completo or len(item.nome_completo) < 2 or not item.versao_modelo:
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="RECUSADO",
-            codigo_erro="dados_incompletos",
-            mensagem="Cadastro offline de passageiro exige nome completo, biometria e modelo.",
-        )
-
-    driver, metodo, err = _resolve_offline_driver(
-        db,
-        terminal=terminal,
-        item=item,
-        allow_primary_biometry=False,
-    )
-    if driver is None or metodo is None:
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="RECUSADO",
-            codigo_erro=err or "motorista_nao_reconhecido",
-            mensagem="Não foi possível validar o motorista no cadastro offline do passageiro.",
-        )
-
-    termo = item.termo_lgpd_versao or "v1.0"
-    try:
-        pessoa, _count = _create_terminal_person_with_biometry(
-            db,
-            terminal=terminal,
-            nome_completo=item.nome_completo,
-            eh_passageiro=True,
-            eh_motorista=False,
-            pin_motorista=None,
-            imagens_base64=item.imagens_base64,
-            vetores=item.vetores,
-            qualidade=item.qualidade,
-            versao_modelo=item.versao_modelo,
-            termo_lgpd_versao=termo,
-            codigo_pessoa=str(item.chave_idempotencia),
-            termo_registrado_em=captured,
-            tipo_evento="PESSOA_CADASTRADA_TERMINAL",
-            detalhes_evento={
-                "origem": "TERMINAL_MOTORISTA_OFFLINE",
-                "registrado_offline": True,
-                "capturado_em": captured.isoformat(),
-                "id_pessoa_motorista": driver.id_pessoa,
-                "nome_motorista": driver.nome_completo,
-                "matricula_motorista": driver.matricula,
-                "metodo_autorizacao": metodo,
-            },
-        )
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="PROCESSADO",
-            matricula=pessoa.matricula,
-        )
-    except APIError as exc:
-        db.rollback()
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="RECUSADO",
-            codigo_erro=exc.code,
-            mensagem=exc.message,
-        )
-    except IntegrityError:
-        db.rollback()
-        return OnibusTerminalSyncItemResult(
-            chave_idempotencia=item.chave_idempotencia,
-            tipo=item.tipo,
-            status="RECUSADO",
-            codigo_erro="conflito_cadastro",
-            mensagem="Conflito ao persistir cadastro offline do passageiro.",
-        )
-
-
 def sync_offline_batch(
     db: Session,
     *,
@@ -1865,16 +1746,19 @@ def sync_offline_batch(
                 continue
 
             if item.tipo == "CADASTRAR_PASSAGEIRO":
-                res = _sync_offline_register_passenger(
-                    db, terminal=terminal, item=item, captured=captured
+                recusados += 1
+                results.append(
+                    OnibusTerminalSyncItemResult(
+                        chave_idempotencia=item.chave_idempotencia,
+                        tipo=item.tipo,
+                        status="RECUSADO",
+                        codigo_erro="cadastro_passageiro_terminal_desativado",
+                        mensagem=(
+                            "O cadastro de passageiros pelo app do motorista foi desativado. "
+                            "Utilize o Portal RH ou o link de gestores."
+                        ),
+                    )
                 )
-                results.append(res)
-                if res.status == "PROCESSADO":
-                    processados += 1
-                elif res.status == "JA_PROCESSADO":
-                    ja_processados += 1
-                else:
-                    recusados += 1
                 continue
 
             if terminal.id_veiculo is None:
@@ -1905,24 +1789,6 @@ def sync_offline_batch(
                     )
                     continue
 
-                if (
-                    item.id_rota is None
-                    or item.sentido is None
-                    or item.lat is None
-                    or item.lng is None
-                ):
-                    recusados += 1
-                    results.append(
-                        OnibusTerminalSyncItemResult(
-                            chave_idempotencia=item.chave_idempotencia,
-                            tipo=item.tipo,
-                            status="RECUSADO",
-                            codigo_erro="dados_incompletos",
-                            mensagem="Abertura offline exige rota, sentido e GPS.",
-                        )
-                    )
-                    continue
-
                 driver, metodo, err = _resolve_offline_driver(
                     db,
                     terminal=terminal,
@@ -1942,19 +1808,21 @@ def sync_offline_batch(
                     )
                     continue
 
-                rota = repository.get_rota(db, item.id_rota)
-                if rota is None or not rota.ativo:
-                    recusados += 1
-                    results.append(
-                        OnibusTerminalSyncItemResult(
-                            chave_idempotencia=item.chave_idempotencia,
-                            tipo=item.tipo,
-                            status="RECUSADO",
-                            codigo_erro="rota_invalida",
-                            mensagem="Rota informada na abertura offline não encontrada.",
+                rota = None
+                if item.id_rota is not None:
+                    rota = repository.get_rota(db, item.id_rota)
+                    if rota is None or not rota.ativo:
+                        recusados += 1
+                        results.append(
+                            OnibusTerminalSyncItemResult(
+                                chave_idempotencia=item.chave_idempotencia,
+                                tipo=item.tipo,
+                                status="RECUSADO",
+                                codigo_erro="rota_invalida",
+                                mensagem="Rota informada na abertura offline não encontrada.",
+                            )
                         )
-                    )
-                    continue
+                        continue
 
                 if (
                     repository.get_open_viagem_by_veiculo(db, terminal.id_veiculo) is not None
@@ -1972,6 +1840,11 @@ def sync_offline_batch(
                     )
                     continue
 
+                resolved_sentido = (
+                    item.sentido
+                    if item.sentido is not None
+                    else (rota.sentido_padrao if rota is not None else None)
+                )
                 repository.add_viagem(
                     db,
                     OnibusViagem(
@@ -1979,9 +1852,9 @@ def sync_offline_batch(
                         chave_idempotencia=str(item.chave_idempotencia),
                         id_veiculo=terminal.id_veiculo,
                         id_terminal=terminal.id_terminal,
-                        id_rota=rota.id_rota,
-                        sentido=item.sentido,
-                        distancia_km=rota.distancia_km,
+                        id_rota=rota.id_rota if rota is not None else None,
+                        sentido=resolved_sentido,
+                        distancia_km=rota.distancia_km if rota is not None else None,
                         id_pessoa_motorista=driver.id_pessoa,
                         abertura_por=metodo,
                         iniciada_em=captured,
@@ -2318,6 +2191,7 @@ def sync_offline_batch(
                 modo_saida="FIM_VIAGEM",
             )
             db.commit()
+            cobli_service.invalidate_trip_live_cache(viagem.id_viagem)
             processados += 1
             results.append(
                 OnibusTerminalSyncItemResult(

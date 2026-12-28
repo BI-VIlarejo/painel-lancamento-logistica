@@ -27,7 +27,7 @@ from app.modules.auth.schemas import AuthenticatedUser
 from app.modules.auth.service import AuthenticatedSession
 from app.modules.catalogs.models import Setor
 from app.modules.onibus import management_service, terminal_service
-from app.modules.onibus.models import OnibusEmbarque, OnibusEvento, OnibusEvidencia, OnibusTentativa
+from app.modules.onibus.models import OnibusEvento, OnibusEvidencia, OnibusTentativa
 from app.modules.onibus.router import router as onibus_router
 
 MODEL_VERSION = "face-api-1.7.13/faceRecognitionNet"
@@ -154,7 +154,10 @@ class OnibusManagementAndSupervisionTests(TestCase):
             )
 
         patches = [
-            patch("app.api.v1.dependencies.access_control_service.require_permission", side_effect=authorize),
+            patch(
+                "app.api.v1.dependencies.access_control_service.require_permission",
+                side_effect=authorize,
+            ),
             patch("app.api.v1.dependencies.get_settings", return_value=self.settings),
             patch("app.modules.onibus.service.get_settings", return_value=self.settings),
             patch("app.modules.onibus.terminal_service.get_settings", return_value=self.settings),
@@ -202,7 +205,10 @@ class OnibusManagementAndSupervisionTests(TestCase):
         )
         paired = self.client.post(
             "/onibus/terminal/parear",
-            json={"codigo": pairing.json()["codigo_pareamento"], "versao_modelo_facial": MODEL_VERSION},
+            json={
+                "codigo": pairing.json()["codigo_pareamento"],
+                "versao_modelo_facial": MODEL_VERSION,
+            },
         )
         term_headers = {"X-Terminal-Token": paired.json()["token_terminal"]}
 
@@ -218,7 +224,11 @@ class OnibusManagementAndSupervisionTests(TestCase):
             },
         )
         driver_id = drv.json()["id_pessoa"]
-        self.client.put(f"/onibus/pessoas/{driver_id}/pin", headers=self.csrf_headers, json={"pin": "123456"})
+        self.client.put(
+            f"/onibus/pessoas/{driver_id}/pin",
+            headers=self.csrf_headers,
+            json={"pin": "123456"},
+        )
 
         # Passageiro 1 (com biometria)
         p1 = self.client.post(
@@ -327,7 +337,7 @@ class OnibusManagementAndSupervisionTests(TestCase):
         )
         self.assertEqual(fail_board.status_code, 422, fail_board.text)
 
-        # GET /onibus/painel mostra viagem aberta, Ana a bordo, terminal online, 1 pendência e KPIs do dia
+        # GET /onibus/painel mostra viagem aberta, Ana a bordo, terminal online e KPIs do dia
         painel = self.client.get("/onibus/painel")
         self.assertEqual(painel.status_code, 200, painel.text)
         body = painel.json()
@@ -337,12 +347,18 @@ class OnibusManagementAndSupervisionTests(TestCase):
         self.assertEqual(body["kpis_dia"]["embarques_faciais_hoje"], 1)
         self.assertEqual(body["kpis_dia"]["embarques_manuais_hoje"], 0)
         self.assertTrue(body["viagens_abertas"][0]["terminal_online"])
-        self.assertEqual(body["viagens_abertas"][0]["a_bordo"][0]["nome_completo"], "Ana Passageira")
+        self.assertEqual(
+            body["viagens_abertas"][0]["a_bordo"][0]["nome_completo"], "Ana Passageira"
+        )
         self.assertTrue(body["terminais"][0]["online"])
 
-        # Supervisão com setor diferente de RH (ex.: setor 20) consegue consultar pendências e ver evidência
+        # Supervisão de outro setor (ex.: 20) consegue consultar pendências e ver evidência
         self.auth = AuthenticatedSession(
-            user=AuthenticatedUser(id_usuario=2, username="sup.teste", nome_completo="Supervisor Logística"),
+            user=AuthenticatedUser(
+                id_usuario=2,
+                username="sup.teste",
+                nome_completo="Supervisor Logística",
+            ),
             session_id=2,
         )
         self.grant_sector_id = 20
@@ -354,7 +370,7 @@ class OnibusManagementAndSupervisionTests(TestCase):
         pend = items[0]
         self.assertTrue(pend["evidencia_disponivel"])
         self.assertIsNotNone(pend["id_evidencia"])
-        # Sugere Ana como CANDIDATO_1 (sinalizada como já embarcada) e Bruno pela rota habitual (ainda não embarcou)
+        # Sugere Ana como CANDIDATO_1 (já embarcada) e Bruno pela rota habitual (ainda não foi)
         self.assertEqual([s["id_pessoa"] for s in pend["sugestoes"]], [ctx["p1"], ctx["p2"]])
         self.assertEqual(
             [s["ja_embarcou_na_viagem"] for s in pend["sugestoes"]],
@@ -417,7 +433,9 @@ class OnibusManagementAndSupervisionTests(TestCase):
                     "gerar_pendencia": True,
                 },
             )
-        attempts = list(self.db.scalars(select(OnibusTentativa).order_by(OnibusTentativa.id_tentativa)).all())
+        attempts = list(
+            self.db.scalars(select(OnibusTentativa).order_by(OnibusTentativa.id_tentativa)).all()
+        )
         self.assertEqual(len(attempts), 2)
 
         # Descarta a primeira pendência

@@ -22,10 +22,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from . import repository
-from .crypto import (
-    SUPPORTED_FACE_VECTOR_DIMENSIONS,
-    decrypt_face_vector,
-)
+from .crypto import SUPPORTED_FACE_VECTOR_DIMENSIONS, decrypt_face_vector
 
 type FaceRole = Literal["PASSAGEIRO", "MOTORISTA"]
 type SingleMatchStatus = Literal["RECONHECIDO", "NAO_RECONHECIDO", "AMBIGUO"]
@@ -39,7 +36,7 @@ type DualMatchStatus = Literal[
 
 @dataclass(frozen=True)
 class FaceCandidate:
-    """Pessoa ativa com vetores faciais já descriptografados exclusivamente para a requisição atual."""  # noqa: E501
+    """Pessoa ativa com vetores faciais descriptografados só para a requisição atual."""
 
     id_pessoa: int
     nome_completo: str
@@ -250,7 +247,8 @@ def match_two_readings(
         and second.best_candidate is not None
     ):
         if first.best_candidate.id_pessoa == second.best_candidate.id_pessoa:
-            # Conservador: preserva a leitura de maior distância para auditoria coerente com limiar/margem.  # noqa: E501
+            # Conservador: preserva a leitura de maior distância para auditoria coerente
+            # com limiar e margem configurados.
             chosen = (
                 first if (first.best_distance or 0.0) >= (second.best_distance or 0.0) else second
             )

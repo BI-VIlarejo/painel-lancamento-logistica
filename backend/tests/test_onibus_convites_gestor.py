@@ -228,7 +228,7 @@ class OnibusConvitesGestorTests(TestCase):
         self.assertEqual(ctx["setor_trabalho"], "Loja Macaé")
         self.assertEqual([r["id_rota"] for r in ctx["rotas"]], [self.rota_ativa["id_rota"]])
 
-        # Cadastra colaborador via link (tenta mudar setor para Outro -> servidor impõe "Loja Macaé")
+        # Cadastra colaborador via link (tenta mudar setor -> servidor impõe "Loja Macaé")
         enroll = self.client.post(
             "/onibus/cadastro-gestor/pessoas",
             json={
@@ -484,7 +484,7 @@ class OnibusConvitesGestorTests(TestCase):
         self.assertEqual(r_limited.status_code, 429)
         self.assertEqual(r_limited.json()["error"]["code"], "too_many_requests")
 
-    def test_auto_matricula_retries_on_concurrent_collision_and_portal_rh_blocks_duplicate_face(self):
+    def test_auto_matricula_retries_on_collision_and_portal_rh_blocks_duplicate_face(self):
         created = self.client.post(
             "/onibus/convites-gestor",
             json={"nome_gestor": "Gestor Concorrência", "setor_trabalho": "CD"},
@@ -507,7 +507,7 @@ class OnibusConvitesGestorTests(TestCase):
         self.assertEqual(first.status_code, 201, first.text)
         self.assertEqual(first.json()["matricula"], "ONB-0001")
 
-        # Simula colisão de corrida: primeira tentativa devolve ONB-0001 (já ocupada) e a segunda ONB-0002
+        # Simula colisão de corrida: 1ª tentativa devolve ONB-0001 (ocupada) e 2ª devolve ONB-0002
         with patch(
             "app.modules.onibus.repository.generate_next_auto_matricula",
             side_effect=["ONB-0001", "ONB-0002"],
@@ -527,7 +527,8 @@ class OnibusConvitesGestorTests(TestCase):
         self.assertEqual(second.json()["matricula"], "ONB-0002")
         self.assertEqual(mock_gen.call_count, 2)
 
-        # No Portal RH: recadastrar a própria pessoa funciona (200), mas usar o rosto dela em outra bloqueia (409)
+        # No Portal RH: recadastrar a própria pessoa funciona (200),
+        # mas usar o rosto dela em outra bloqueia (409)
         first_id = first.json()["id_pessoa"]
         self_update = self.client.put(
             f"/onibus/pessoas/{first_id}/biometria",

@@ -14,6 +14,7 @@ from typing import Any, cast
 
 from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import Usuario
@@ -32,6 +33,7 @@ from .models import (
     OnibusTerminal,
     OnibusVeiculo,
     OnibusViagem,
+    OnibusViagemTrajeto,
 )
 
 
@@ -1310,6 +1312,133 @@ def list_tentativas_in_period(
 def is_onibus_config_table_available(db: Session) -> bool:
     """Confirma se a migration da tabela op_logistica_onibus_config já foi aplicada."""
     return inspect(db.get_bind()).has_table(OnibusConfig.__tablename__)
+
+
+_trajeto_table_available_binds: set[int] = set()
+
+
+def reset_schema_caches() -> None:
+    """Limpa caches de detecção de schema (usado nos testes)."""
+    _trajeto_table_available_binds.clear()
+
+
+def is_trajeto_table_available(db: Session) -> bool:
+    """Confirma se a migration da tabela op_logistica_onibus_viagem_trajeto já foi aplicada."""
+    bind_key = id(db.get_bind())
+    if bind_key in _trajeto_table_available_binds:
+        return True
+    exists = inspect(db.connection()).has_table(OnibusViagemTrajeto.__tablename__)
+    if exists:
+        _trajeto_table_available_binds.add(bind_key)
+    return exists
+
+
+def get_viagem_trajeto(db: Session, id_viagem: int) -> OnibusViagemTrajeto | None:
+    """Busca o snapshot de trajeto Cobli associado a uma viagem."""
+    return db.scalar(
+        select(OnibusViagemTrajeto).where(OnibusViagemTrajeto.id_viagem == id_viagem)
+    )
+
+
+def list_closed_viagens_pending_trajeto(
+    db: Session,
+    *,
+    closed_before: datetime,
+    closed_after: datetime,
+    limit: int = 15,
+) -> list[OnibusViagem]:
+    """Lista viagens encerradas recentes ainda sem snapshot finalizado de trajeto Cobli."""
+    subq = (
+        select(OnibusViagemTrajeto.id_viagem)
+        .where(OnibusViagemTrajeto.finalizado.is_(True))
+        .subquery()
+    )
+    stmt = (
+        select(OnibusViagem)
+        .where(
+            OnibusViagem.encerrada_em.is_not(None),
+            OnibusViagem.encerrada_em <= closed_before,
+            OnibusViagem.encerrada_em >= closed_after,
+            OnibusViagem.id_viagem.not_in(select(subq.c.id_viagem)),
+        )
+        .order_by(OnibusViagem.encerrada_em.desc())
+        .limit(limit)
+    )
+    return list(db.scalars(stmt).all())
+
+
+def upsert_viagem_trajeto(
+    db: Session,
+    *,
+    id_viagem: int,
+    fonte: str,
+    cobli_vehicle_id: str | None,
+    cobli_device_id: str,
+    janela_inicio_em: datetime,
+    janela_fim_em: datetime,
+    distancia_km,
+    velocidade_media_kmh,
+    velocidade_max_kmh,
+    pontos_count: int,
+    paradas_count: int,
+    pontos_json: str,
+    paradas_json: str,
+    sincronizado_em: datetime,
+    finalizado: bool,
+) -> OnibusViagemTrajeto:
+    """Cria ou atualiza o snapshot de trajeto da viagem com proteção contra INSERT concorrente."""
+    def _apply_fields(target: OnibusViagemTrajeto) -> OnibusViagemTrajeto:
+        target.fonte = fonte
+        target.cobli_vehicle_id = cobli_vehicle_id
+        target.cobli_device_id = cobli_device_id
+        target.janela_inicio_em = janela_inicio_em
+        target.janela_fim_em = janela_fim_em
+        target.distancia_km = distancia_km
+        target.velocidade_media_kmh = velocidade_media_kmh
+        target.velocidade_max_kmh = velocidade_max_kmh
+        target.pontos_count = pontos_count
+        target.paradas_count = paradas_count
+        target.pontos_json = pontos_json
+        target.paradas_json = paradas_json
+        target.sincronizado_em = sincronizado_em
+        target.finalizado = finalizado
+        return target
+
+    existing = get_viagem_trajeto(db, id_viagem)
+    if existing is not None:
+        _apply_fields(existing)
+        db.flush()
+        return existing
+
+    try:
+        with db.begin_nested():
+            created = OnibusViagemTrajeto(
+                id_viagem=id_viagem,
+                fonte=fonte,
+                cobli_vehicle_id=cobli_vehicle_id,
+                cobli_device_id=cobli_device_id,
+                janela_inicio_em=janela_inicio_em,
+                janela_fim_em=janela_fim_em,
+                distancia_km=distancia_km,
+                velocidade_media_kmh=velocidade_media_kmh,
+                velocidade_max_kmh=velocidade_max_kmh,
+                pontos_count=pontos_count,
+                paradas_count=paradas_count,
+                pontos_json=pontos_json,
+                paradas_json=paradas_json,
+                sincronizado_em=sincronizado_em,
+                finalizado=finalizado,
+            )
+            db.add(created)
+            db.flush()
+            return created
+    except IntegrityError:
+        existing_after_race = get_viagem_trajeto(db, id_viagem)
+        if existing_after_race is None:
+            raise
+        _apply_fields(existing_after_race)
+        db.flush()
+        return existing_after_race
 
 
 def get_onibus_config(db: Session) -> OnibusConfig | None:

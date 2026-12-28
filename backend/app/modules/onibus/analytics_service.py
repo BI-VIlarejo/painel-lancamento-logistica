@@ -19,12 +19,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import (
-    APIError,
-    ConflictError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import APIError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.modules.access_control.service import AuthorizationContext
 
 from . import management_service, repository, service
@@ -110,6 +105,8 @@ def _resolve_period(de: date | None, ate: date | None) -> tuple[date, date, date
     resolved_de = de or (resolved_ate - timedelta(days=29))
     if resolved_de > resolved_ate:
         raise ConflictError("A data inicial não pode ser posterior à data final.")
+    if (resolved_ate - resolved_de).days > 366:
+        raise ConflictError("O período máximo de consulta é de 366 dias.")
     start_utc, end_utc = management_service.business_period_utc_bounds(resolved_de, resolved_ate)
     assert start_utc is not None and end_utc is not None
     return resolved_de, resolved_ate, start_utc, end_utc
@@ -1149,7 +1146,7 @@ def export_viagens_csv(
                     item.nome_veiculo,
                     item.placa_veiculo or "",
                     item.nome_rota or "",
-                    item.sentido,
+                    item.sentido or "",
                     str(item.distancia_km) if item.distancia_km is not None else "",
                     item.nome_motorista,
                     item.abertura_por,
