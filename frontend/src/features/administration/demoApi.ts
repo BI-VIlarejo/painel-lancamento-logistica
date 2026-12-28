@@ -1,3 +1,7 @@
+/**
+ * Implementação demonstrativa em memória da API de Administração para `VITE_DEMO_MODE=true`.
+ */
+
 import type { LocalityCatalogItem, SectorCatalogItem } from "../deliveries/types";
 import { demoUser } from "../deliveries/demoApi";
 import type {

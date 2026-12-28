@@ -1,3 +1,10 @@
+/**
+ * Página de Reclamações e Elogios (`/feedback`).
+ *
+ * Permite registrar manifestações ligadas a entregas confirmadas, importar planilhas
+ * CSV com prévia, filtrar o histórico por escopo e exportar os resultados em CSV.
+ */
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./FeedbackPage.module.css";

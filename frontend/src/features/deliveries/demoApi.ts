@@ -1,3 +1,7 @@
+/**
+ * Simulação local em navegador para o fluxo completo de Entregas no modo demonstração.
+ */
+
 import type { AuthenticatedUser, MeResponse } from "../auth/types";
 import type {
   CatalogPage,

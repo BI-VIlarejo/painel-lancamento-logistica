@@ -1,10 +1,14 @@
+/**
+ * Diálogo de importação em lote de fretes históricos via planilha `.xlsx`/`.csv`,
+ * exibindo validação prévia e resumo de registros importados ou pendentes.
+ */
+
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { freightsApi } from "../api";
-import { parseFreightWorkbook } from "../importWorkbook";
 import { formatMoney, formatDate, formatNumber } from "../format";
 import type { FreightWorkbookPreview } from "../importWorkbook";
 import type { HistoricalFreightImportResponse } from "../types";
@@ -67,6 +71,7 @@ export function FreightImportDialog({ onClose, onImported }: Props) {
     }
     setLoadingFile(true);
     try {
+      const { parseFreightWorkbook } = await import("../importWorkbook");
       setPreview(await parseFreightWorkbook(file));
     } catch {
       setPreview({ sheetName: "", sha256: "", rows: [], errors: ["Não foi possível ler a planilha. Salve como .xlsx e tente novamente."] });

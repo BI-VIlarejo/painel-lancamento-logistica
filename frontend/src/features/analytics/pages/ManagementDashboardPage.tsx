@@ -1,3 +1,10 @@
+/**
+ * Página do Painel Gerencial de Entregas (`/painel`, exige `PAINEL_GERENCIAL:ACESSAR`).
+ *
+ * Exibe taxa de realização (OTIF), meta geral editável (Diretoria/DEV), evolução diária,
+ * desempenho por loja, motivos de não entrega, equipes e resumo de feedbacks.
+ */
+
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import styles from "./ManagementDashboardPage.module.css";

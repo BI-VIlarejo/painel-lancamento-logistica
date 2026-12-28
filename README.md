@@ -1,48 +1,124 @@
-# LancamentoLogistica
+# LancamentoLogistica · Portal de Logística Vilarejo
 
-Portal web para registrar e acompanhar lançamentos operacionais de Logística, separado do VilarejoBI e da automação de planilhas.
+Portal web full-stack para operação, controle e auditoria de processos de Logística e RH da **Vilarejo Acabamentos**, separado do `VilarejoBI` e da automação de planilhas.
 
-## Rodar localmente
+- **Backend:** Python 3.12+ · FastAPI · SQLAlchemy 2 · Pydantic v2 · MySQL 8 (RDS) · ONNX Runtime (`YuNet` + `GhostFaceNet 512D`) · Integração Cobli (`httpx`).
+- **Frontend:** React 19 · TypeScript · Vite · CSS Modules · Leaflet (mapas reais Cobli) · MediaPipe Face Landmarker (WASM local) · PWA embarcado (`IndexedDB`).
 
-O projeto inclui Docker Compose com MySQL local isolado, API FastAPI e frontend React. Siga [o guia de execução local](docs/rodar-localmente.md) para preparar o banco, criar a primeira conta `DEV` e abrir o site sem modo demonstração.
+---
 
-O frontend usa a API por padrão. A demonstração só é ativada explicitamente com `VITE_DEMO_MODE=true`.
+## Módulos do Portal
 
-## Funcionalidades já conectadas à API
+| Módulo | Rotas principais | Descrição |
+| :--- | :--- | :--- |
+| **Autenticação e Acessos (RBAC)** | `/login`, `/trocar-senha`, `/redefinir-senha`, `/cadastros` | Sessão persistente por cookie `HttpOnly`, proteção CSRF, Argon2id, perfis (`DEV`, `GESTOR`, `DIRETORIA`, `OPERADOR`, `CADASTRADOR`, `SUPERVISAO`, `RH`) e escopos por setor/localidade. |
+| **Entregas e Coletas** | `/entregas`, `/entregas/{id}`, `/historico` | Lançamento diário com rascunho, confirmação, correção versionada, cancelamento justificado, importação/exportação CSV e cálculo de OTIF. |
+| **Fretes e Pagamentos** | `/fretes`, `/fretes/historico`, `/fretes/pagamentos` | Cotação tarifária auditável (Agregados, Paulo Cruz e Just In Time), fila de entregas pendentes, fechamento financeiro, ajustes, NF e planilhas `.xlsx`. |
+| **Reclamações e Elogios** | `/feedback` | Registro, importação CSV com prévia, consulta filtrada e exportação de manifestações vinculadas a entregas confirmadas. |
+| **Painéis Gerenciais** | `/painel`, `/indicadores/pessoas`, `/indicadores/transportes` | KPIs operacionais, meta editável auditada, ranking misto por equipe/pessoa e painel de transportes com drill-down paginado. |
+| **Controle do Ônibus (RH + PWA + Cobli)** | `/rh/onibus/*`, `/onibus/terminal/*`, `/onibus/cadastro` | Reconhecimento facial 512D, abertura direta de viagem sem rota/GPS, rastreamento real rua a rua via **Cobli** em mapa Leaflet, painel *Quem está no ônibus agora*, links mágicos para gestores e app PWA offline-first. |
+| **Auditoria Administrativa** | `/auditoria` | Trilha paginada de eventos operacionais e administrativos (somente metadados, sem exposição de dados sensíveis livres). |
 
-- Login, logout, sessão persistente e proteção CSRF.
-- Consulta da identidade, permissões e escopos da conta.
-- Administração de perfis, permissões e escopos pela API protegida.
-- Lançamento e histórico de Fretes para agregados e transportadoras independentes, com cálculo tarifário rastreável; pagamentos consolidados por responsável.
-- Leitura de catálogos, criação e edição de rascunhos, conferência e confirmação direta dos lançamentos de Entregas.
-- Correção de lançamento confirmado por nova revisão, cancelamento justificado e consulta da trilha de eventos.
-- Feedback de cliente vinculado a entrega confirmada, com consulta paginada, filtros e exportação protegida.
-- Consulta administrativa paginada de auditoria, limitada a metadados.
-- Conta inicial `DEV` para desenvolvimento local, com acesso global às permissões deste portal.
+---
 
-Não existe cadastro público. Contas são provisionadas pelo fluxo administrativo autenticado ou pelo comando local; perfil e escopo são concedidos pela API administrativa documentada no guia. Os perfis `DEV`, `GESTOR` e `DIRETORIA` recebem as permissões de gestão previstas no código. `OPERADOR` mantém catálogos, lança Entregas e registra/importa/consulta/exporta feedback, sem acesso a indicadores, auditoria ou usuários e acessos. `CADASTRADOR` mantém catálogos e consulta/exporta feedback, sem criar feedback ou administrar contas. Consultas e exportações respeitam os escopos concedidos; use somente dados fictícios no desenvolvimento.
+## Como rodar localmente
 
-A integração com o VilarejoBI não faz parte deste portal neste release. A evolução do schema operacional continua pela cadeia Alembic `logistica`, mantida no repositório responsável pelo catálogo MySQL. Consulte o [plano de implementação](docs/plano_implementacao.md) antes de usar o portal com dados reais.
+### 1. Opção rápida com Docker Compose (MySQL + API + Frontend)
 
-## Estrutura
+```bash
+cd LancamentoLogistica
+docker compose up -d db
+docker compose run --rm api python -m scripts.local_dev_bootstrap
+docker compose up api frontend
+```
 
-- `frontend/`: aplicação React + TypeScript + Vite.
-- `backend/`: API FastAPI, autenticação, controle de acesso, catálogos e lançamentos.
-- `docs/`: especificação, modelo de dados e instruções operacionais.
+- Frontend: `http://localhost:5173`
+- API / OpenAPI local: `http://localhost:8000/api/v1` (`http://localhost:8000/docs` em ambiente local)
 
-## Documentação
+### 2. Executando Backend e Frontend direto no host
 
-- [Guia de execução local, contas e permissões](docs/rodar-localmente.md)
-- [Especificação do portal](docs/especificacao_portal_lancamento_logistica.md)
-- [Plano de implementação](docs/plano_implementacao.md)
-- [Guia das tabelas operacionais](docs/guia_tabelas_modelo_operacional.md)
-- [Modelo operacional DBML](docs/modelo_operacional_lancamento_logistica.dbml)
-- [Arquitetura de implantação](docs/arquitetura_implantacao.md)
-- [Deploy de staging na EC2](deploy/ec2/README.md)
-- [Planejamento da aba RH e controle de ônibus](docs/planejamento-rh-controle-onibus.md)
-- [Roteiro da reunião com o Diretor de Logística](docs/roteiro-reuniao-diretor-logistica.md)
-- [Contexto mestre de Logística](../docs/contexto_projeto_logistica.md)
+#### Backend (Python `.venv`)
 
-## Publicação
+```bash
+cd LancamentoLogistica/backend
+cp .env.example .env   # preencha apenas valores locais/staging aprovados
+.venv/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
 
-O frontend pode ser publicado como site estático e configurado com a URL HTTPS pública da API em `VITE_API_BASE_URL`. O backend e o banco precisam ser publicados em infraestrutura aprovada, com conexão privada, credenciais gerenciadas e migrations controladas. O bootstrap local não deve ser usado em staging ou produção.
+#### Frontend (Node 22+)
+
+```bash
+cd LancamentoLogistica/frontend
+npm ci
+npm run dev            # conectado à API configurada em .env.local
+# ou, para visualização isolada sem backend (dados fictícios no navegador):
+npm run dev:demo
+```
+
+> O frontend conecta na API por padrão (`VITE_DEMO_MODE=false`). O modo demonstração só é ativado explicitamente com `VITE_DEMO_MODE=true`. **Nunca** use o bootstrap local contra staging ou produção.
+
+---
+
+## Validação e Testes
+
+```bash
+# Backend: compilação + suíte completa (137 testes em SQLite isolado)
+cd LancamentoLogistica/backend
+.venv/bin/python -m compileall -q app tests scripts
+.venv/bin/python -m unittest discover -s tests
+
+# Frontend: checagem estrita de tipos + build de produção
+cd LancamentoLogistica/frontend
+npm run typecheck && npm run build
+```
+
+---
+
+## Estrutura do Repositório
+
+```text
+LancamentoLogistica/
+├── backend/
+│   ├── app/
+│   │   ├── api/v1/          # Composição de rotas e dependências (auth, CSRF, RBAC, DB)
+│   │   ├── core/            # Config (Pydantic Settings), database, túnel SSH, segurança, erros
+│   │   └── modules/         # auth, access_control, catalogs, deliveries, feedback, fretes, analytics, audit, onibus, workflow
+│   ├── migrations/          # Referência da cadeia Alembic `logistica` (mantida em VilarejoBI)
+│   ├── scripts/             # CLI operacionais (bootstrap local, provisionamento staging, cron ônibus, recálculos)
+│   └── tests/               # 21 suítes automatizadas (unittest + SQLite isolado)
+├── frontend/
+│   ├── public/              # Manifestos PWA e modelos locais MediaPipe (/models/mediapipe)
+│   ├── src/
+│   │   ├── app/             # Roteamento, AuthProvider, AppShell e App.tsx
+│   │   ├── features/        # administration, analytics, audit, auth, catalogs, deliveries, feedback, freights, onibus
+│   │   └── shared/          # apiClient (CSRF/timeout), apiError, cache, componentes e estilos compartilhados
+│   └── vercel.json          # Rewrites de API/PWA e headers de segurança (CSP, X-Frame-Options, Permissions-Policy)
+├── deploy/ec2/              # Docker Compose hardened (read_only), Nginx e runbook de deploy staging
+└── docs/                    # Especificação, modelo DBML e guias técnicos completos
+```
+
+---
+
+## Índice de Documentação
+
+| Documento | Conteúdo |
+| :--- | :--- |
+| [Guia do Backend e Arquitetura da API](docs/GUIA_BACKEND.md) | Camadas, autenticação, matriz RBAC, todos os módulos, scripts CLI e variáveis de ambiente. |
+| [Guia Técnico do Módulo Controle do Ônibus](docs/GUIA_MODULO_ONIBUS.md) | Biometria GhostFaceNet 512D, LGPD/AES-GCM, integração Cobli, link de gestores, PWA offline e todos os endpoints. |
+| [Guia do Frontend](frontend/GUIA_FRONTEND.md) | Mapa de rotas, telas, componentes, estado, PWA e onde alterar cada funcionalidade. |
+| [Execução e Publicação do Frontend](frontend/README.md) | Configuração `.env.local`, deploy Preview/Production na Vercel e modo demo. |
+| [Migrations (cadeia Alembic `logistica`)](backend/migrations/README.md) | Histórico linear das 28 revisões (`7f2c1a9b4d60` → `c4a9e7b1d302`) e procedimento seguro de upgrade. |
+| [Suíte de Testes do Backend](backend/tests/README.md) | Mapa das 21 suítes de testes automatizados e comandos de execução. |
+| [Deploy de Staging na EC2](deploy/ec2/README.md) | Build Docker, Nginx, variáveis obrigatórias (`COBLI_API_KEY`, `ONIBUS_BIOMETRIA_KEY`) e ordem de deploy com migrations. |
+| [Provisionamento da Primeira Conta DEV em Staging](docs/provisionar-staging.md) | Execução controlada de `scripts.provision_staging_dev` no catálogo `vilarejo_bi_logistica_staging`. |
+| [Padrões de Commit](docs/padroes-de-commit.md) | Convenções de Conventional Commits e separação de alterações por assunto. |
+| [Especificação do Portal](docs/especificacao_portal_lancamento_logistica.md) | Especificação funcional e regras de negócio originais do portal. |
+| [Modelo Operacional DBML](docs/modelo_operacional_lancamento_logistica.dbml) | Diagrama relacional do schema `op_logistica_*`. |
+
+---
+
+## Segurança e Publicação
+
+- **Sem cadastro público:** contas de usuários do Portal são provisionadas exclusivamente pela Administração autenticada ou via `scripts/provision_staging_dev.py`.
+- **Evolução de schema:** todas as tabelas `op_logistica_*` evoluem pela cadeia única Alembic `logistica` em `VilarejoBI/alembic/versions/logistica/`. Aplique migrations **antes** de subir nova imagem Docker — a API nunca roda Alembic no startup.
+- **Segredos:** mantenha `.env` fora do Git, nunca coloque credenciais em variáveis `VITE_*` e garanta `SESSION_SECRET`, `ONIBUS_BIOMETRIA_KEY` e `COBLI_API_KEY` configurados no ambiente EC2.

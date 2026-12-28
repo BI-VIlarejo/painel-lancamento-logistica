@@ -1,3 +1,12 @@
+/**
+ * Componente raiz e roteador de telas do Portal de Logística.
+ *
+ * Coordena três superfícies isoladas:
+ * 1. Link mágico público de cadastro facial para gestores (`/onibus/cadastro`), sem `AppShell`;
+ * 2. Aplicativo PWA embarcado do ônibus (`/onibus/terminal*`), sem sessão humana;
+ * 3. Portal autenticado dentro de `AppShell`, com lazy loading e checagem visual de permissões.
+ */
+
 import styles from "./App.module.css";
 import commonStyles from "../shared/styles/common.module.css";
 import { cx } from "../shared/styles/classNames";

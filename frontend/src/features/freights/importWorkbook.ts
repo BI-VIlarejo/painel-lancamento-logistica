@@ -1,3 +1,8 @@
+/**
+ * Leitura e normalização de planilhas Excel/CSV de Fretes (ExcelJS) para prévia e
+ * importação em lote no módulo de Fretes.
+ */
+
 import { Workbook } from "exceljs";
 import type { Worksheet } from "exceljs";
 import type { HistoricalFreightImportItem } from "./types";

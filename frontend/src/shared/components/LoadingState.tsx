@@ -1,3 +1,8 @@
+/**
+ * Indicador acessível de carregamento (`role="status"`, `aria-live="polite"`)
+ * reutilizado nas telas lazy-loaded e painéis operacionais do portal.
+ */
+
 import commonStyles from "../styles/common.module.css";
 import { cx } from "../styles/classNames";
 

@@ -40,12 +40,7 @@ from app.modules.access_control.models import (
 )
 from app.modules.auth.models import Usuario
 from app.modules.auth.normalization import normalize_username
-from app.modules.catalogs.models import (
-    Localidade,
-    MotivoNaoEntrega,
-    Pessoa,
-    Setor,
-)
+from app.modules.catalogs.models import Localidade, MotivoNaoEntrega, Pessoa, Setor
 from app.modules.deliveries.models import FormularioVersao
 
 PERMISSION_SEED = PERMISSION_DEFINITIONS

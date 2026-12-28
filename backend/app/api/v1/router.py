@@ -2,9 +2,9 @@
 
 from fastapi import APIRouter
 
-from app.modules.audit.router import router as audit_router
-from app.modules.analytics.router import router as analytics_router
 from app.modules.access_control.router import router as access_control_router
+from app.modules.analytics.router import router as analytics_router
+from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.catalogs.router import router as catalogs_router
 from app.modules.deliveries.router import router as deliveries_router

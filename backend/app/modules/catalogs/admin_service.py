@@ -6,16 +6,10 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import (
-    APIError,
-    ConflictError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import APIError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.modules.access_control.models import AutorizacaoEvento
 from app.modules.catalogs import repository
 from app.modules.catalogs.admin_schemas import (
@@ -139,6 +133,7 @@ def _reason_audit_values(
 
 
 def list_localities(db: Session) -> list[LocalityAdminItem]:
+    """Retorna todas as localidades (ativas e inativas) ordenadas para administração."""
     try:
         return [
             LocalityAdminItem.model_validate(item)
@@ -179,6 +174,7 @@ def create_locality(
     payload: LocalityCreateRequest,
     actor_id: int,
 ) -> LocalityAdminItem:
+    """Cria nova localidade garantindo código único e unicidade de nome/cidade/UF."""
     now = _now()
     try:
         _ensure_locality_unique(
@@ -245,6 +241,7 @@ def update_locality(
     payload: LocalityUpdateRequest,
     actor_id: int,
 ) -> LocalityAdminItem:
+    """Atualiza nome, tipo, cidade e UF de uma localidade sob lock e registra auditoria."""
     try:
         item = repository.get_locality_for_update(db, id_localidade=id_localidade)
         if item is None:
@@ -311,6 +308,7 @@ def set_locality_active(
     payload: LocalityStatusRequest,
     actor_id: int,
 ) -> LocalityAdminItem:
+    """Ativa ou desativa uma localidade mantendo o histórico de lançamentos íntegro."""
     try:
         item = repository.get_locality_for_update(db, id_localidade=id_localidade)
         if item is None:
@@ -348,6 +346,7 @@ def set_locality_active(
 
 
 def list_people(db: Session) -> list[PersonAdminItem]:
+    """Lista a versão mais recente de cada motorista e ajudante no catálogo."""
     try:
         return [
             PersonAdminItem.model_validate(item)
@@ -363,6 +362,7 @@ def create_person(
     payload: PersonCreateRequest,
     actor_id: int,
 ) -> PersonAdminItem:
+    """Cadastra pessoa com vigência inicial, classificação de frete e dados fiscais."""
     now = _now()
     stable_code = str(payload.codigo_pessoa or uuid4())
     try:
@@ -433,6 +433,7 @@ def update_person(
     payload: PersonCreateRequest,
     actor_id: int,
 ) -> PersonAdminItem:
+    """Atualiza cadastro de pessoa (ou gera nova versão vigente) auditando as mudanças."""
     try:
         item = repository.get_person_for_update(db, id_pessoa=id_pessoa)
         if item is None:
@@ -499,6 +500,7 @@ def deactivate_person(
     payload: PersonStatusRequest,
     actor_id: int,
 ) -> PersonAdminItem:
+    """Ativa ou encerra a vigência de uma pessoa preservando lançamentos anteriores."""
     try:
         item = repository.get_person_for_update(db, id_pessoa=id_pessoa)
         if item is None:
@@ -538,6 +540,7 @@ def deactivate_person(
 
 
 def list_reasons(db: Session) -> list[ReasonAdminItem]:
+    """Lista a versão mais recente de cada motivo de não entrega para manutenção."""
     try:
         return [
             ReasonAdminItem.model_validate(item)
@@ -553,6 +556,7 @@ def create_reason(
     payload: ReasonCreateRequest,
     actor_id: int,
 ) -> ReasonAdminItem:
+    """Cadastra novo motivo de não entrega com código único e grupo responsável."""
     now = _now()
     try:
         stable_code = payload.codigo_motivo or _unique_reason_code(
@@ -611,6 +615,7 @@ def update_reason(
     payload: ReasonCreateRequest,
     actor_id: int,
 ) -> ReasonAdminItem:
+    """Atualiza ou versiona a descrição e o grupo de um motivo de não entrega."""
     try:
         previous = repository.get_reason_for_update(
             db,
@@ -668,6 +673,7 @@ def deactivate_reason(
     payload: ReasonStatusRequest,
     actor_id: int,
 ) -> ReasonAdminItem:
+    """Ativa ou desativa um motivo de não entrega sem afetar ocorrências históricas."""
     try:
         item = repository.get_reason_for_update(
             db,

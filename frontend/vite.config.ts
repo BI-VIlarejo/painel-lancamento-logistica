@@ -29,6 +29,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), terminalHtmlRewritePlugin()],
     build: {
+      // Acomoda o chunk isolado e carregado sob demanda da biblioteca vendor `exceljs` (~930 kB).
+      chunkSizeWarningLimit: 1000,
       rollupOptions: {
         input: {
           main: path.resolve(frontendDir, "index.html"),

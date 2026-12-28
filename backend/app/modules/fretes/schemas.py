@@ -184,7 +184,11 @@ class FreightInput(BaseModel):
         elif any(value is None for value in odometer_values):
             raise ValueError("Informe as duas leituras do hodômetro.")
 
-        if self.km_inicial is not None and self.km_final is not None and self.km_final < self.km_inicial:
+        if (
+            self.km_inicial is not None
+            and self.km_final is not None
+            and self.km_final < self.km_inicial
+        ):
             raise ValueError("KM final deve ser igual ou maior que KM inicial.")
 
         if self.tipo_transporte == "AGREGADO":
@@ -193,7 +197,10 @@ class FreightInput(BaseModel):
             if self.id_motorista_agregado is None:
                 raise ValueError("Selecione o motorista agregado no cadastro de equipes.")
             if self.id_motorista_transportadora is not None:
-                raise ValueError("Motorista de transportadora só se aplica à modalidade Transportadora independente.")
+                raise ValueError(
+                    "Motorista de transportadora só se aplica à modalidade "
+                    "Transportadora independente."
+                )
         else:
             if self.id_motorista_agregado is not None:
                 raise ValueError("Motorista agregado só se aplica ao tipo Agregado.")
@@ -371,7 +378,13 @@ class HistoricalFreightEditInput(BaseModel):
         default=Decimal("0"), ge=Decimal("0"), max_digits=14, decimal_places=2, allow_inf_nan=False
     )
 
-    @field_validator("nome_transportador", "rota_cidade", "nome_cliente", "codigo_cliente", "observacao")
+    @field_validator(
+        "nome_transportador",
+        "rota_cidade",
+        "nome_cliente",
+        "codigo_cliente",
+        "observacao",
+    )
     @classmethod
     def normalize_edit_text(cls, value: str | None) -> str | None:
         if value is None:

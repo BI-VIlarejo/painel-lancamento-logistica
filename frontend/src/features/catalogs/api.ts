@@ -1,3 +1,7 @@
+/**
+ * Cliente HTTP de leitura em cache dos catálogos operacionais ativos (`/setores`, etc.).
+ */
+
 import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { cachedRequest } from "../../shared/api/requestCache";
 import { demoApi } from "../deliveries/demoApi";

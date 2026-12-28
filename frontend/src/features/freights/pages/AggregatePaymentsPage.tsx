@@ -1,3 +1,10 @@
+/**
+ * Página de Pagamentos de Transporte (`/fretes/pagamentos`, exige `AGREGADOS:VER`).
+ *
+ * Consolida fretes a pagar por agregado/transportadora, controla fechamentos, baixas,
+ * notas fiscais, ajustes manuais e exportação da Solicitação de Pagamento em `.xlsx`.
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { freightsApi } from "../api";
 import {

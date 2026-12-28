@@ -19,8 +19,8 @@ from app.core.exceptions import ConflictError, PermissionDeniedError, register_e
 from app.core.security import create_csrf_token
 from app.modules.auth.schemas import AuthenticatedUser
 from app.modules.auth.service import AuthenticatedSession
-from app.modules.catalogs.admin_schemas import PersonCreateRequest
 from app.modules.catalogs import admin_service as catalog_admin_service
+from app.modules.catalogs.admin_schemas import PersonCreateRequest
 from app.modules.catalogs.models import Pessoa
 from app.modules.fretes import service
 from app.modules.fretes.router import router
@@ -120,7 +120,7 @@ class FreightPaymentsControlTests(TestCase):
         self.assertEqual(requested[0].documento_fiscal, "123.456.789-01")
         self.assertEqual(requested[0].chave_pix, "motorista1@pix.test")
 
-        # Tentar solicitar novamente sem novos fretes em aberto deve falhar (trava contra duplicidade).
+        # Solicitar novamente sem novos fretes em aberto deve falhar (trava contra duplicidade).
         with self.assertRaises(ConflictError):
             service.create_payment_settlements(
                 self.db,
@@ -158,10 +158,13 @@ class FreightPaymentsControlTests(TestCase):
         self.assertEqual(report_after_pay.resumo_execucao.responsaveis_pagos, 1)
         self.assertEqual(report_after_pay.resumo_execucao.responsaveis_em_aberto, 1)
         self.assertEqual(report_after_pay.responsaveis[0].nome_transportador, "Agregado Dois Teste")
-        self.assertEqual(report_after_pay.responsaveis[1].nome_transportador, "Motorista Agregado Teste")
+        self.assertEqual(
+            report_after_pay.responsaveis[1].nome_transportador,
+            "Motorista Agregado Teste",
+        )
         self.assertEqual(report_after_pay.responsaveis[1].status_pagamento, "PAGO")
 
-        # Adiciona um novo frete na sexta para o Agregado 1 -> vira PARCIAL (sem duplicar o de terça!).
+        # Novo frete na sexta para o Agregado 1 -> vira PARCIAL (sem duplicar o de terça!).
         self._create_freight(data_servico="2026-11-06", id_motorista_agregado=1)
         partial_report = service.build_payment_report(
             self.db,
@@ -366,7 +369,9 @@ class FreightPaymentsRouterTests(TestCase):
             "app.api.v1.dependencies.access_control_service.require_permission",
             side_effect=authorize,
         )
-        self.settings_patch = patch("app.api.v1.dependencies.get_settings", return_value=self.settings)
+        self.settings_patch = patch(
+            "app.api.v1.dependencies.get_settings", return_value=self.settings
+        )
         self.delivery_patch = patch(
             "app.modules.fretes.repository.get_driver_delivery_summary",
             return_value=("Rio das Ostras", ["Rio das Ostras"], 10, 2, 1, 1000),
@@ -383,7 +388,11 @@ class FreightPaymentsRouterTests(TestCase):
         self.engine.dispose()
 
     def test_payment_settlements_adjustments_and_pending_summary_endpoints(self):
-        created = self.client.post("/freights", json=payload().model_dump(mode="json"), headers=self.headers)
+        created = self.client.post(
+            "/freights",
+            json=payload().model_dump(mode="json"),
+            headers=self.headers,
+        )
         self.assertEqual(created.status_code, 201, created.text)
 
         adj_resp = self.client.post(

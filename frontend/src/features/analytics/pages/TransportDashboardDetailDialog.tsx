@@ -1,3 +1,8 @@
+/**
+ * Modal de drill-down sob demanda do Painel de Transportes (`/analytics/transport/details`),
+ * paginando fretes e entregas confirmadas de uma transportadora ou cidade selecionada.
+ */
+
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import styles from "./TransportDashboardDetailDialog.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

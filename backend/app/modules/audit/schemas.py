@@ -7,12 +7,16 @@ from pydantic import BaseModel
 
 
 class AuditChange(BaseModel):
+    """Par anterior/novo de um campo alterado em um evento auditado."""
+
     campo: str
     anterior: str | None
     novo: str | None
 
 
 class AuditEvent(BaseModel):
+    """Registro consolidado de auditoria (metadados apenas, sem texto livre sensível)."""
+
     origem: Literal["ENTREGAS", "ACESSOS", "FEEDBACK"]
     id_evento: int
     tipo_evento: str
@@ -26,6 +30,8 @@ class AuditEvent(BaseModel):
 
 
 class AuditEventPage(BaseModel):
+    """Página paginada de eventos da trilha administrativa."""
+
     items: list[AuditEvent]
     total: int
     limit: int

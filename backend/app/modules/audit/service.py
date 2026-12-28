@@ -22,6 +22,7 @@ def list_events(
     limit: int,
     offset: int,
 ) -> AuditEventPage:
+    """Valida a janela temporal e retorna eventos paginados da trilha administrativa."""
     if ocorrido_de is not None and ocorrido_ate is not None and ocorrido_de > ocorrido_ate:
         raise ConflictError("A data inicial deve ser anterior ou igual à data final.")
     try:

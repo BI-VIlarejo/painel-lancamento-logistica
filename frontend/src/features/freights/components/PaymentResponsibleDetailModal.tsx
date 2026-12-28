@@ -1,3 +1,8 @@
+/**
+ * Modal de detalhamento dos fretes e ajustes vinculados a um responsável de pagamento,
+ * com atalho para edição de lançamentos e ações de liquidação.
+ */
+
 import { formatDate, formatMoney, formatNumber, formatShortDate } from "../format";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";

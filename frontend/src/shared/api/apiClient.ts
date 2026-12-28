@@ -1,3 +1,11 @@
+/**
+ * Cliente HTTP compartilhado do Portal autenticado (`/api/v1/*`).
+ *
+ * Garante envio de cookies `HttpOnly` (`credentials: "include"`), injeção de
+ * `X-CSRF-Token` e `Idempotency-Key`, renovação automática de CSRF em `403`
+ * (ex.: após suspensão de aba no iOS Safari), timeout de 30 s e suporte a `AbortSignal`.
+ */
+
 import { errorFromResponse } from "./apiError";
 import { clearRequestCache } from "./requestCache";
 
@@ -136,10 +144,12 @@ async function executeApiRequest<T>(
   return (await response.json()) as T;
 }
 
+/** Executa requisição JSON autenticada com proteção CSRF e retry único em falha de CSRF. */
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   return executeApiRequest<T>(path, options, true);
 }
 
+/** Baixa arquivo binário protegido (CSV, XLSX ou evidência JPEG) mantendo sessão por cookie. */
 export async function apiBlob(path: string, accept = "text/csv"): Promise<Blob> {
   if (!apiBaseUrl) {
     throw new Error("Configure VITE_API_BASE_URL para conectar o Portal à API.");

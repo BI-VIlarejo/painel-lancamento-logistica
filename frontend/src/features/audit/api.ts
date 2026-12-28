@@ -1,3 +1,7 @@
+/**
+ * Cliente HTTP da trilha administrativa de auditoria (`/audit/events`).
+ */
+
 import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { demoAuditApi } from "./demoApi";
 import type { AuditEventPage, AuditFilters } from "./types";

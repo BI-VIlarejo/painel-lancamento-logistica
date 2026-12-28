@@ -8,20 +8,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
 
-from app.api.v1.dependencies import (
-    CsrfProtectedAuth,
-    DatabaseSession,
-    require_permission,
-)
+from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_permission
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.feedback import service
 from app.modules.feedback.schemas import (
     FeedbackCreateRequest,
     FeedbackDeliveryItem,
-    FeedbackImportRequest,
-    FeedbackImportPreviewResponse,
     FeedbackImportPreviewRequest,
+    FeedbackImportPreviewResponse,
+    FeedbackImportRequest,
     FeedbackImportResult,
     FeedbackItem,
     FeedbackLocality,
@@ -62,6 +58,7 @@ def get_delivery_items_for_feedback(
     access: AuthorizationContext = Depends(_create_access),
     id_localidade: int = Query(ge=1),
 ) -> list[FeedbackDeliveryItem]:
+    """Lista entregas confirmadas de uma data e loja para vincular uma manifestação."""
     _no_store(response)
     return service.list_delivery_items(
         db,
@@ -83,6 +80,7 @@ def get_feedbacks_for_delivery_item(
     response: Response,
     access: AuthorizationContext = Depends(_read_access),
 ) -> list[FeedbackItem]:
+    """Retorna todas as reclamações e elogios vinculados a um item específico de entrega."""
     _no_store(response)
     return service.list_feedbacks_for_delivery_item(
         db,
@@ -99,6 +97,7 @@ def get_feedback_localities(
     response: Response,
     access: AuthorizationContext = Depends(_section_access),
 ) -> list[FeedbackLocality]:
+    """Lista localidades acessíveis para filtrar e registrar feedbacks de clientes."""
     _no_store(response)
     return service.list_localities(db, access=access)
 
@@ -112,6 +111,7 @@ def create_feedback(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_create_access),
 ) -> FeedbackItem:
+    """Registra um elogio ou reclamação ligado a uma entrega confirmada (idempotente)."""
     _no_store(response)
     return service.create_feedback(
         db,
@@ -129,6 +129,7 @@ def preview_feedback_import(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_create_access),
 ) -> FeedbackImportPreviewResponse:
+    """Valida e cruza linhas de importação CSV contra entregas confirmadas sem gravar."""
     _no_store(response)
     return service.preview_feedback_import(db, payload=payload, access=access)
 
@@ -142,6 +143,7 @@ def import_feedbacks(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_create_access),
 ) -> FeedbackImportResult:
+    """Persiste em lote as manifestações validadas com controle de idempotência."""
     _no_store(response)
     return service.import_feedbacks(
         db,
@@ -164,6 +166,7 @@ def list_feedbacks(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> FeedbackPage:
+    """Consulta paginada de feedbacks dentro dos escopos autorizados do usuário."""
     _no_store(response)
     return service.list_feedbacks(
         db,
@@ -189,6 +192,7 @@ def export_feedbacks(
     data_de: date | None = None,
     data_ate: date | None = None,
 ) -> StreamingResponse:
+    """Exporta feedbacks filtrados em CSV UTF-8 (streaming com proteção contra CSV injection)."""
     _no_store(response)
     service.list_feedbacks(
         db,

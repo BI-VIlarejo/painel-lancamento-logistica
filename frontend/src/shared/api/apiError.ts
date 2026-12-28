@@ -1,3 +1,10 @@
+/**
+ * Normalização centralizada de erros HTTP e mensagens de validação da API.
+ *
+ * Traduz payloads FastAPI/Pydantic e status HTTP em instâncias tipadas de `ApiError`
+ * com mensagens seguras em português para exibição direta na interface.
+ */
+
 export type ApiErrorPayload = {
   detail?: string | Array<{ msg?: string; loc?: Array<string | number> }>;
   message?: string;
@@ -19,6 +26,7 @@ export class ApiError extends Error {
   }
 }
 
+/** Extrai a mensagem mais amigável de qualquer exceção capturada em chamadas de API. */
 export function messageFromApiError(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
@@ -31,6 +39,7 @@ function cleanValidationMessage(message: string | undefined): string {
   return trimmed.replace(/^Value error,\s*/i, "");
 }
 
+/** Converte status HTTP e corpo JSON da API em um `ApiError` com `fieldErrors` mapeados. */
 export function errorFromResponse(status: number, payload: unknown): ApiError {
   const body = payload as ApiErrorPayload | null;
   const detail = body?.detail;

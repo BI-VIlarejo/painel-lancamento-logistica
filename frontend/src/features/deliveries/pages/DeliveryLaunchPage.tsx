@@ -1,3 +1,10 @@
+/**
+ * Página de criação e edição de rascunho de Entregas (`/entregas` e `/entregas/{uuid}`).
+ *
+ * Carrega catálogos ativos, hidrata o rascunho quando em modo de edição e coordena
+ * a submissão do `DeliveryForm`.
+ */
+
 import styles from "./DeliveryLaunchPage.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";

@@ -1,3 +1,8 @@
+/**
+ * Cliente HTTP da área administrativa (`/cadastros/*` e `/access/*`): manutenção de
+ * localidades, pessoas, motivos, contas de usuários, perfis e concessões de escopo.
+ */
+
 import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { cachedRequest } from "../../shared/api/requestCache";
 import { demoAdministrationApi } from "./demoApi";

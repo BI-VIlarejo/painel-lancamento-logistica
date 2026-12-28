@@ -1,3 +1,9 @@
+/**
+ * Página autenticada para alteração da própria senha (`/trocar-senha`).
+ *
+ * Envia senha atual e nova senha para `/auth/change-password`, revogando demais sessões ativas.
+ */
+
 import { useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./ChangePasswordPage.module.css";

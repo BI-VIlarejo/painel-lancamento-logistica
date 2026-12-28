@@ -1,4 +1,4 @@
-"""Testes de agregação, permissões, detalhamento paginado e O(1) queries do Painel de Transportes."""
+"""Testes de agregação, permissões, detalhamento paginado e O(1) do Painel de Transportes."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -201,7 +201,8 @@ class TransportAnalyticsTests(TestCase):
             criado_por=1,
             criado_em=now,
         )
-        # 2) Historical imported AGREGADO freight (PENDENTE_CONFERENCIA, but clear imported responsible & spreadsheet KM)
+        # 2) Historical imported AGREGADO freight (PENDENTE_CONFERENCIA,
+        # clear imported responsible & spreadsheet KM)
         f2 = Frete(
             id_frete=2,
             codigo_frete=str(uuid4()),
@@ -580,12 +581,18 @@ class TransportAnalyticsTests(TestCase):
 
         rates = {item["key"]: item for item in data["percentuais_frete"]}
         # (500 + 300) / (10000 + 5000) * 100 = 5.3333...%
-        self.assertAlmostEqual(rates["AGREGADO::motorista-agregado-teste"]["percentual"], 800 / 15000 * 100, places=4)
+        self.assertAlmostEqual(
+            rates["AGREGADO::motorista-agregado-teste"]["percentual"],
+            800 / 15000 * 100,
+            places=4,
+        )
         self.assertAlmostEqual(rates["TRANSPORTADORA::JUST_IN_TIME"]["percentual"], 4.0, places=4)
 
         kms = {item["key"]: item for item in data["km_rodado"]}
         # 50.0 + 35.5 = 85.5
-        self.assertAlmostEqual(kms["AGREGADO::motorista-agregado-teste"]["total_km"], 85.5, places=3)
+        self.assertAlmostEqual(
+            kms["AGREGADO::motorista-agregado-teste"]["total_km"], 85.5, places=3
+        )
         self.assertEqual(kms["AGREGADO::motorista-agregado-teste"]["known_count"], 2)
 
         deliveries = {item["key"]: item for item in data["entregas_transportadora"]}
@@ -631,7 +638,9 @@ class TransportAnalyticsTests(TestCase):
         self.assertEqual(d_item["quantidade_elogios"], 1)
         self.assertEqual(d_item["quantidade_reclamacoes"], 0)
         self.assertEqual(len(d_item["participantes"]), 2)
-        self.assertEqual(d_item["motivos"], [{"descricao_motivo": "Cliente ausente", "quantidade": 2}])
+        self.assertEqual(
+            d_item["motivos"], [{"descricao_motivo": "Cliente ausente", "quantidade": 2}]
+        )
 
         city_resp = self.client.get(
             "/analytics/transport/details",

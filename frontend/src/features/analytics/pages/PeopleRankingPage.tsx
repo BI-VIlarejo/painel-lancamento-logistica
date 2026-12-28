@@ -1,3 +1,10 @@
+/**
+ * Página de Ranking de Pessoas e Equipes (`/indicadores/pessoas`).
+ *
+ * Apresenta o desempenho individual e coletivo de motoristas e ajudantes nas entregas
+ * confirmadas do período filtrado.
+ */
+
 import { useEffect, useMemo, useState } from "react";
 import styles from "./ManagementDashboardPage.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

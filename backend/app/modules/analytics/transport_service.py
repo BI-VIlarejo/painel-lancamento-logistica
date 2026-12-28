@@ -17,7 +17,12 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import APIError, NotFoundError, PermissionDeniedError, ServiceUnavailableError
+from app.core.exceptions import (
+    APIError,
+    NotFoundError,
+    PermissionDeniedError,
+    ServiceUnavailableError,
+)
 from app.modules.access_control.catalog import DELIVERY_SECTOR_CODE, FREIGHT_SECTOR_CODE
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.analytics.schemas import (
@@ -78,7 +83,7 @@ def _carrier_from_code(code: str) -> str:
 def _parse_numeric(value: object) -> float | None:
     if value is None or isinstance(value, bool):
         return None
-    if isinstance(value, (int, float, Decimal)):
+    if isinstance(value, int | float | Decimal):
         parsed = float(value)
         return parsed if math.isfinite(parsed) else None
     raw = str(value).strip()
@@ -111,7 +116,11 @@ def _freight_carrier(
         return ("PROPRIO::FROTA", "Frota própria")
 
     if tipo_transporte == "TRANSPORTADORA":
-        code = codigo_fonte_tarifa if codigo_fonte_tarifa in ("PAULO_CRUZ", "JUST_IN_TIME") else None
+        code = (
+            codigo_fonte_tarifa
+            if codigo_fonte_tarifa in ("PAULO_CRUZ", "JUST_IN_TIME")
+            else None
+        )
         carrier_name = _carrier_from_code(code) if code else (nome_transportador or "").strip()
         if code or carrier_name:
             key = (
@@ -142,7 +151,11 @@ def _freight_payment_amount(row: Any) -> float | None:
     saved_amount = _parse_numeric(row.valor_frete_pago)
     gross = _parse_numeric(row.valor_frete_bruto)
     damage = _parse_numeric(row.valor_avaria) or 0.0
-    amount = saved_amount if saved_amount is not None else (None if gross is None else gross - damage)
+    amount = (
+        saved_amount
+        if saved_amount is not None
+        else (None if gross is None else gross - damage)
+    )
     if amount is None:
         return None
     if _freight_effective_status(row) == "CALCULADO":
@@ -281,7 +294,10 @@ def _active_freights_base_predicates(
     if carrier_key is not None:
         if carrier_key == "PROPRIO::FROTA":
             predicates.append(Frete.tipo_transporte == "PROPRIO")
-        elif carrier_key.startswith("TRANSPORTADORA::") or carrier_key == "NAO_IDENTIFICADO::TRANSPORTADORA":
+        elif (
+            carrier_key.startswith("TRANSPORTADORA::")
+            or carrier_key == "NAO_IDENTIFICADO::TRANSPORTADORA"
+        ):
             predicates.append(Frete.tipo_transporte == "TRANSPORTADORA")
             if carrier_key in ("TRANSPORTADORA::PAULO_CRUZ", "TRANSPORTADORA::JUST_IN_TIME"):
                 predicates.append(

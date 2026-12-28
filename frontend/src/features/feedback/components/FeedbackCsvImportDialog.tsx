@@ -1,3 +1,8 @@
+/**
+ * Diálogo de importação em lote de Reclamações e Elogios via CSV com prévia validada
+ * pelo servidor contra entregas confirmadas antes da persistência.
+ */
+
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import styles from "../pages/FeedbackPage.module.css";

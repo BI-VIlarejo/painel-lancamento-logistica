@@ -12,12 +12,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import (
-    APIError,
-    ConflictError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import APIError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.modules.access_control import service as access_control_service
 from app.modules.access_control.catalog import DELIVERY_SECTOR_CODE, DELIVERY_SECTOR_NAME
 from app.modules.access_control.service import AuthorizationContext
@@ -41,8 +36,8 @@ from app.modules.deliveries.schemas import (
     DeliveryLaunchPage,
     DeliveryLaunchSummary,
     DeliveryParticipantInput,
-    DeliveryReasonInput,
     DeliveryParticipantResponse,
+    DeliveryReasonInput,
     DeliveryReasonResponse,
 )
 from app.modules.feedback import service as feedback_service
@@ -101,7 +96,8 @@ def _validate_references(
             _validate_person_for_item(person, participant.papel_participante, item.data_entrega)
             if person.tipo_transporte_entrega is None:
                 raise ConflictError(
-                    "Classifique como Entregas próprias ou terceirizadas todas as pessoas da equipe."
+                    "Classifique como Entregas próprias ou terceirizadas "
+                    "todas as pessoas da equipe."
                 )
             if (
                 participant.papel_participante == "MOTORISTA"
@@ -112,7 +108,8 @@ def _validate_references(
                     "TRANSPORTADORA_INDEPENDENTE",
                 }:
                     raise ConflictError(
-                        "Defina a modalidade de Fretes (Agregado ou Transportadora independente) do motorista terceirizado no cadastro antes de lançar."
+                        "Defina a modalidade de Fretes (Agregado ou Transportadora independente) "
+                        "do motorista terceirizado no cadastro antes de lançar."
                     )
                 if (
                     person.modalidade_terceirizada == "TRANSPORTADORA_INDEPENDENTE"
@@ -120,7 +117,8 @@ def _validate_references(
                     not in {"JUST_IN_TIME", "PAULO_CRUZ"}
                 ):
                     raise ConflictError(
-                        "Defina a transportadora (Paulo Cruz ou Just In Time) do motorista no cadastro antes de lançar."
+                        "Defina a transportadora (Paulo Cruz ou Just In Time) "
+                        "do motorista no cadastro antes de lançar."
                     )
             transport_types.add(person.tipo_transporte_entrega)
         if len(transport_types) != 1:
@@ -392,6 +390,7 @@ def create_draft(
     idempotency_key: UUID,
     access: AuthorizationContext,
 ) -> DeliveryLaunchDetail:
+    """Cria lançamento diário em rascunho validando escopo, itens, equipe e idempotência."""
     now = _utc_now()
     try:
         existing = repository.get_launch_by_idempotency_key(
@@ -483,6 +482,7 @@ def get_draft(
     codigo_lancamento: UUID,
     access: AuthorizationContext,
 ) -> DeliveryLaunchDetail:
+    """Carrega a revisão vigente de um lançamento respeitando a visibilidade do escopo."""
     try:
         row = _require_visible_launch(
             db,
@@ -513,6 +513,7 @@ def list_drafts(
     limit: int,
     offset: int,
 ) -> DeliveryLaunchPage:
+    """Lista lançamentos visíveis no escopo com filtros operacionais e paginação."""
     if data_de is not None and data_ate is not None and data_de > data_ate:
         raise ConflictError("A data inicial deve ser anterior ou igual à data final.")
     try:
@@ -600,6 +601,7 @@ def update_draft(
     idempotency_key: UUID,
     access: AuthorizationContext,
 ) -> DeliveryLaunchDetail:
+    """Substitui os itens de um rascunho aberto mantendo idempotência e trilha auditada."""
     now = _utc_now()
     try:
         launch, revision, sector = _require_visible_launch(
@@ -870,6 +872,7 @@ def list_launch_events(
     codigo_lancamento: UUID,
     access: AuthorizationContext,
 ) -> list[DeliveryEventResponse]:
+    """Retorna todos os eventos auditados de um lançamento visível no escopo."""
     try:
         launch, _, _ = _require_visible_launch(
             db,

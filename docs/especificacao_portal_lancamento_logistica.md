@@ -72,7 +72,7 @@ O painel mantém os filtros de período e loja e apresenta volumes e percentuais
 
 ### 2.5 Indicadores exibidos e decisões de negócio necessárias
 
-**Regra de negócio vigente para OTIF:**
+#### Regra de negócio vigente para OTIF
 
 ```text
 OTIF (%) = entregas não realizadas / (entregas realizadas + entregas não realizadas) × 100

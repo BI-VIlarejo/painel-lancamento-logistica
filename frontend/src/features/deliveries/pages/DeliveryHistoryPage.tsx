@@ -1,3 +1,10 @@
+/**
+ * Página de histórico e conferência de Entregas e Coletas (`/historico`).
+ *
+ * Oferece filtros por período, loja, motorista, motivo e situação, visualização de
+ * detalhes e eventos, início de revisão de correção, cancelamento, importação CSV e XLSX.
+ */
+
 import styles from "./DeliveryHistoryPage.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
@@ -7,7 +14,6 @@ import { catalogsApi } from "../../catalogs/api";
 import { DeliveryCsvImportDialog } from "../components/DeliveryCsvImportDialog";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { parseUtcTimestamp } from "../../../shared/dateTime";
-import { createDeliveryHistoryWorkbook } from "../historyWorkbook";
 import { deliveryTransportLabel, nonDeliveryReasonGroupLabel, nonDeliveryReasonGroups } from "../classifications";
 import { feedbackApi } from "../../feedback/api";
 import type { FeedbackItem, FeedbackType } from "../../feedback/types";
@@ -523,6 +529,7 @@ export function DeliveryHistoryPage({ onNavigate, canCreate, canEditDraft, canCo
         ["Observação geral", (row) => row.delivery.observacao ?? ""],
       ];
       const period = fromDate && toDate ? `Período: ${fromDate} a ${toDate}` : fromDate ? `A partir de ${fromDate}` : toDate ? `Até ${toDate}` : "Todos os períodos";
+      const { createDeliveryHistoryWorkbook } = await import("../historyWorkbook");
       const blob = await createDeliveryHistoryWorkbook(
         columns.map(([name]) => name),
         exportRows.map((row) => columns.map(([, value]) => value(row))),

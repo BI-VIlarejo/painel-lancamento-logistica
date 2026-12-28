@@ -1,3 +1,8 @@
+/**
+ * Utilitário `cx` para resolver nomes de classes contra um ou mais CSS Modules
+ * (ex.: estilos da página + `common.module.css`) mantendo fallback para classes globais.
+ */
+
 type CssModule = Record<string, string | undefined>;
 type ClassNameInput = CssModule | string | false | null | undefined;
 

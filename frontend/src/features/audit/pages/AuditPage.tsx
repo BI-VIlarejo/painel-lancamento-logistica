@@ -1,3 +1,10 @@
+/**
+ * Página de Auditoria Administrativa (`/auditoria`, exige `AUDITORIA:VER`).
+ *
+ * Exibe a trilha paginada de metadados de alterações (Entregas, Acessos e Feedback)
+ * com filtros por origem, tipo de evento, ator e período.
+ */
+
 import { useEffect, useState } from "react";
 import styles from "./AuditPage.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

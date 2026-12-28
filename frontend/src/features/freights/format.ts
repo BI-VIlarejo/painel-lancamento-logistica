@@ -1,3 +1,8 @@
+/**
+ * Formatadores monetários (BRL), numéricos, percentuais, de datas e rótulos de fontes
+ * tarifárias compartilhados por todo o módulo de Fretes e Pagamentos.
+ */
+
 import type {
   DecimalValue,
   FreightTariffOptions,

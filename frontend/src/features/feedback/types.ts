@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript de manifestações de clientes (elogios/reclamações) e importação CSV.
+ */
+
 export type FeedbackType = "RECLAMACAO" | "ELOGIO";
 export type FeedbackRole = "MOTORISTA" | "AJUDANTE";
 

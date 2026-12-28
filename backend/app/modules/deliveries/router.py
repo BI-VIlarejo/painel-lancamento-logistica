@@ -6,18 +6,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from app.api.v1.dependencies import (
-    CsrfProtectedAuth,
-    DatabaseSession,
-    require_permission,
-)
+from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_permission
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.deliveries import service
 from app.modules.deliveries.schemas import (
+    DeliveryCorrectionRequest,
     DeliveryDraftCreateRequest,
     DeliveryDraftUpdateRequest,
-    DeliveryCorrectionRequest,
     DeliveryEventResponse,
     DeliveryLaunchDetail,
     DeliveryLaunchPage,
@@ -68,6 +64,7 @@ def get_deliveries(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> DeliveryLaunchPage:
+    """Lista lançamentos de Entregas/Coletas paginados conforme escopo e filtros."""
     _no_store(response)
     return service.list_drafts(
         db,
@@ -100,6 +97,7 @@ def create_delivery_draft(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_create_access),
 ) -> DeliveryLaunchDetail:
+    """Cria um rascunho de lançamento diário de Entregas/Coletas (idempotente)."""
     _no_store(response)
     return service.create_draft(
         db,
@@ -116,6 +114,7 @@ def get_delivery(
     response: Response,
     access: AuthorizationContext = Depends(_read_access),
 ) -> DeliveryLaunchDetail:
+    """Retorna o detalhe completo da revisão vigente de um lançamento."""
     _no_store(response)
     return service.get_draft(
         db,
@@ -134,6 +133,7 @@ def get_delivery_events(
     response: Response,
     access: AuthorizationContext = Depends(_read_access),
 ) -> list[DeliveryEventResponse]:
+    """Lista trilha de eventos (criação, edição, confirmação, correção e cancelamento)."""
     _no_store(response)
     return service.list_launch_events(
         db,
@@ -152,6 +152,7 @@ def update_delivery_draft(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_edit_access),
 ) -> DeliveryLaunchDetail:
+    """Atualiza itens, equipe e motivos de um lançamento ainda em estado de rascunho."""
     _no_store(response)
     return service.update_draft(
         db,
@@ -216,6 +217,7 @@ def start_delivery_correction(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_correct_access),
 ) -> DeliveryLaunchDetail:
+    """Abre uma nova revisão de correção em rascunho a partir de um lançamento confirmado."""
     _no_store(response)
     return service.start_correction_draft(
         db,
@@ -239,6 +241,7 @@ def cancel_delivery(
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
     access: AuthorizationContext = Depends(_cancel_access),
 ) -> Response:
+    """Cancela um lançamento confirmado exigindo justificativa auditada."""
     _no_store(response)
     service.cancel_confirmed_launch(
         db,

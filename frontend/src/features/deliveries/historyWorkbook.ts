@@ -1,3 +1,7 @@
+/**
+ * Geração de planilha `.xlsx` (ExcelJS) para exportação do histórico de Entregas e Coletas.
+ */
+
 import { Workbook } from "exceljs";
 
 const XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

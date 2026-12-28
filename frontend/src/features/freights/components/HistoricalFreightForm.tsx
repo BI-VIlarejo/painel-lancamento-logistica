@@ -1,3 +1,8 @@
+/**
+ * Formulário dedicado à edição corretiva de fretes históricos importados com campos
+ * parciais, preservando rastreabilidade do recálculo tarifário.
+ */
+
 import { useAuth } from "../../../app/providers";
 import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../../../shared/drafts/sessionDraft";
 import { useEffect, useRef, useState } from "react";

@@ -1,3 +1,10 @@
+/**
+ * Formulário operacional de lançamento diário de Entregas e Coletas.
+ *
+ * Controla persistência de rascunho em sessão, seleção de equipe, peso, ocorrências
+ * individuais de não realização (com código do cliente) e confirmação imediata.
+ */
+
 import { useAuth } from "../../../app/providers";
 import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../../../shared/drafts/sessionDraft";
 import styles from "./DeliveryForm.module.css";

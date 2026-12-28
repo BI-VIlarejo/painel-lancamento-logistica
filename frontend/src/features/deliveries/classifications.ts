@@ -1,3 +1,8 @@
+/**
+ * Classificações e rótulos de domínio para Entregas (transporte próprio vs. terceirizado
+ * e grupos de responsabilidade dos motivos de não entrega).
+ */
+
 export type DeliveryTransportType = "PROPRIA" | "TERCEIRIZADA";
 export type NonDeliveryReasonGroup =
   | "TRANSPORTE_PROPRIO"

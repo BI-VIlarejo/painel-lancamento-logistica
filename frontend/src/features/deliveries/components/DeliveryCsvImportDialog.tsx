@@ -1,3 +1,8 @@
+/**
+ * Diálogo de importação em lote de lançamentos de Entregas via CSV com modelo para
+ * download, validação prévia linha a linha e envio controlado à API.
+ */
+
 import styles from "./DeliveryCsvImportDialog.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";

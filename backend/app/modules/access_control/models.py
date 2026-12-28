@@ -1,9 +1,11 @@
 """Modelos ORM de perfis, permissões, escopos e trilha de autorização."""
 
 from __future__ import annotations
+
 from datetime import datetime
-from app.core.orm import Base
+
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -11,13 +13,16 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    JSON,
     String,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.orm import Base
+
 class Perfil(Base):
+    """Papel funcional agrupador de permissões (ex.: DEV, GESTOR, OPERADOR, RH)."""
+
     __tablename__ = "op_logistica_perfil"
 
     id_perfil: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -28,6 +33,8 @@ class Perfil(Base):
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class Recurso(Base):
+    """Módulo ou domínio protegido pela API (ex.: ENTREGAS_DIARIAS, FRETES, ONIBUS)."""
+
     __tablename__ = "op_logistica_recurso"
     __table_args__ = (
         Index("ix_op_logistica_recurso_setor_ativo", "id_setor", "ativo"),
@@ -45,6 +52,8 @@ class Recurso(Base):
     criado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class Permissao(Base):
+    """Ação específica vinculada a um recurso no formato ``RECURSO:ACAO``."""
+
     __tablename__ = "op_logistica_permissao"
     __table_args__ = (
         UniqueConstraint(
@@ -68,6 +77,8 @@ class Permissao(Base):
     ativo: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 class PerfilPermissao(Base):
+    """Associação auditada entre um perfil e uma permissão concedida."""
+
     __tablename__ = "op_logistica_perfil_permissao"
     __table_args__ = (
         Index(
@@ -105,6 +116,8 @@ class PerfilPermissao(Base):
     )
 
 class Escopo(Base):
+    """Delimitação territorial/organizacional (GLOBAL, SETOR, LOCALIDADE ou combinada)."""
+
     __tablename__ = "op_logistica_escopo"
     __table_args__ = (
         CheckConstraint(
@@ -145,6 +158,8 @@ class Escopo(Base):
     criado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class UsuarioEscopo(Base):
+    """Concessão vigente de um perfil + escopo para uma conta de usuário."""
+
     __tablename__ = "op_logistica_usuario_escopo"
     __table_args__ = (
         UniqueConstraint(
@@ -213,6 +228,8 @@ class UsuarioEscopo(Base):
     concedido_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class AutorizacaoEvento(Base):
+    """Trilha imutável de auditoria para alterações de contas, RBAC e catálogos."""
+
     __tablename__ = "op_logistica_autorizacao_evento"
     __table_args__ = (
         Index(

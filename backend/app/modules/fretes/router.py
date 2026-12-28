@@ -22,7 +22,6 @@ from .schemas import (
     FreightHistoryFilterOptions,
     FreightInput,
     FreightPage,
-    HistoricalFreightEditDriverOption,
     FreightPaymentAdjustmentCreateRequest,
     FreightPaymentAdjustmentItem,
     FreightPaymentInvoiceUpdateRequest,
@@ -35,6 +34,7 @@ from .schemas import (
     FreightPaymentSettlementSummary,
     FreightQuoteResponse,
     FreightResponse,
+    HistoricalFreightEditDriverOption,
     HistoricalFreightEditInput,
     HistoricalFreightImportRequest,
     HistoricalFreightImportResponse,
@@ -378,7 +378,10 @@ def export_payment_report(
     if codigo_pagamento is not None:
         filename = f"solicitacao-pagamento-lote-{str(codigo_pagamento)[:8]}.xlsx"
     elif data_de is not None and data_ate is not None:
-        filename = f"solicitacao-pagamento-{transport_label}-{data_de:%Y%m%d}-{data_ate:%Y%m%d}.xlsx"
+        filename = (
+            f"solicitacao-pagamento-{transport_label}"
+            f"-{data_de:%Y%m%d}-{data_ate:%Y%m%d}.xlsx"
+        )
     else:
         filename = f"solicitacao-pagamento-{transport_label}.xlsx"
     return Response(

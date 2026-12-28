@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript de eventos, filtros e paginação da Auditoria Administrativa.
+ */
+
 export type AuditOrigin = "ENTREGAS" | "ACESSOS" | "FEEDBACK";
 
 export type AuditEvent = {

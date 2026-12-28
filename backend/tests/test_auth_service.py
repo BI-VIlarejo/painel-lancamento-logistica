@@ -1,7 +1,7 @@
 """Testes isolados do ciclo de troca de senha e sessões."""
 
-from datetime import datetime, timedelta
 import unittest
+from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session

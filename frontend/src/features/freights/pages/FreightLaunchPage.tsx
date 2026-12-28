@@ -1,3 +1,10 @@
+/**
+ * Página de Tratativa e Edição de Frete (`/fretes` e `/fretes/{uuid}`).
+ *
+ * Integra a fila de entregas pendentes (`FreightDeliveryQueue`) ao formulário tarifário
+ * (`FreightForm`) e ao modo de edição histórica (`HistoricalFreightForm`).
+ */
+
 import { useEffect, useState } from "react";
 import { FreightDeliveryQueue, missingFieldsSummary, modalityLabel } from "../components/FreightDeliveryQueue";
 import { FreightForm } from "../components/FreightForm";

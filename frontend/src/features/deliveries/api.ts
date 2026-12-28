@@ -1,3 +1,10 @@
+/**
+ * Cliente HTTP de Entregas e Coletas (`/deliveries/*` e catálogos auxiliares).
+ *
+ * Gerencia criação/edição de rascunhos, confirmação, revisões de correção,
+ * cancelamentos justificados e consulta da trilha de eventos com `Idempotency-Key`.
+ */
+
 import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { demoApi } from "./demoApi";
 import type {

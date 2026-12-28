@@ -1,3 +1,8 @@
+/**
+ * Geração da planilha `.xlsx` de Solicitação de Pagamento de Agregados e Transportadoras
+ * (ExcelJS) a partir do relatório consolidado de pagamentos.
+ */
+
 import { Workbook } from "exceljs";
 
 export type PaymentRequestWorkbookRow = {

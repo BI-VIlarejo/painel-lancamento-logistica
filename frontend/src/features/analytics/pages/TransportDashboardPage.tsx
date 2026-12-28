@@ -1,3 +1,10 @@
+/**
+ * Página do Painel Gerencial de Transportes (`/indicadores/transportes`).
+ *
+ * Consolida pagamentos por transportadora/agregado, percentual de frete sobre nota,
+ * entregas por transportadora, KM rodado e entregas por cidade com drill-down paginado.
+ */
+
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import styles from "./TransportDashboardPage.module.css";

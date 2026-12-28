@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from app.core.orm import Base
 from sqlalchemy import (
-    BigInteger,
     CHAR,
+    BigInteger,
     CheckConstraint,
     Date,
     DateTime,
@@ -21,8 +20,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.orm import Base
+
 
 class Feedback(Base):
+    """Elogio ou reclamação de cliente vinculado a um item de entrega confirmada (idempotente)."""
+
     __tablename__ = "op_logistica_feedback"
     __table_args__ = (
         ForeignKeyConstraint(

@@ -1,12 +1,14 @@
 """Modelos ORM do fluxo de lançamentos e do formulário de entregas."""
 
 from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
-from app.core.orm import Base
+
 from sqlalchemy import (
-    BigInteger,
     CHAR,
+    JSON,
+    BigInteger,
     CheckConstraint,
     Date,
     DateTime,
@@ -14,7 +16,6 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
-    JSON,
     Numeric,
     SmallInteger,
     String,
@@ -23,7 +24,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.orm import Base
+
 class FormularioVersao(Base):
+    """Versão publicada do contrato de formulário de lançamentos por setor."""
+
     __tablename__ = "op_logistica_formulario_versao"
     __table_args__ = (
         UniqueConstraint(
@@ -105,6 +110,8 @@ class FormularioVersao(Base):
     publicado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 class Lancamento(Base):
+    """Cabeçalho estável de um lançamento diário (identificado por UUID e chave de idempotência)."""
+
     __tablename__ = "op_logistica_lancamento"
     __table_args__ = (
         Index("ix_op_logistica_lancamento_setor_data", "id_setor", "criado_em"),
@@ -140,6 +147,8 @@ class Lancamento(Base):
     atualizado_em: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class LancamentoRevisao(Base):
+    """Revisão versionada de um lançamento (rascunho, confirmada, correção ou cancelada)."""
+
     __tablename__ = "op_logistica_lancamento_revisao"
     __table_args__ = (
         UniqueConstraint(
@@ -274,6 +283,8 @@ class LancamentoRevisao(Base):
 
 
 class LancamentoEvento(Base):
+    """Trilha auditável de transições de estado e alterações de um lançamento."""
+
     __tablename__ = "op_logistica_lancamento_evento"
     __table_args__ = (
         ForeignKeyConstraint(
@@ -342,6 +353,8 @@ class LancamentoEvento(Base):
 
 
 class EntregaDiaria(Base):
+    """Item operacional de entregas e coletas por rota/localidade dentro de uma revisão."""
+
     __tablename__ = "op_logistica_entrega_diaria"
     __table_args__ = (
         UniqueConstraint(
@@ -446,6 +459,8 @@ class EntregaDiaria(Base):
 
 
 class EntregaParticipante(Base):
+    """Membro da equipe (motorista ou ajudante) alocado a um item de entrega diária."""
+
     __tablename__ = "op_logistica_entrega_participante"
     __table_args__ = (
         UniqueConstraint(
@@ -491,6 +506,8 @@ class EntregaParticipante(Base):
 
 
 class EntregaMotivo(Base):
+    """Ocorrência individual de não entrega ou não coleta com motivo, cliente e observação."""
+
     __tablename__ = "op_logistica_entrega_motivo"
     __table_args__ = (
         Index(

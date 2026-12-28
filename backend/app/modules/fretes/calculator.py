@@ -228,7 +228,8 @@ def _calculate_just_in_time(
     }
     if len(zones) > 1:
         return _pending(
-            "A tabela JUST IN TIME não define uma tarifa única para múltiplas zonas; confira o valor do frete.",
+            "A tabela JUST IN TIME não define uma tarifa única para múltiplas zonas; "
+            "confira o valor do frete.",
             detail,
         )
 

@@ -19,13 +19,7 @@ from app.modules.deliveries.models import (
     LancamentoRevisao,
 )
 
-from .models import (
-    Frete,
-    FreteAjusteFinanceiro,
-    FreteEvento,
-    FretePagamento,
-    FretePagamentoItem,
-)
+from .models import Frete, FreteAjusteFinanceiro, FreteEvento, FretePagamento, FretePagamentoItem
 from .status import avaria_only_pending_filter, route_only_pending_filter
 
 
@@ -927,7 +921,10 @@ def list_payment_items_by_payment_ids(
     statement = (
         select(FretePagamentoItem)
         .where(FretePagamentoItem.id_frete_pagamento.in_(payment_ids))
-        .order_by(FretePagamentoItem.data_servico_snapshot, FretePagamentoItem.id_frete_pagamento_item)
+        .order_by(
+            FretePagamentoItem.data_servico_snapshot,
+            FretePagamentoItem.id_frete_pagamento_item,
+        )
     )
     return list(db.scalars(statement).all())
 

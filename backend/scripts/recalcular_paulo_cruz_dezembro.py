@@ -30,12 +30,7 @@ from app.core.database import dispose_engine, get_session_factory
 from app.core.database_tunnel import start_database_tunnel, stop_database_tunnel
 from app.modules.auth.models import Usuario
 from app.modules.fretes.calculator import FreightCalculation, calculate_freight
-from app.modules.fretes.models import (
-    Frete,
-    FreteEvento,
-    FretePagamento,
-    FretePagamentoItem,
-)
+from app.modules.fretes.models import Frete, FreteEvento, FretePagamento, FretePagamentoItem
 from app.modules.fretes.schemas import FreightInput
 
 DEFAULT_FROM_DATE = date(2026, 12, 1)
@@ -87,7 +82,9 @@ class FreightRecalculationItem:
             "bruto_anterior": str(self.bruto_anterior) if self.bruto_anterior is not None else None,
             "bruto_novo": str(self.bruto_novo) if self.bruto_novo is not None else None,
             "valor_avaria": str(self.valor_avaria),
-            "liquido_anterior": str(self.liquido_anterior) if self.liquido_anterior is not None else None,
+            "liquido_anterior": (
+                str(self.liquido_anterior) if self.liquido_anterior is not None else None
+            ),
             "liquido_novo": str(self.liquido_novo) if self.liquido_novo is not None else None,
             "percentual_anterior": (
                 str(self.percentual_anterior) if self.percentual_anterior is not None else None
@@ -182,7 +179,9 @@ def _calculate_expected_paulo_cruz(freight: Frete) -> FreightCalculation:
         rota_cidade=safe_route,
         km_inicial=None,
         km_final=None,
-        quantidade_entregas=freight.quantidade_entregas if freight.quantidade_entregas is not None else 0,
+        quantidade_entregas=(
+            freight.quantidade_entregas if freight.quantidade_entregas is not None else 0
+        ),
         peso_kg=freight.peso_kg if freight.peso_kg is not None else Decimal("0"),
         valor_nota=freight.valor_nota,
         valor_frete_bruto=None,
@@ -333,7 +332,11 @@ def recalculate_paulo_cruz_freights(
         for freight in freights:
             detail = freight.detalhe_calculo if isinstance(freight.detalhe_calculo, dict) else {}
             support_car = _extract_support_car(detail)
-            old_gross = _money(freight.valor_frete_bruto) if freight.valor_frete_bruto is not None else None
+            old_gross = (
+                _money(freight.valor_frete_bruto)
+                if freight.valor_frete_bruto is not None
+                else None
+            )
             old_net = _current_net(freight)
             settlement = active_settlements.get(int(freight.id_frete))
             settlement_status = settlement[0] if settlement else None
@@ -499,7 +502,9 @@ def recalculate_paulo_cruz_freights(
 
                 if int(freight.id_frete) not in approved_manual_ids or old_gross is None:
                     ignorados_manual += 1
-                    scaled_preview = _money(old_gross * manual_multiplier) if old_gross is not None else None
+                    scaled_preview = (
+                        _money(old_gross * manual_multiplier) if old_gross is not None else None
+                    )
                     scaled_net_preview = (
                         _money(scaled_preview - freight.valor_avaria)
                         if scaled_preview is not None
@@ -514,7 +519,8 @@ def recalculate_paulo_cruz_freights(
                             carro_apoio=support_car,
                             action="VALOR_MANUAL",
                             motivo=(
-                                f"Valor manual (tarifa unitária={new_gross}; +5% sobre manual={scaled_preview}). "
+                                f"Valor manual (tarifa unitária={new_gross}; "
+                                f"+5% sobre manual={scaled_preview}). "
                                 "Use --scale-manual-ids <ids> somente para os IDs aprovados."
                             ),
                             bruto_anterior=old_gross,
@@ -530,7 +536,7 @@ def recalculate_paulo_cruz_freights(
                     )
                     continue
 
-                # Frete manual explicitamente aprovado via --scale-manual-ids: aplica +5% sobre o bruto manual.
+                # Frete manual aprovado via --scale-manual-ids: aplica +5% sobre o bruto manual.
                 new_gross = _money(old_gross * manual_multiplier)
                 new_net = _money(new_gross - freight.valor_avaria)
                 new_ratio = (
@@ -689,9 +695,16 @@ def recalculate_paulo_cruz_freights(
 
 
 def _format_report_text(report: RecalculationReport) -> str:
-    mode_label = "APPLY (ALTERAÇÕES GRAVADAS)" if report.applied else "DRY-RUN (SIMULAÇÃO — NADA GRAVADO)"
+    mode_label = (
+        "APPLY (ALTERAÇÕES GRAVADAS)"
+        if report.applied
+        else "DRY-RUN (SIMULAÇÃO — NADA GRAVADO)"
+    )
     lines = [
-        f"=== Recálculo Paulo Cruz (+5% a partir de {report.from_date.isoformat()}) — {mode_label} ===",
+        (
+            f"=== Recálculo Paulo Cruz (+5% a partir de {report.from_date.isoformat()}) "
+            f"— {mode_label} ==="
+        ),
         f"Total encontrados (>= {report.from_date.isoformat()}): {report.total_encontrados}",
         f"  - Elegíveis para atualização: {report.elegiveis_atualizacao}"
         + (f" (gravados: {report.atualizados})" if report.applied else ""),

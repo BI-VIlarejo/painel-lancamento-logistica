@@ -1,3 +1,10 @@
+/**
+ * Página de Histórico de Fretes (`/fretes/historico`, exige `FRETES:VER`).
+ *
+ * Permite filtrar por período, modalidade, motorista/transportadora e situação,
+ * importar planilhas históricas, exportar `.xlsx`, editar e cancelar lançamentos.
+ */
+
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { freightsApi } from "../api";
 import {

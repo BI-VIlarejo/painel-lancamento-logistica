@@ -1,2 +1,5 @@
-# Regras futuras para corrigir ou cancelar lançamentos confirmados.
-# Preservar versões anteriores e registrar cada ação na trilha de auditoria.
+"""Serviço reservado para futura extração de regras transversais de workflow.
+
+A máquina de estados de lançamentos confirmados, revisões e auditoria opera
+atualmente em ``app.modules.deliveries.service``.
+"""

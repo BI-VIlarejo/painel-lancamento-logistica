@@ -1,3 +1,7 @@
+/**
+ * Tabela genérica paginada no cliente utilizada pelos painéis e rankings gerenciais.
+ */
+
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import styles from "./PaginatedTable.module.css";

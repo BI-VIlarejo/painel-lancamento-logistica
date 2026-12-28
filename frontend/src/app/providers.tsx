@@ -1,3 +1,10 @@
+/**
+ * Contexto global de autenticação (`AuthProvider` e `useAuth`).
+ *
+ * Restaura a sessão persistente ao inicializar o portal, mantém usuário, permissões
+ * e escopos em memória e limpa o cache de requisições em login/logout.
+ */
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError } from "../shared/api/apiError";

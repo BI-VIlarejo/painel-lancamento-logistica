@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -19,15 +20,15 @@ from app.modules.access_control import repository
 from app.modules.access_control.models import (
     AutorizacaoEvento,
     Escopo,
-    Permissao,
     Perfil,
     PerfilPermissao,
+    Permissao,
     Recurso,
     UsuarioEscopo,
 )
 from app.modules.access_control.schemas import (
-    AccessScopeSummary,
     AccessScopeOptions,
+    AccessScopeSummary,
     PermissionCreateRequest,
     PermissionSummary,
     PermissionUpdateRequest,
@@ -37,18 +38,18 @@ from app.modules.access_control.schemas import (
     ResourceCreateRequest,
     ResourceSummary,
     ResourceUpdateRequest,
-    UserScopeGrantRequest,
-    UserScopeGrantResponse,
-    UserAccountCreateRequest,
     UserAccountCreated,
+    UserAccountCreateRequest,
     UserAccountIdentityUpdateRequest,
     UserAccountPage,
     UserAccountStatusRequest,
     UserAccountSummary,
+    UserScopeGrantRequest,
+    UserScopeGrantResponse,
 )
-from app.modules.auth.schemas import AuthenticatedUser, MeResponse
 from app.modules.auth.models import Usuario
 from app.modules.auth.repository import revoke_user_sessions
+from app.modules.auth.schemas import AuthenticatedUser, MeResponse
 
 
 @dataclass(frozen=True)
@@ -420,6 +421,7 @@ def list_profiles(
     include_inactive: bool = False,
     id_usuario_ator: int,
 ) -> list[ProfileSummary]:
+    """Lista perfis visíveis conforme hierarquia do ator (DEV só aparece para DEV global)."""
     try:
         profiles = repository.list_profiles(db, include_inactive=include_inactive)
         profiles = [
@@ -441,6 +443,7 @@ def list_profile_permissions(
     *,
     id_perfil: int,
 ) -> list[PermissionSummary]:
+    """Retorna as permissões do perfil (para DEV, inclui todas as permissões ativas do catálogo)."""
     try:
         profile = repository.get_profile(db, id_perfil=id_perfil)
         if profile is None:
@@ -474,6 +477,7 @@ def list_resources(
     *,
     include_inactive: bool = False,
 ) -> list[ResourceSummary]:
+    """Lista os recursos cadastrados no catálogo RBAC."""
     try:
         resources = repository.list_resources(db, include_inactive=include_inactive)
     except SQLAlchemyError as exc:
@@ -486,6 +490,7 @@ def list_permissions(
     *,
     include_inactive: bool = False,
 ) -> list[PermissionSummary]:
+    """Lista as permissões ``RECURSO:ACAO`` cadastradas no catálogo RBAC."""
     try:
         rows = repository.list_permissions(db, include_inactive=include_inactive)
     except SQLAlchemyError as exc:
@@ -535,6 +540,7 @@ def create_profile(
     payload: ProfileCreateRequest,
     id_usuario_ator: int,
 ) -> ProfileSummary:
+    """Cria novo perfil de acesso com código único e registra evento de auditoria."""
     now = _utc_now()
     try:
         if repository.profile_code_exists(db, codigo=payload.codigo):
@@ -583,6 +589,7 @@ def update_profile(
     payload: ProfileUpdateRequest,
     id_usuario_ator: int,
 ) -> ProfileSummary:
+    """Atualiza nome ou status de um perfil sob lock de linha e registra auditoria."""
     now = _utc_now()
     changes = payload.model_dump(exclude_unset=True)
     try:
@@ -629,6 +636,7 @@ def create_resource(
     payload: ResourceCreateRequest,
     id_usuario_ator: int,
 ) -> ResourceSummary:
+    """Cria novo recurso RBAC validando setor associado e registrando auditoria."""
     now = _utc_now()
     try:
         if repository.resource_code_exists(db, codigo=payload.codigo):
@@ -683,6 +691,7 @@ def update_resource(
     payload: ResourceUpdateRequest,
     id_usuario_ator: int,
 ) -> ResourceSummary:
+    """Atualiza nome, setor ou status de um recurso RBAC e registra auditoria."""
     changes = payload.model_dump(exclude_unset=True)
     try:
         resource = repository.get_resource_for_update(db, id_recurso=id_recurso)
@@ -727,6 +736,7 @@ def create_permission(
     payload: PermissionCreateRequest,
     id_usuario_ator: int,
 ) -> PermissionSummary:
+    """Cria nova permissão vinculada a um recurso garantindo unicidade ``RECURSO:ACAO``."""
     try:
         resource = repository.get_resource(db, id_recurso=payload.id_recurso)
         if resource is None or not resource.ativo:
@@ -791,6 +801,7 @@ def update_permission(
     payload: PermissionUpdateRequest,
     id_usuario_ator: int,
 ) -> PermissionSummary:
+    """Atualiza descrição ou status de uma permissão e grava evento auditado."""
     changes = payload.model_dump(exclude_unset=True)
     try:
         permission = repository.get_permission_for_update(
@@ -849,6 +860,7 @@ def list_user_scope_grants(
     *,
     id_usuario: int,
 ) -> list[UserScopeGrantResponse]:
+    """Lista todas as concessões vigentes e históricas de perfil/escopo de um usuário."""
     try:
         if repository.get_user(db, id_usuario=id_usuario) is None:
             raise NotFoundError("Usuário não encontrado.")
@@ -871,6 +883,7 @@ def list_user_accounts(
     limit: int,
     offset: int,
 ) -> UserAccountPage:
+    """Retorna página de contas locais com busca por nome/username e concessões ativas."""
     try:
         users, total = repository.list_users(
             db,
@@ -890,6 +903,7 @@ def list_user_accounts(
 
 
 def list_scope_options(db: Session) -> AccessScopeOptions:
+    """Retorna setores e localidades ativos disponíveis para compor novos escopos."""
     try:
         sectors, localities = repository.list_scope_options(db)
         return AccessScopeOptions(
@@ -906,6 +920,7 @@ def create_user_account(
     payload: UserAccountCreateRequest,
     id_usuario_ator: int,
 ) -> UserAccountCreated:
+    """Cria conta, gera senha temporária Argon2id e grava a primeira concessão atomicamente."""
     now = _utc_now()
     initial_password = generate_temporary_password()
     try:
@@ -952,7 +967,8 @@ def create_user_account(
     except IntegrityError as exc:
         db.rollback()
         raise ConflictError(
-            "Não foi possível criar a conta com esse usuário e acesso. Confira se o nome de usuário já existe."
+            "Não foi possível criar a conta com esse usuário e acesso. "
+            "Confira se o nome de usuário já existe."
         ) from exc
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -1027,6 +1043,7 @@ def update_user_account_identity(
     payload: UserAccountIdentityUpdateRequest,
     id_usuario_ator: int,
 ) -> UserAccountSummary:
+    """Atualiza nome completo/username sob lock garantindo unicidade e trilha de auditoria."""
     now = _utc_now()
     try:
         user = repository.get_user_for_update(db, id_usuario=id_usuario)
@@ -1105,6 +1122,7 @@ def update_user_account_status(
     payload: UserAccountStatusRequest,
     id_usuario_ator: int,
 ) -> UserAccountSummary:
+    """Ativa ou desativa uma conta (impede auto-desativação e revoga sessões ao inativar)."""
     now = _utc_now()
     if id_usuario == id_usuario_ator and not payload.ativo:
         raise ConflictError("Você não pode desativar a própria conta.")
@@ -1164,6 +1182,7 @@ def grant_user_scope(
     id_usuario_ator: int,
     payload: UserScopeGrantRequest,
 ) -> UserScopeGrantResponse:
+    """Concede perfil + escopo validando hierarquia do ator e ausência de sobreposição."""
     now = _utc_now()
     try:
         result = _grant_user_scope(
@@ -1304,6 +1323,7 @@ def revoke_user_scope(
     id_usuario_ator: int,
     motivo: str,
 ) -> None:
+    """Revoga concessão de perfil/escopo de um usuário com motivo obrigatório auditado."""
     now = _utc_now()
     normalized_reason = motivo.strip()
     if not normalized_reason or len(normalized_reason) > 500:
@@ -1384,6 +1404,7 @@ def grant_profile_permission(
     id_permissao: int,
     id_usuario_ator: int,
 ) -> PermissionSummary:
+    """Vincula uma permissão ativa a um perfil e registra o evento na auditoria."""
     now = _utc_now()
     try:
         profile = repository.get_profile(db, id_perfil=id_perfil)
@@ -1466,6 +1487,7 @@ def revoke_profile_permission(
     id_usuario_ator: int,
     motivo: str,
 ) -> None:
+    """Desvincula uma permissão de um perfil (protege DEV global) e audita o motivo."""
     now = _utc_now()
     normalized_reason = motivo.strip()
     if not normalized_reason or len(normalized_reason) > 500:

@@ -1,3 +1,8 @@
+/**
+ * Cliente HTTP de autenticação (`/auth/*` e `/me`) com sincronização de token CSRF
+ * e alternância transparente para o modo demonstração (`VITE_DEMO_MODE=true`).
+ */
+
 import { apiRequest, clearCsrfToken, isDemoMode, setCsrfToken } from "../../shared/api/apiClient";
 import { demoApi } from "../deliveries/demoApi";
 import type { LoginResponse, MeResponse, SessionBootstrapResponse } from "./types";

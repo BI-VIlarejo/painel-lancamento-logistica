@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
-from typing import Iterator, cast
+from typing import cast
 from uuid import UUID, uuid5
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import (
-    APIError,
-    ConflictError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import APIError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.modules.access_control import service as access_control_service
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.deliveries.models import EntregaDiaria, LancamentoRevisao
@@ -24,13 +20,13 @@ from app.modules.feedback.models import Feedback
 from app.modules.feedback.schemas import (
     FeedbackCreateRequest,
     FeedbackDeliveryItem,
-    FeedbackItem,
-    FeedbackImportPreviewResponse,
     FeedbackImportPreviewItem,
-    FeedbackImportPreviewRow,
     FeedbackImportPreviewRequest,
+    FeedbackImportPreviewResponse,
+    FeedbackImportPreviewRow,
     FeedbackImportRequest,
     FeedbackImportResult,
+    FeedbackItem,
     FeedbackLocality,
     FeedbackPage,
     FeedbackParticipantInput,
@@ -77,6 +73,7 @@ def feedback_counts_by_items(
     *,
     item_keys: set[tuple[str, int]],
 ) -> dict[tuple[str, int], dict[str, int]]:
+    """Agrupa contagem de elogios e reclamações por chave ``(codigo_item, id_localidade)``."""
     return repository.feedback_counts_by_item_keys(db, item_keys=item_keys)
 
 
@@ -139,6 +136,7 @@ def list_delivery_items(
     id_localidade: int,
     access: AuthorizationContext,
 ) -> list[FeedbackDeliveryItem]:
+    """Lista entregas confirmadas elegíveis para receber feedback na data e loja informadas."""
     try:
         rows = repository.list_delivery_items(
             db,
@@ -177,6 +175,7 @@ def list_feedbacks_for_delivery_item(
     codigo_item_lancamento: UUID,
     access: AuthorizationContext,
 ) -> list[FeedbackItem]:
+    """Carrega todas as manifestações vinculadas a um item específico de revisão."""
     try:
         item_row = repository.get_delivery_item_revision(
             db,
@@ -218,6 +217,7 @@ def list_localities(
     *,
     access: AuthorizationContext,
 ) -> list[FeedbackLocality]:
+    """Retorna localidades visíveis nos escopos de feedback do usuário."""
     try:
         rows = repository.list_localities(
             db,
@@ -238,6 +238,7 @@ def create_feedback(
     idempotency_key: UUID,
     access: AuthorizationContext,
 ) -> FeedbackItem:
+    """Persiste feedback ligado a entrega confirmada garantindo escopo e idempotência."""
     try:
         item_row = repository.get_delivery_item(
             db,
@@ -432,6 +433,7 @@ def preview_feedback_import(
     payload: FeedbackImportPreviewRequest,
     access: AuthorizationContext,
 ) -> FeedbackImportPreviewResponse:
+    """Simula a importação CSV cruzando cada linha com entregas confirmadas sem gravar."""
     try:
         rows = []
         for row in payload.rows:
@@ -458,6 +460,7 @@ def import_feedbacks(
     idempotency_key: UUID,
     access: AuthorizationContext,
 ) -> FeedbackImportResult:
+    """Grava em lote as linhas de feedback derivando chave idempotente determinística por linha."""
     try:
         prepared = []
         existing_count = 0
@@ -551,6 +554,7 @@ def list_feedbacks(
     limit: int,
     offset: int,
 ) -> FeedbackPage:
+    """Consulta paginada de feedbacks com filtros textuais, tipo, loja e período."""
     if data_de is not None and data_ate is not None and data_de > data_ate:
         raise APIError(
             status_code=422,
@@ -601,6 +605,7 @@ def iter_feedbacks_for_export(
     data_de: date | None,
     data_ate: date | None,
 ) -> Iterator[FeedbackItem]:
+    """Itera feedbacks em lotes paginados para streaming CSV com baixo uso de memória."""
     offset = 0
     while True:
         page = list_feedbacks(

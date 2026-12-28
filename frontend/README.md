@@ -17,7 +17,7 @@ npm ci
 npm run dev
 ```
 
-Abra `http://localhost:5173`. Para o portal completo com API e MySQL locais, use as instruções de [`../docs/rodar-localmente.md`](../docs/rodar-localmente.md).
+Abra `http://localhost:5173`. Para o portal completo com API e MySQL locais, use as instruções do [`../README.md`](../README.md) e do [`GUIA_FRONTEND.md`](./GUIA_FRONTEND.md).
 
 ## Publicar o portal operacional conectado à API de staging
 

@@ -1,7 +1,7 @@
 """Persistência e consultas de feedback com filtragem de escopo no SQL."""
 
 from datetime import date
-from typing import Any, TypeAlias
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, case, exists, false, func, not_, or_, select, true, tuple_
@@ -18,9 +18,9 @@ from app.modules.deliveries.models import (
 )
 from app.modules.feedback.models import Feedback
 
-ScopePair: TypeAlias = tuple[int | None, int | None]
-DeliveryItemRow: TypeAlias = tuple[Lancamento, LancamentoRevisao, EntregaDiaria, Localidade]
-FeedbackRow: TypeAlias = tuple[
+type ScopePair = tuple[int | None, int | None]
+type DeliveryItemRow = tuple[Lancamento, LancamentoRevisao, EntregaDiaria, Localidade]
+type FeedbackRow = tuple[
     Feedback,
     Lancamento,
     LancamentoRevisao,

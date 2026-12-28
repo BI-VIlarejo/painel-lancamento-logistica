@@ -28,6 +28,7 @@ def get_audit_events(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> AuditEventPage:
+    """Consulta paginada da trilha administrativa (exige ``AUDITORIA:VER`` global)."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.list_events(

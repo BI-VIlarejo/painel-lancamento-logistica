@@ -1,3 +1,8 @@
+/**
+ * Modal de visualização e impressão do comprovante consolidado de um fechamento de
+ * pagamento de fretes por responsável.
+ */
+
 import { formatMoney, formatShortDate } from "../format";
 import { cx } from "../../../shared/styles/classNames";
 import commonStyles from "../../../shared/styles/common.module.css";

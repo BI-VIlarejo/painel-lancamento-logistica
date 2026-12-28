@@ -1,3 +1,10 @@
+/**
+ * Cliente HTTP de Fretes e Pagamentos de Transporte (`/freights/*`).
+ *
+ * Cobre cotações tarifárias, fila de entregas pendentes, CRUD/edição histórica de fretes,
+ * importação/exportação Excel, fechamentos de pagamento, NF e ajustes financeiros.
+ */
+
 import { apiBlob, apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { freightsDemoApi } from "./demoApi";
 import type {

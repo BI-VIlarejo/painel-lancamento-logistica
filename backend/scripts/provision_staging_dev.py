@@ -11,8 +11,8 @@ from datetime import UTC, datetime
 from hashlib import sha256
 
 from sqlalchemy import inspect, or_, select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -32,9 +32,9 @@ from app.modules.access_control.catalog import (
 from app.modules.access_control.models import (
     AutorizacaoEvento,
     Escopo,
-    Permissao,
     Perfil,
     PerfilPermissao,
+    Permissao,
     Recurso,
     UsuarioEscopo,
 )
@@ -283,7 +283,8 @@ def _seed_operational_reference_data(db: Session, *, actor_id: int, now: datetim
         db.flush()
     elif not sector.ativo or sector.nome != DELIVERY_SECTOR_NAME:
         raise RuntimeError(
-            f"O setor existente diverge de {DELIVERY_SECTOR_NAME} ou está inativo; revise-o manualmente."
+            f"O setor existente diverge de {DELIVERY_SECTOR_NAME} ou está inativo; "
+            "revise-o manualmente."
         )
 
     # O provisionamento não cria tabelas; a migration deve existir antes desta etapa.
@@ -303,7 +304,8 @@ def _seed_operational_reference_data(db: Session, *, actor_id: int, now: datetim
         db.flush()
     elif not transport_sector.ativo or transport_sector.nome != FREIGHT_SECTOR_NAME:
         raise RuntimeError(
-            f"O setor existente diverge de {FREIGHT_SECTOR_NAME} ou está inativo; revise-o manualmente."
+            f"O setor existente diverge de {FREIGHT_SECTOR_NAME} ou está inativo; "
+            "revise-o manualmente."
         )
 
     rh_sector = db.scalar(select(Setor).where(Setor.codigo == RH_SECTOR_CODE))
@@ -348,7 +350,9 @@ def _seed_operational_reference_data(db: Session, *, actor_id: int, now: datetim
             )
         )
     elif form.status != "PUBLICADO":
-        raise RuntimeError("A versão do formulário de Entregas não está publicada; revise-a manualmente.")
+        raise RuntimeError(
+            "A versão do formulário de Entregas não está publicada; revise-a manualmente."
+        )
 
 
 def _grant_global_dev(db: Session, *, user: Usuario, profile: Perfil, now: datetime) -> None:
@@ -461,7 +465,7 @@ def main() -> int:
             "cadastrados pela Administração do Portal."
         )
         return 0
-    except (IntegrityError, SQLAlchemyError):
+    except IntegrityError, SQLAlchemyError:
         print("O provisionamento falhou; a transação foi revertida. Confira migrations e conexões.")
         return 1
     except (RuntimeError, ValueError) as exc:

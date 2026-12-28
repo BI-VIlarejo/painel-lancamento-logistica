@@ -1,3 +1,8 @@
+/**
+ * Página de redefinição controlada de senha (`/redefinir-senha`) mediante confirmação
+ * de nome completo e username existentes.
+ */
+
 import { useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./ChangePasswordPage.module.css";

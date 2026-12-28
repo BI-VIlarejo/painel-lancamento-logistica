@@ -17,12 +17,12 @@ from app.modules.deliveries.models import (
     LancamentoRevisao,
 )
 from app.modules.deliveries.schemas import (
+    DeliveryDraftCreateRequest,
+    DeliveryDraftUpdateRequest,
     DeliveryItemInput,
     DeliveryLifecycleReasonRequest,
     DeliveryParticipantInput,
     DeliveryReasonInput,
-    DeliveryDraftCreateRequest,
-    DeliveryDraftUpdateRequest,
 )
 from tests.freight_support import access, database
 
@@ -32,14 +32,25 @@ class DeliveryRequestTests(TestCase):
         for request_type in (DeliveryDraftCreateRequest, DeliveryDraftUpdateRequest):
             for operation in ("ENTREGA", "COLETA"):
                 for code in (None, "", "   "):
-                    with self.subTest(request=request_type.__name__, operation=operation, code=code):
+                    with self.subTest(
+                        request=request_type.__name__,
+                        operation=operation,
+                        code=code,
+                    ):
                         item = dict(
                             data_entrega="2026-11-03", id_localidade=1,
-                            quantidade_realizada=1, quantidade_nao_realizada=int(operation == "ENTREGA"),
+                            quantidade_realizada=1,
+                            quantidade_nao_realizada=int(operation == "ENTREGA"),
                             quantidade_coleta_nao_realizada=int(operation == "COLETA"),
                             peso_total_kg="10.250",
                             participantes=[dict(id_pessoa=10, papel_participante="MOTORISTA")],
-                            motivos=[dict(id_motivo_nao_entrega=5, tipo_operacao=operation, codigo_cliente=code)],
+                            motivos=[
+                                dict(
+                                    id_motivo_nao_entrega=5,
+                                    tipo_operacao=operation,
+                                    codigo_cliente=code,
+                                )
+                            ],
                         )
                         with self.assertRaises(ValidationError):
                             request_type(itens=[item])
@@ -80,10 +91,18 @@ class DeliveryRequestTests(TestCase):
                 DeliveryParticipantInput(id_pessoa=10, papel_participante="MOTORISTA")
             ],
             motivos=[
-                DeliveryReasonInput(id_motivo_nao_entrega=5, tipo_operacao="ENTREGA", observacao="Entrega 1"),
-                DeliveryReasonInput(id_motivo_nao_entrega=5, tipo_operacao="ENTREGA", observacao="Entrega 2"),
-                DeliveryReasonInput(id_motivo_nao_entrega=5, tipo_operacao="COLETA", observacao="Coleta 1"),
-                DeliveryReasonInput(id_motivo_nao_entrega=5, tipo_operacao="COLETA", observacao="Coleta 2"),
+                DeliveryReasonInput(
+                    id_motivo_nao_entrega=5, tipo_operacao="ENTREGA", observacao="Entrega 1"
+                ),
+                DeliveryReasonInput(
+                    id_motivo_nao_entrega=5, tipo_operacao="ENTREGA", observacao="Entrega 2"
+                ),
+                DeliveryReasonInput(
+                    id_motivo_nao_entrega=5, tipo_operacao="COLETA", observacao="Coleta 1"
+                ),
+                DeliveryReasonInput(
+                    id_motivo_nao_entrega=5, tipo_operacao="COLETA", observacao="Coleta 2"
+                ),
             ],
         )
 
@@ -117,7 +136,10 @@ class DeliveryRequestTests(TestCase):
 
         self.assertEqual(item.tipo_operacao, "ENTREGA")
         self.assertEqual((item.quantidade_realizada, item.quantidade_nao_realizada), (0, 0))
-        self.assertEqual((item.quantidade_coleta_realizada, item.quantidade_coleta_nao_realizada), (1, 2))
+        self.assertEqual(
+            (item.quantidade_coleta_realizada, item.quantidade_coleta_nao_realizada),
+            (1, 2),
+        )
         self.assertEqual([reason.tipo_operacao for reason in item.motivos], ["COLETA", "COLETA"])
 
     def test_item_code_is_preserved_for_revision_lineage(self) -> None:
@@ -302,7 +324,9 @@ class DeliveryHistorySortingTests(TestCase):
                 [date(2026, 11, 10), date(2026, 11, 15), date(2026, 11, 18)],
             )
 
-            created_page = delivery_service.list_drafts(db, ordenacao="criacao_desc", **common_kwargs)
+            created_page = delivery_service.list_drafts(
+                db, ordenacao="criacao_desc", **common_kwargs
+            )
             self.assertEqual(
                 [item.data_final for item in created_page.items],
                 [date(2026, 11, 18), date(2026, 11, 10), date(2026, 11, 15)],

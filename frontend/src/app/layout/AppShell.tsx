@@ -1,3 +1,11 @@
+/**
+ * Layout estrutural comum de todas as páginas autenticadas do Portal.
+ *
+ * Renderiza cabeçalho, identificação da conta e navegação agrupada por setor
+ * (Suporte, Transporte, RH, Relatórios e Administração), filtrando itens pelas
+ * permissões efetivas do usuário e adaptando-se para menu mobile.
+ */
+
 import styles from "./AppShell.module.css";
 import commonStyles from "../../shared/styles/common.module.css";
 import { cx } from "../../shared/styles/classNames";

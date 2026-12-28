@@ -1,10 +1,12 @@
 """Exceções da aplicação e respostas HTTP seguras e consistentes."""
 
 from __future__ import annotations
+
 import logging
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse

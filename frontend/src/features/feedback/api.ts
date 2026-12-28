@@ -1,3 +1,8 @@
+/**
+ * Cliente HTTP de Reclamações e Elogios (`/feedbacks/*`) com prévia/importação CSV,
+ * idempotência na gravação e exportação autenticada.
+ */
+
 import { apiBlob, apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { demoFeedbackApi } from "./demoApi";
 import type {

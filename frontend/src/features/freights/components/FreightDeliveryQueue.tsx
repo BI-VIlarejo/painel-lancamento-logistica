@@ -1,3 +1,8 @@
+/**
+ * Fila interativa de entregas confirmadas ainda pendentes de lançamento de frete,
+ * permitindo pré-preencher a tratativa de frete com um clique.
+ */
+
 import { useEffect, useId, useState } from "react";
 import { freightsApi } from "../api";
 import {

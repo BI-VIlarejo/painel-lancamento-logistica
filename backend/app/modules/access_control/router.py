@@ -2,15 +2,12 @@
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_global_permission
 from app.core.exceptions import PermissionDeniedError
-from app.api.v1.dependencies import (
-    CsrfProtectedAuth,
-    DatabaseSession,
-    require_global_permission,
-)
 from app.modules.access_control import service
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.schemas import (
+    AccessScopeOptions,
     PermissionCreateRequest,
     PermissionSummary,
     PermissionUpdateRequest,
@@ -18,19 +15,18 @@ from app.modules.access_control.schemas import (
     ProfilePermissionRequest,
     ProfileSummary,
     ProfileUpdateRequest,
-    RevocationRequest,
     ResourceCreateRequest,
     ResourceSummary,
     ResourceUpdateRequest,
-    UserScopeGrantRequest,
-    UserScopeGrantResponse,
-    UserAccountCreateRequest,
+    RevocationRequest,
     UserAccountCreated,
+    UserAccountCreateRequest,
     UserAccountIdentityUpdateRequest,
     UserAccountPage,
     UserAccountStatusRequest,
     UserAccountSummary,
-    AccessScopeOptions,
+    UserScopeGrantRequest,
+    UserScopeGrantResponse,
 )
 from app.modules.access_control.service import AuthorizationContext
 
@@ -40,6 +36,7 @@ _admin_access = require_global_permission(PermissionCode.ACCESS_ADMIN)
 def _require_dev_global(
     access: AuthorizationContext = Depends(_admin_access),
 ) -> AuthorizationContext:
+    """Restringe alterações estruturais de perfis/permissões a contas DEV globais."""
     if not any(
         grant.codigo_perfil == "DEV" and grant.tipo_escopo == "GLOBAL"
         for grant in access.grants
@@ -61,6 +58,7 @@ def get_users(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> UserAccountPage:
+    """Lista contas do portal com paginação e filtro por nome/username."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_user_accounts(
         db,
@@ -82,6 +80,7 @@ def create_user(
     response: Response,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> UserAccountCreated:
+    """Provisiona nova conta, senha temporária e concessão inicial na mesma transação."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.create_user_account(
@@ -98,6 +97,7 @@ def reset_user_temporary_password(
     response: Response,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> UserAccountCreated:
+    """Gera nova senha temporária de exibição única e revoga sessões ativas da conta."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.reset_user_temporary_password(
@@ -114,6 +114,7 @@ def update_user(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> UserAccountSummary:
+    """Ativa ou desativa uma conta (desativação revoga sessões imediatamente)."""
     return service.update_user_account_status(
         db,
         id_usuario=id_usuario,
@@ -129,6 +130,7 @@ def update_user_identity(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> UserAccountSummary:
+    """Atualiza nome completo e/ou username da conta com registro na auditoria."""
     return service.update_user_account_identity(
         db,
         id_usuario=id_usuario,
@@ -142,6 +144,7 @@ def get_scope_options(
     response: Response,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> AccessScopeOptions:
+    """Lista setores e localidades disponíveis para conceder escopos a usuários."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_scope_options(db)
 
@@ -152,6 +155,7 @@ def get_profiles(
     access: AuthorizationContext = Depends(_admin_access),
     incluir_inativos: bool = Query(default=False),
 ) -> list[ProfileSummary]:
+    """Lista perfis que o administrador autenticado pode visualizar/conceder."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_profiles(
         db,
@@ -169,6 +173,7 @@ def get_profile_permissions(
     response: Response,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> list[PermissionSummary]:
+    """Retorna as permissões efetivas associadas a um perfil."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_profile_permissions(db, id_perfil=id_perfil)
 
@@ -183,6 +188,7 @@ def create_profile(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> ProfileSummary:
+    """Cria novo perfil de acesso (restrito a contas DEV globais)."""
     return service.create_profile(
         db,
         payload=payload,
@@ -197,6 +203,7 @@ def update_profile(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> ProfileSummary:
+    """Atualiza nome ou status de um perfil (restrito a contas DEV globais)."""
     return service.update_profile(
         db,
         id_perfil=id_perfil,
@@ -211,6 +218,7 @@ def get_resources(
     access: AuthorizationContext = Depends(_admin_access),
     incluir_inativos: bool = Query(default=False),
 ) -> list[ResourceSummary]:
+    """Lista recursos protegidos cadastrados no catálogo RBAC."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_resources(db, include_inactive=incluir_inativos)
 
@@ -225,6 +233,7 @@ def create_resource(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> ResourceSummary:
+    """Cadastra novo recurso RBAC (restrito a contas DEV globais)."""
     return service.create_resource(
         db,
         payload=payload,
@@ -239,6 +248,7 @@ def update_resource(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> ResourceSummary:
+    """Atualiza metadados ou status de um recurso RBAC (restrito a DEV global)."""
     return service.update_resource(
         db,
         id_recurso=id_recurso,
@@ -253,6 +263,7 @@ def get_permissions(
     access: AuthorizationContext = Depends(_admin_access),
     incluir_inativos: bool = Query(default=False),
 ) -> list[PermissionSummary]:
+    """Lista todas as permissões cadastradas no catálogo RBAC."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_permissions(db, include_inactive=incluir_inativos)
 
@@ -267,6 +278,7 @@ def create_permission(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> PermissionSummary:
+    """Cadastra nova permissão ``RECURSO:ACAO`` (restrito a DEV global)."""
     return service.create_permission(
         db,
         payload=payload,
@@ -281,6 +293,7 @@ def update_permission(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> PermissionSummary:
+    """Atualiza descrição ou status de uma permissão (restrito a DEV global)."""
     return service.update_permission(
         db,
         id_permissao=id_permissao,
@@ -298,6 +311,7 @@ def get_user_scopes(
     response: Response,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> list[UserScopeGrantResponse]:
+    """Lista as concessões de perfil e escopo de um usuário."""
     response.headers["Cache-Control"] = "no-store"
     return service.list_user_scope_grants(db, id_usuario=id_usuario)
 
@@ -313,6 +327,7 @@ def create_user_scope(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> UserScopeGrantResponse:
+    """Concede um perfil com escopo específico para uma conta de usuário."""
     return service.grant_user_scope(
         db,
         id_usuario=id_usuario,
@@ -335,6 +350,7 @@ def delete_user_scope(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_admin_access),
 ) -> Response:
+    """Revoga uma concessão de perfil/escopo de um usuário com motivo auditado."""
     service.revoke_user_scope(
         db,
         id_usuario=id_usuario,
@@ -357,6 +373,7 @@ def create_profile_permission(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> PermissionSummary:
+    """Associa uma permissão a um perfil (restrito a contas DEV globais)."""
     return service.grant_profile_permission(
         db,
         id_perfil=id_perfil,
@@ -379,6 +396,7 @@ def delete_profile_permission(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_dev_access),
 ) -> Response:
+    """Remove uma permissão de um perfil com motivo auditado (restrito a DEV global)."""
     service.revoke_profile_permission(
         db,
         id_perfil=id_perfil,

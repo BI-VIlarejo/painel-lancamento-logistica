@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.core.orm import Base
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
-    CHAR,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -19,8 +18,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.orm import Base
+
 
 class Usuario(Base):
+    """Conta local do portal com credencial Argon2id opcional (completa ou ausente)."""
+
     __tablename__ = "op_logistica_usuario"
     __table_args__ = (
         CheckConstraint(

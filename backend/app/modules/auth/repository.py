@@ -1,8 +1,10 @@
 """Consultas de persistência para contas e sessões locais."""
 
 from datetime import datetime
+
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+
 from app.modules.auth.models import Usuario, UsuarioSessao
 
 def get_user_by_username(db: Session, username: str) -> Usuario | None:
@@ -112,6 +114,7 @@ def revoke_session(
 
 
 def get_user_for_update(db: Session, *, id_usuario: int) -> Usuario | None:
+    """Bloqueia a linha do usuário (SELECT FOR UPDATE) durante alterações de credencial."""
     statement = select(Usuario).where(Usuario.id_usuario == id_usuario).with_for_update()
     return db.scalar(statement)
 
@@ -123,6 +126,7 @@ def revoke_other_user_sessions(
     id_sessao_atual: int,
     revogado_em: datetime,
 ) -> None:
+    """Revoga todas as demais sessões ativas do usuário após troca de senha."""
     statement = (
         update(UsuarioSessao)
         .where(
@@ -141,6 +145,7 @@ def revoke_user_sessions(
     id_usuario: int,
     revogado_em: datetime,
 ) -> None:
+    """Revoga todas as sessões ativas do usuário (ex.: desativação ou reset de senha)."""
     statement = (
         update(UsuarioSessao)
         .where(

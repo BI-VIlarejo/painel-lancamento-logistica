@@ -1,3 +1,7 @@
+/**
+ * Simulação local do módulo de Fretes e Pagamentos para uso exclusivo em `VITE_DEMO_MODE=true`.
+ */
+
 import type {
   FreightHistoryFilters,
   FreightHistoryFilterOptions,

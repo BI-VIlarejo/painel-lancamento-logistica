@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript dos cadastros administrativos (lojas, pessoas, motivos e acessos RBAC).
+ */
+
 import type { DeliveryTransportType, NonDeliveryReasonGroup } from "../deliveries/classifications";
 
 export type LocalityAdminItem = {

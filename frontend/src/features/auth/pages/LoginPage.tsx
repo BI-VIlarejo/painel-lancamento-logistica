@@ -1,3 +1,10 @@
+/**
+ * Página de autenticação corporativa (`/login`).
+ *
+ * Valida credenciais contra `/auth/login` (ou demonstração quando `VITE_DEMO_MODE=true`),
+ * sem expor fluxo de auto-cadastro público.
+ */
+
 import styles from "./LoginPage.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";

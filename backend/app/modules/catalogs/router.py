@@ -1,4 +1,4 @@
-"""Endpoints de leitura dos catálogos autorizados para formulários."""
+"""Endpoints de leitura operacional e manutenção administrativa dos catálogos."""
 
 from typing import Literal
 
@@ -11,7 +11,9 @@ from app.api.v1.dependencies import (
     require_permission,
 )
 from app.modules.access_control.catalog import PermissionCode
+from app.modules.access_control.service import AuthorizationContext
 from app.modules.catalogs import admin_service
+from app.modules.catalogs import service
 from app.modules.catalogs.admin_schemas import (
     LocalityAdminItem,
     LocalityCreateRequest,
@@ -24,8 +26,6 @@ from app.modules.catalogs.admin_schemas import (
     ReasonCreateRequest,
     ReasonStatusRequest,
 )
-from app.modules.access_control.service import AuthorizationContext
-from app.modules.catalogs import service
 from app.modules.catalogs.schemas import (
     CatalogPage,
     LocalityCatalogItem,
@@ -61,6 +61,7 @@ def get_sectors(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> CatalogPage[SectorCatalogItem]:
+    """Lista setores ativos visíveis nos escopos do usuário autenticado."""
     _no_store(response)
     return service.list_sectors(db, access=access, limit=limit, offset=offset)
 
@@ -75,6 +76,7 @@ def get_localities(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> CatalogPage[LocalityCatalogItem]:
+    """Lista localidades ativas autorizadas para formulários de Entregas."""
     _no_store(response)
     return service.list_localities(
         db,
@@ -97,6 +99,7 @@ def get_people(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> CatalogPage[PersonCatalogItem]:
+    """Lista motoristas e/ou ajudantes ativos vigentes para seleção em lançamentos."""
     _no_store(response)
     return service.list_people(
         db,
@@ -119,6 +122,7 @@ def get_non_delivery_reasons(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> CatalogPage[NonDeliveryReasonCatalogItem]:
+    """Lista motivos ativos de não entrega/coleta para preenchimento de ocorrências."""
     _no_store(response)
     return service.list_non_delivery_reasons(
         db,
@@ -136,6 +140,7 @@ def get_admin_localities(
     response: Response,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> list[LocalityAdminItem]:
+    """Lista todas as localidades (ativas e inativas) para a tela administrativa."""
     _no_store(response)
     return admin_service.list_localities(db)
 
@@ -151,6 +156,7 @@ def create_locality(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> LocalityAdminItem:
+    """Cadastra nova localidade exigindo cidade e UF e audita a criação."""
     return admin_service.create_locality(
         db,
         payload=payload,
@@ -166,6 +172,7 @@ def update_locality(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> LocalityAdminItem:
+    """Atualiza dados cadastrais de uma localidade mantendo unicidade nome/cidade/UF."""
     return admin_service.update_locality(
         db,
         id_localidade=id_localidade,
@@ -182,6 +189,7 @@ def set_locality_status(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> LocalityAdminItem:
+    """Ativa ou desativa uma localidade preservando referências históricas."""
     return admin_service.set_locality_active(
         db,
         id_localidade=id_localidade,
@@ -196,6 +204,7 @@ def get_admin_people(
     response: Response,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> list[PersonAdminItem]:
+    """Lista a versão mais recente de cada motorista/ajudante para manutenção."""
     _no_store(response)
     return admin_service.list_people(db)
 
@@ -211,6 +220,7 @@ def create_person(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> PersonAdminItem:
+    """Cadastra novo motorista ou ajudante (com modalidade terceirizada e dados fiscais)."""
     return admin_service.create_person(
         db,
         payload=payload,
@@ -226,6 +236,7 @@ def update_person(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> PersonAdminItem:
+    """Atualiza ou versiona o cadastro de uma pessoa preservando lançamentos anteriores."""
     return admin_service.update_person(
         db,
         id_pessoa=id_pessoa,
@@ -242,6 +253,7 @@ def deactivate_person(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> PersonAdminItem:
+    """Ativa ou encerra a vigência de uma pessoa no catálogo operacional."""
     return admin_service.deactivate_person(
         db,
         id_pessoa=id_pessoa,
@@ -256,6 +268,7 @@ def get_admin_reasons(
     response: Response,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> list[ReasonAdminItem]:
+    """Lista a versão vigente de cada motivo de não entrega para administração."""
     _no_store(response)
     return admin_service.list_reasons(db)
 
@@ -271,6 +284,7 @@ def create_reason(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> ReasonAdminItem:
+    """Cadastra novo motivo de não entrega com seu grupo de responsabilidade."""
     return admin_service.create_reason(
         db,
         payload=payload,
@@ -286,6 +300,7 @@ def update_reason(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> ReasonAdminItem:
+    """Atualiza ou versiona a descrição/grupo de um motivo de não entrega."""
     return admin_service.update_reason(
         db,
         id_motivo_nao_entrega=id_motivo_nao_entrega,
@@ -302,6 +317,7 @@ def deactivate_reason(
     auth: CsrfProtectedAuth,
     access: AuthorizationContext = Depends(_catalog_admin_access),
 ) -> ReasonAdminItem:
+    """Ativa ou desativa um motivo de não entrega sem apagar histórico passado."""
     return admin_service.deactivate_reason(
         db,
         id_motivo_nao_entrega=id_motivo_nao_entrega,

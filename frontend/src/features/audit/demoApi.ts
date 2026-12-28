@@ -1,3 +1,7 @@
+/**
+ * Eventos demonstrativos da trilha de auditoria para uso exclusivo em `VITE_DEMO_MODE=true`.
+ */
+
 import type { AuditEventPage, AuditFilters } from "./types";
 
 export const demoAuditApi = {

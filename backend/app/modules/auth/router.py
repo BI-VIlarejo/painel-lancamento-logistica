@@ -5,8 +5,8 @@ import logging
 from fastapi import APIRouter, Request, Response, status
 
 from app.api.v1.dependencies import (
-    CurrentAuth,
     CsrfProtectedAuth,
+    CurrentAuth,
     DatabaseSession,
     validate_csrf_request,
     validate_request_origin,
@@ -17,7 +17,6 @@ from app.core.security import create_csrf_token
 from app.modules.access_control.service import build_me_response
 from app.modules.auth import service
 from app.modules.auth.schemas import (
-    AuthenticatedUser,
     ChangePasswordRequest,
     CsrfTokenResponse,
     LoginRequest,

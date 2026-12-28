@@ -185,6 +185,8 @@ class FeedbackSummary(BaseModel):
 
 
 class DashboardResponse(BaseModel):
+    """Payload consolidado do Painel Gerencial de Entregas (OTIF, séries, motivos e rankings)."""
+
     data_de: date | None
     data_ate: date | None
     id_localidade: int | None
@@ -201,6 +203,8 @@ class DashboardResponse(BaseModel):
 
 
 class DashboardGoalResponse(BaseModel):
+    """Configuração vigente da meta geral do Painel Gerencial e flag de edição."""
+
     indicador: Literal["TAXA_REALIZACAO"] = "TAXA_REALIZACAO"
     valor_percentual: float
     periodicidade: Literal["MENSAL", "TRIMESTRAL", "ANUAL"]
@@ -211,6 +215,8 @@ class DashboardGoalResponse(BaseModel):
 
 
 class DashboardGoalUpdate(BaseModel):
+    """Payload para atualizar percentual, periodicidade e escopo operacional da meta."""
+
     model_config = ConfigDict(extra="forbid")
 
     valor_percentual: Decimal = Field(
@@ -264,6 +270,8 @@ class TransportCityDeliveryItem(BaseModel):
 
 
 class TransportDashboardResponse(BaseModel):
+    """Payload agregado do Painel Gerencial de Transportes (pagamentos, frete %, KM e cidades)."""
+
     data_de: date | None
     data_ate: date | None
     total_fretes: int
@@ -337,6 +345,8 @@ class TransportDetailTotals(BaseModel):
 
 
 class TransportDashboardDetailResponse(BaseModel):
+    """Detalhamento paginado sob demanda por transportadora ou cidade do Painel de Transportes."""
+
     kind: Literal["carrier", "city"]
     key: str
     data_de: date | None

@@ -25,6 +25,7 @@ def avaria_only_pending_filter():
 
 
 def effective_status(freight: Frete) -> tuple[str, str | None]:
+    """Resolve status efetivo e pendência de fretes (inclui compatibilidade histórica)."""
     reason = freight.motivo_pendencia
     source = freight.detalhe_calculo or {}
     if reason and (
@@ -59,9 +60,15 @@ def effective_status(freight: Frete) -> tuple[str, str | None]:
             explanation = (
                 "Para calcular o valor pela tarifa, informe: " + ", ".join(missing) + "."
                 if missing
-                else "Os campos tarifários estão preenchidos; confira a rota, zona ou faixa da tabela antes de calcular."
+                else (
+                    "Os campos tarifários estão preenchidos; confira a rota, zona ou "
+                    "faixa da tabela antes de calcular."
+                )
             )
-            for old in ("Valor do frete bruto ausente na planilha importada.", "Valor do frete bruto ausente."):
+            for old in (
+                "Valor do frete bruto ausente na planilha importada.",
+                "Valor do frete bruto ausente.",
+            ):
                 reason = reason.replace(old, explanation)
         if freight.status_calculo == "PENDENTE_CONFERENCIA" and reason is None:
             return "CALCULADO", None

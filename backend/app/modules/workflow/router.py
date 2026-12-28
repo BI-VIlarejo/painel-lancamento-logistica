@@ -1,2 +1,5 @@
-# Endpoints futuros para correções e cancelamentos auditáveis.
-# A confirmação diária do lançamento é tratada pelo módulo deliveries.
+"""Router reservado para futura extração de endpoints genéricos de workflow.
+
+Os endpoints de correção e cancelamento de lançamentos diários permanecem em
+``app.modules.deliveries.router``.
+"""

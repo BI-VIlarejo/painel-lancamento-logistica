@@ -1,3 +1,8 @@
+/**
+ * Modal de detalhamento interativo aberto ao clicar em indicadores, motivos ou lojas
+ * no Painel Gerencial de Entregas.
+ */
+
 import { useCallback, useLayoutEffect, useRef } from "react";
 import styles from "./DashboardDetailDialog.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";

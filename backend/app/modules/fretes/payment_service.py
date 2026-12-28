@@ -7,27 +7,20 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
-from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.page import PageMargins
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError
-from app.modules.access_control.service import AuthorizationContext
+from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.catalogs.models import Pessoa
 
 from . import repository
-from .models import (
-    Frete,
-    FreteAjusteFinanceiro,
-    FretePagamento,
-    FretePagamentoItem,
-)
+from .models import Frete, FreteAjusteFinanceiro, FretePagamento, FretePagamentoItem
 from .schemas import (
     FreightPaymentAdjustmentCreateRequest,
     FreightPaymentAdjustmentItem,
@@ -1003,7 +996,8 @@ def create_payment_settlements(
             )
             if not ready:
                 raise ConflictError(
-                    f"Resolva os fretes pendentes de conferência de {name} antes de fechar o pagamento."
+                    f"Resolva os fretes pendentes de conferência de {name} "
+                    "antes de fechar o pagamento."
                 )
             assert amount is not None
             linked_payment = active_by_freight.get(freight.id_frete)
@@ -1122,7 +1116,8 @@ def create_payment_settlements(
     except IntegrityError as exc:
         db.rollback()
         raise ConflictError(
-            "Um ou mais fretes já pertencem a outro fechamento ativo. Atualize a tela e tente novamente."
+            "Um ou mais fretes já pertencem a outro fechamento ativo. "
+            "Atualize a tela e tente novamente."
         ) from exc
 
     user_ids = {
@@ -1322,6 +1317,7 @@ def list_payment_adjustments(
     tipo_transporte: PaymentTransportType | None,
     nome_transportador: str | None,
 ) -> list[FreightPaymentAdjustmentItem]:
+    """Lista acréscimos/descontos manuais de pagamento filtrados por período e responsável."""
     if data_de is not None and data_ate is not None and data_de > data_ate:
         raise ConflictError("A data inicial deve ser anterior à data final.")
     rows = repository.list_payment_adjustments(
@@ -1428,7 +1424,8 @@ def delete_payment_adjustment(
         payment = db.get(FretePagamento, row.id_frete_pagamento)
         if payment is not None and payment.status_pagamento != "ESTORNADO":
             raise ConflictError(
-                "Este lançamento já está vinculado a um pagamento fechado. Estorne o pagamento antes de excluí-lo."
+                "Este lançamento já está vinculado a um pagamento fechado. "
+                "Estorne o pagamento antes de excluí-lo."
             )
     row.ativo = False
     row.removido_por = actor_id

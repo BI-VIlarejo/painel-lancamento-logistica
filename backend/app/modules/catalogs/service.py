@@ -7,10 +7,7 @@ from typing import TypeVar
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import (
-    PermissionDeniedError,
-    ServiceUnavailableError,
-)
+from app.core.exceptions import PermissionDeniedError, ServiceUnavailableError
 from app.modules.access_control import service as access_control_service
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.catalogs import repository
@@ -75,6 +72,7 @@ def list_sectors(
     limit: int,
     offset: int,
 ) -> CatalogPage[SectorCatalogItem]:
+    """Lista setores ativos filtrados pelos escopos concedidos ao usuário."""
     scoped_access = access_control_service.require_scope(access)
     allowed_ids = access_control_service.allowed_sector_ids(scoped_access)
     items, total = _run_query(
@@ -100,6 +98,7 @@ def list_localities(
     limit: int,
     offset: int,
 ) -> CatalogPage[LocalityCatalogItem]:
+    """Lista localidades ativas visíveis no escopo efetivo de Entregas do usuário."""
     scoped_access = access_control_service.require_scope(
         access,
         id_setor=id_setor,
@@ -135,6 +134,7 @@ def list_people(
     limit: int,
     offset: int,
 ) -> CatalogPage[PersonCatalogItem]:
+    """Lista motoristas/ajudantes ativos e vigentes autorizados para o contexto."""
     _require_contextual_scope(
         access,
         id_setor=id_setor,
@@ -165,6 +165,7 @@ def list_non_delivery_reasons(
     limit: int,
     offset: int,
 ) -> CatalogPage[NonDeliveryReasonCatalogItem]:
+    """Lista motivos ativos de não entrega/coleta válidos para o contexto informado."""
     _require_contextual_scope(
         access,
         id_setor=id_setor,

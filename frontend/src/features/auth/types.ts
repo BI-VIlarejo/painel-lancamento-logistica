@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript de identidade, escopos efetivos, sessões e login do portal.
+ */
+
 export type AuthenticatedUser = {
   id_usuario: number;
   username: string;

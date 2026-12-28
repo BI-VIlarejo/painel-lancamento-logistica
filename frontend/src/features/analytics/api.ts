@@ -1,3 +1,8 @@
+/**
+ * Cliente HTTP dos Painéis Gerenciais (`/analytics/dashboard`, `/analytics/goal` e
+ * `/analytics/transport*`), com suporte transparente ao modo demonstração.
+ */
+
 import { apiRequest, isDemoMode } from "../../shared/api/apiClient";
 import { demoAnalyticsApi } from "./demoApi";
 import type {

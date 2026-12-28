@@ -1,7 +1,7 @@
 """Integração do fluxo de feedback com SQLite isolado."""
 
-from datetime import date, datetime
 import unittest
+from datetime import date, datetime
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -12,9 +12,9 @@ from sqlalchemy.pool import StaticPool
 from app.core.exceptions import ConflictError
 from app.core.orm import Base
 from app.modules.access_control.service import AuthorizationContext, EffectiveGrant
+from app.modules.analytics.service import get_dashboard
 from app.modules.auth.models import Usuario
 from app.modules.catalogs.models import Localidade, MotivoNaoEntrega, Pessoa, Setor
-from app.modules.analytics.service import get_dashboard
 from app.modules.deliveries.models import (
     EntregaDiaria,
     EntregaMotivo,
@@ -23,13 +23,7 @@ from app.modules.deliveries.models import (
     Lancamento,
     LancamentoRevisao,
 )
-from app.modules.feedback.models import Feedback
-from app.modules.feedback.schemas import FeedbackCreateRequest
-from app.modules.feedback.service import (
-    create_feedback,
-    list_delivery_items,
-    list_feedbacks,
-)
+from app.modules.deliveries.schemas import DeliveryDraftCreateRequest, DeliveryDraftUpdateRequest
 from app.modules.deliveries.service import (
     cancel_confirmed_launch,
     confirm_draft,
@@ -39,7 +33,9 @@ from app.modules.deliveries.service import (
     start_correction_draft,
     update_draft,
 )
-from app.modules.deliveries.schemas import DeliveryDraftCreateRequest, DeliveryDraftUpdateRequest
+from app.modules.feedback.models import Feedback
+from app.modules.feedback.schemas import FeedbackCreateRequest
+from app.modules.feedback.service import create_feedback, list_delivery_items, list_feedbacks
 
 
 class FeedbackServiceTests(unittest.TestCase):
@@ -252,8 +248,18 @@ class FeedbackServiceTests(unittest.TestCase):
             quantidade_coleta_realizada=1, quantidade_coleta_nao_realizada=1,
             participantes=[dict(id_pessoa=4, papel_participante="MOTORISTA")],
             motivos=[
-                dict(id_motivo_nao_entrega=11, tipo_operacao="ENTREGA", codigo_cliente="000123", observacao="Entrega"),
-                dict(id_motivo_nao_entrega=11, tipo_operacao="COLETA", codigo_cliente="000456", observacao="Coleta"),
+                dict(
+                    id_motivo_nao_entrega=11,
+                    tipo_operacao="ENTREGA",
+                    codigo_cliente="000123",
+                    observacao="Entrega",
+                ),
+                dict(
+                    id_motivo_nao_entrega=11,
+                    tipo_operacao="COLETA",
+                    codigo_cliente="000456",
+                    observacao="Coleta",
+                ),
             ],
         )
 
@@ -267,7 +273,11 @@ class FeedbackServiceTests(unittest.TestCase):
         correction = start_correction_draft(self.db, codigo_lancamento=draft.codigo_lancamento,
             justificativa=None, idempotency_key=uuid4(), access=access)
         for detail in (draft, confirmed, correction):
-            self.assertEqual({(reason.tipo_operacao, reason.codigo_cliente) for reason in detail.itens[0].motivos},
+            self.assertEqual(
+                {
+                    (reason.tipo_operacao, reason.codigo_cliente)
+                    for reason in detail.itens[0].motivos
+                },
                              {("ENTREGA", "000123"), ("COLETA", "000456")})
 
     def test_delivery_history_filters_by_reason_group_and_reason(self):
@@ -314,17 +324,24 @@ class FeedbackServiceTests(unittest.TestCase):
         access = self._access(permission="ENTREGAS_DIARIAS:EDITAR_RASCUNHO")
         correction = start_correction_draft(self.db, codigo_lancamento=self.launch_code,
             justificativa=None, idempotency_key=uuid4(), access=access)
-        self.assertTrue(all(reason.codigo_cliente is None for reason in correction.itens[0].motivos))
+        self.assertTrue(
+            all(reason.codigo_cliente is None for reason in correction.itens[0].motivos)
+        )
         with self.assertRaises(ConflictError):
             confirm_draft(self.db, codigo_lancamento=self.launch_code,
                           idempotency_key=uuid4(), access=access)
         item["codigo_item_lancamento"] = correction.itens[0].codigo_item_lancamento
         update_draft(self.db, codigo_lancamento=self.launch_code,
-                     payload=DeliveryDraftUpdateRequest(itens=[item]), idempotency_key=uuid4(), access=access)
+            payload=DeliveryDraftUpdateRequest(itens=[item]),
+            idempotency_key=uuid4(),
+            access=access,
+        )
         confirmed = confirm_draft(self.db, codigo_lancamento=self.launch_code,
                                  idempotency_key=uuid4(), access=access)
         self.assertEqual(confirmed.estado, "ENVIADA")
-        old_reasons = self.db.scalars(select(EntregaMotivo).where(EntregaMotivo.id_entrega_diaria == 9)).all()
+        old_reasons = self.db.scalars(
+            select(EntregaMotivo).where(EntregaMotivo.id_entrega_diaria == 9)
+        ).all()
         self.assertEqual(len(old_reasons), 2)
         self.assertTrue(all(reason.codigo_cliente is None for reason in old_reasons))
 

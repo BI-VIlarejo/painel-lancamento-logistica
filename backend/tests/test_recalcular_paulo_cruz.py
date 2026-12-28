@@ -11,16 +11,13 @@ from freight_support import access, database, payload
 from sqlalchemy import select
 
 from app.modules.fretes import service
-from app.modules.fretes.models import (
-    Frete,
-    FreteEvento,
-    FretePagamento,
-    FretePagamentoItem,
-)
-from scripts.recalcular_paulo_cruz_dezembro import (
-    AUDIT_ORIGIN,
-    recalculate_paulo_cruz_freights,
-)
+from app.modules.fretes.models import Frete, FreteEvento, FretePagamento, FretePagamentoItem
+from scripts.recalcular_paulo_cruz_dezembro import AUDIT_ORIGIN, recalculate_paulo_cruz_freights
+
+
+_DEFAULT_BRUTO = Decimal("950.00")
+_DEFAULT_AVARIA = Decimal("0.00")
+_DEFAULT_NOTA = Decimal("10000.00")
 
 
 def _legacy_paulo_cruz_freight(
@@ -28,9 +25,9 @@ def _legacy_paulo_cruz_freight(
     data_servico: date,
     tipo_caminhao: str | None = "CAMINHAO_3_4",
     carro_apoio: str | None = None,
-    valor_frete_bruto: Decimal | None = Decimal("950.00"),
-    valor_avaria: Decimal = Decimal("0.00"),
-    valor_nota: Decimal | None = Decimal("10000.00"),
+    valor_frete_bruto: Decimal | None = _DEFAULT_BRUTO,
+    valor_avaria: Decimal = _DEFAULT_AVARIA,
+    valor_nota: Decimal | None = _DEFAULT_NOTA,
     manual: bool = False,
     imported: bool = False,
 ) -> Frete:
@@ -109,7 +106,7 @@ class RecalcularPauloCruzDezembroTests(TestCase):
             tipo_caminhao="CAMINHAO_3_4",
             valor_frete_bruto=Decimal("950.00"),
         )
-        # 2. Dezembro normal (3/4 + Saveiro + avaria R$ 50): 1250 -> 1312.50 (líquido 1200 -> 1262.50).
+        # 2. Dezembro (3/4 + Saveiro + avaria R$ 50): 1250 -> 1312.50 (líquido 1200 -> 1262.50).
         dec_support = _legacy_paulo_cruz_freight(
             data_servico=date(2026, 12, 1),
             tipo_caminhao="CAMINHAO_3_4",

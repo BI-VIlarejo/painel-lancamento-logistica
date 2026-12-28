@@ -12,9 +12,11 @@ from math import ceil
 from threading import Lock
 from time import monotonic
 from typing import NoReturn
+
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError, ServiceUnavailableError
 from app.core.security import (
@@ -24,10 +26,10 @@ from app.core.security import (
     hash_session_token,
     verify_password,
 )
+from app.modules.access_control.models import AutorizacaoEvento
 from app.modules.auth import repository
 from app.modules.auth.normalization import normalize_username
 from app.modules.auth.schemas import AuthenticatedUser
-from app.modules.access_control.models import AutorizacaoEvento
 
 logger = logging.getLogger("lancamento.api.auth")
 
@@ -289,7 +291,11 @@ def change_password(
     """Atualiza a credencial e invalida as outras sessões da conta."""
     try:
         user = repository.get_user_for_update(db, id_usuario=id_usuario)
-        if user is None or not user.ativo or not verify_password(senha_atual, user.hash_senha or ""):
+        if (
+            user is None
+            or not user.ativo
+            or not verify_password(senha_atual, user.hash_senha or "")
+        ):
             raise AuthenticationError("A senha atual não confere.")
         try:
             encoded_hash = hash_password(nova_senha)

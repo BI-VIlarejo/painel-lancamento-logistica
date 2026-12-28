@@ -1,20 +1,14 @@
 """Consultas de persistência de rascunhos e histórico de Entregas."""
 
 from datetime import date, datetime
-from typing import Any, TypeAlias
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, exists, false, func, not_, or_, select, true
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.modules.access_control.models import AutorizacaoEvento
-from app.modules.catalogs.models import (
-    Localidade,
-    MotivoNaoEntrega,
-    Pessoa,
-    Setor,
-)
+from app.modules.catalogs.models import Localidade, MotivoNaoEntrega, Pessoa, Setor
 from app.modules.deliveries.models import (
     EntregaDiaria,
     EntregaMotivo,
@@ -25,8 +19,8 @@ from app.modules.deliveries.models import (
     LancamentoRevisao,
 )
 
-ScopePair: TypeAlias = tuple[int | None, int | None]
-LaunchRevisionRow: TypeAlias = tuple[Lancamento, LancamentoRevisao, Setor]
+type ScopePair = tuple[int | None, int | None]
+type LaunchRevisionRow = tuple[Lancamento, LancamentoRevisao, Setor]
 
 
 def get_active_sector(db: Session, *, id_setor: int) -> Setor | None:

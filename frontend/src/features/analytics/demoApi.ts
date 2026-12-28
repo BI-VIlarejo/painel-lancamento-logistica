@@ -1,3 +1,7 @@
+/**
+ * Agregação local fictícia dos indicadores gerenciais para uso em `VITE_DEMO_MODE=true`.
+ */
+
 import { demoApi } from "../deliveries/demoApi";
 import { demoFeedbackApi } from "../feedback/demoApi";
 import { demoAdministrationApi } from "../administration/demoApi";

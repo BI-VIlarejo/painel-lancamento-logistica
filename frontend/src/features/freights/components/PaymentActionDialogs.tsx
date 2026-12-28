@@ -1,3 +1,8 @@
+/**
+ * Modais de ações financeiras de Pagamentos de Transporte: fechamento/baixa de lote,
+ * registro de nota fiscal, lançamento de acréscimos/descontos e estorno auditado.
+ */
+
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { formatMoney, formatShortDate, localDateValue } from "../format";

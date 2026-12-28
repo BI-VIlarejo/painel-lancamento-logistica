@@ -1,9 +1,11 @@
 """Logging básico e contexto de request para a API."""
 
 from __future__ import annotations
+
 import logging
 from time import perf_counter
 from uuid import uuid4
+
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 def configure_logging() -> None:

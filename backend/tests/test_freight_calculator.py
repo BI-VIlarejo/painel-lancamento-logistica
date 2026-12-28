@@ -32,7 +32,13 @@ class FreightCalculatorTests(TestCase):
         self.assertEqual(result.detalhe["parametros"]["percentual_nota"], "0.0117")
 
     def test_cabo_frio_table_covers_three_cities(self):
-        for city in ("Cabo Frio", "Armação dos Búzios", "Armação de Búzios", "Búzios", "São Pedro da Aldeia"):
+        for city in (
+            "Cabo Frio",
+            "Armação dos Búzios",
+            "Armação de Búzios",
+            "Búzios",
+            "São Pedro da Aldeia",
+        ):
             with self.subTest(city=city):
                 result = calculate_freight(payload(rota_cidade=city))
                 self.assertEqual(result.detalhe["aba_tarifa"], "CF")
@@ -72,7 +78,11 @@ class FreightCalculatorTests(TestCase):
                     self.assertEqual(result.valor_frete_bruto, Decimal(expected))
 
     def test_paulo_cruz_support_vehicle_is_added_to_truck_freight(self):
-        for support, gross, addition in ((None, "950.00", "0.00"), ("SAVEIRO", "1250.00", "300.00"), ("KIA_BONGO", "1450.00", "500.00")):
+        for support, gross, addition in (
+            (None, "950.00", "0.00"),
+            ("SAVEIRO", "1250.00", "300.00"),
+            ("KIA_BONGO", "1450.00", "500.00"),
+        ):
             with self.subTest(support=support):
                 result = calculate_freight(payload(
                     tipo_transporte="TRANSPORTADORA", nome_transportador="Paulo Cruz",
@@ -177,7 +187,14 @@ class FreightCalculatorTests(TestCase):
         )
         self.assertEqual(
             [zone["codigo"] for zone in regions[0]["subzonas"]],
-            ["ZONA_OESTE_1", "ZONA_OESTE_2", "ZONA_SUL", "BAIXADA_FLUMINENSE", "ZONA_NORTE_1", "ZONA_NORTE_2"],
+            [
+                "ZONA_OESTE_1",
+                "ZONA_OESTE_2",
+                "ZONA_SUL",
+                "BAIXADA_FLUMINENSE",
+                "ZONA_NORTE_1",
+                "ZONA_NORTE_2",
+            ],
         )
         self.assertEqual(
             [zone["codigo"] for zone in regions[1]["subzonas"]],

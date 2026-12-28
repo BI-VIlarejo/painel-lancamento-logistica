@@ -1,9 +1,8 @@
 """Contratos públicos da autorização e administração de concessões."""
 
+import re
 from datetime import datetime
 from typing import Literal
-
-import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 

@@ -50,7 +50,7 @@ _OTHER_SAFE_FIELDS = {
 def _as_display_value(value: object) -> str | None:
     if value is None:
         return None
-    if isinstance(value, (str, int, float, bool)):
+    if isinstance(value, str | int | float | bool):
         return str(value)
     return None
 

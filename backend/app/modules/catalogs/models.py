@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from app.core.orm import Base
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
-    CHAR,
     CheckConstraint,
     Date,
     DateTime,
@@ -19,8 +18,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.orm import Base
+
 
 class Setor(Base):
+    """Setor organizacional para segmentação de escopos e recursos (SUPORTE, TRANSPORTE, RH)."""
+
     __tablename__ = "op_logistica_setor"
 
     id_setor: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -32,6 +35,8 @@ class Setor(Base):
 
 
 class Localidade(Base):
+    """Loja, CD ou unidade operacional com unicidade por nome, cidade e UF."""
+
     __tablename__ = "op_logistica_localidade"
     __table_args__ = (
         Index(
@@ -58,6 +63,8 @@ class Localidade(Base):
 
 
 class Pessoa(Base):
+    """Cadastro versionado de motoristas e ajudantes (modalidade terceirizada e dados fiscais)."""
+
     __tablename__ = "op_logistica_pessoa"
     __table_args__ = (
         Index(
@@ -131,7 +138,9 @@ class Pessoa(Base):
     tipo_funcao: Mapped[str] = mapped_column(String(24), nullable=False)
     tipo_transporte_entrega: Mapped[str | None] = mapped_column(String(20), nullable=True)
     modalidade_terceirizada: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    codigo_transportadora_independente: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    codigo_transportadora_independente: Mapped[str | None] = mapped_column(
+        String(24), nullable=True
+    )
     documento_fiscal: Mapped[str | None] = mapped_column(String(32), nullable=True)
     chave_pix: Mapped[str | None] = mapped_column(String(160), nullable=True)
     exige_nota_fiscal: Mapped[bool] = mapped_column(
@@ -153,6 +162,8 @@ class Pessoa(Base):
 
 
 class MotivoNaoEntrega(Base):
+    """Catálogo versionado de motivos de não entrega/coleta agrupados por responsabilidade."""
+
     __tablename__ = "op_logistica_motivo_nao_entrega"
     __table_args__ = (
         Index(

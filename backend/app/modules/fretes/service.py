@@ -11,7 +11,6 @@ from hashlib import sha256
 from io import BytesIO
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
-from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -32,13 +31,6 @@ from app.modules.catalogs.models import Localidade, Pessoa
 from . import payment_service, repository
 from .calculator import FreightCalculation, calculate_freight
 from .models import Frete, FreteEvento
-from .status import effective_status
-from .tariff_catalog import (
-    normalize_label,
-    paulo_cruz_schedule_for_date,
-    tariff_data,
-    tariff_options,
-)
 from .schemas import (
     FreightAggregateDriverOption,
     FreightCarrierDriverOption,
@@ -47,7 +39,6 @@ from .schemas import (
     FreightDeliveryQueuePage,
     FreightDeliveryQueueSort,
     FreightDeliverySummary,
-    HistoricalFreightEditDriverOption,
     FreightHistoryDriverOption,
     FreightHistoryFilterOptions,
     FreightInput,
@@ -56,7 +47,6 @@ from .schemas import (
     FreightPaymentAdjustmentItem,
     FreightPaymentInvoiceUpdateRequest,
     FreightPaymentOptions,
-    FreightPaymentPending,
     FreightPaymentPendingSummary,
     FreightPaymentReport,
     FreightPaymentSettlementCreateRequest,
@@ -67,6 +57,7 @@ from .schemas import (
     FreightQuoteResponse,
     FreightResponse,
     FreightStatus,
+    HistoricalFreightEditDriverOption,
     HistoricalFreightEditInput,
     HistoricalFreightImportItem,
     HistoricalFreightImportRequest,
@@ -77,6 +68,8 @@ from .schemas import (
     TransportType,
     TruckType,
 )
+from .status import effective_status
+from .tariff_catalog import normalize_label, paulo_cruz_schedule_for_date, tariff_options
 
 
 def _utc_now() -> datetime:
@@ -254,7 +247,11 @@ def _route_keys_one_typo_apart(left: str, right: str) -> bool:
     if min(len(left), len(right)) < 6 or abs(len(left) - len(right)) > 1:
         return False
     if len(left) == len(right):
-        differences = [index for index, pair in enumerate(zip(left, right, strict=True)) if pair[0] != pair[1]]
+        differences = [
+            index
+            for index, pair in enumerate(zip(left, right, strict=True))
+            if pair[0] != pair[1]
+        ]
         return (
             len(differences) == 1
             or (
@@ -328,7 +325,11 @@ def _build_historical_route_indexes(
                 _add_route_alias(locality_index, "SERRA", canonical)
 
     for locality in localities:
-        canonical = locality.cidade.strip() if locality.cidade and locality.cidade.strip() else locality.nome_localidade.strip()
+        canonical = (
+            locality.cidade.strip()
+            if locality.cidade and locality.cidade.strip()
+            else locality.nome_localidade.strip()
+        )
         _add_route_alias(locality_index, locality.nome_localidade, canonical)
         _add_route_alias(locality_index, locality.cidade, canonical)
         _add_route_alias(locality_index, locality.codigo_localidade, canonical)
@@ -673,7 +674,8 @@ def _historical_payment_warning(freight: Frete) -> FreightPaymentWarning | None:
     if freight.valor_frete_bruto is None and freight.valor_frete_pago is not None:
         message = (
             "O líquido informado na planilha será usado no pagamento. O frete bruto e os dados "
-            "tarifários listados não estão disponíveis para conferência ou recálculo; este aviso não bloqueia a exportação."
+            "tarifários listados não estão disponíveis para conferência ou recálculo; "
+            "este aviso não bloqueia a exportação."
         )
     else:
         message = (
@@ -755,7 +757,7 @@ def _applied_support_vehicle_price(detalhe_calculo: dict[str, object]) -> Decima
         return Decimal("0.00")
     try:
         return Decimal(str(raw)).quantize(Decimal("0.01"))
-    except (InvalidOperation, ValueError):
+    except InvalidOperation, ValueError:
         return Decimal("0.00")
 
 
@@ -892,7 +894,14 @@ def _prepare_freight_payload(
             "O motorista não está ativo como agregado classificado na data do serviço."
         )
 
-    route, cities, deliveries, damages, delivery_rows, weight = repository.get_driver_delivery_summary(
+    (
+        route,
+        cities,
+        deliveries,
+        damages,
+        delivery_rows,
+        weight,
+    ) = repository.get_driver_delivery_summary(
         db,
         id_motorista=driver_id,
         data_servico=payload.data_servico,
@@ -901,7 +910,8 @@ def _prepare_freight_payload(
     effective_weight = payload.peso_kg
     if require_delivery_data and effective_weight <= 0:
         raise ConflictError(
-            "O peso total não foi informado nas Entregas; informe um peso maior que zero no lançamento do frete."
+            "O peso total não foi informado nas Entregas; "
+            "informe um peso maior que zero no lançamento do frete."
         )
     prepared = payload.model_copy(
         update={
@@ -1069,7 +1079,9 @@ def get_historical_freight_edit_drivers(
                     nome_motorista=driver.nome_exibicao,
                     tipo_transporte="TRANSPORTADORA" if is_carrier else "AGREGADO",
                     codigo_transportadora=(carrier_code if is_carrier else None),
-                    nome_transportadora=(carrier_names.get(carrier_code or "") if is_carrier else None),
+                    nome_transportadora=(
+                        carrier_names.get(carrier_code or "") if is_carrier else None
+                    ),
                 )
             )
         return options
@@ -1096,7 +1108,14 @@ def get_delivery_summary(
         )
         if driver is None:
             raise NotFoundError("O motorista não está cadastrado e vigente na data do serviço.")
-        route, cities, deliveries, damages, delivery_rows, weight = repository.get_driver_delivery_summary(
+        (
+            route,
+            cities,
+            deliveries,
+            damages,
+            delivery_rows,
+            weight,
+        ) = repository.get_driver_delivery_summary(
             db,
             id_motorista=id_motorista,
             data_servico=data_servico,
@@ -1254,14 +1273,20 @@ def list_pending_delivery_freights(
             delivery_set.add(delivery_id)
             if city:
                 bucket["cities"].add(str(city).strip())  # type: ignore[union-attr]
-            bucket["delivered"] = int(bucket["delivered"]) + int(delivered_qty or 0)  # type: ignore[arg-type]
-            bucket["undelivered"] = int(bucket["undelivered"]) + int(undelivered_qty or 0)  # type: ignore[arg-type]
+            bucket["delivered"] = (
+                int(bucket["delivered"]) + int(delivered_qty or 0)  # type: ignore[arg-type]
+            )
+            bucket["undelivered"] = (
+                int(bucket["undelivered"]) + int(undelivered_qty or 0)  # type: ignore[arg-type]
+            )
             if weight_kg is None:
                 bucket["missing_weight"] = True
             else:
                 bucket["weights"].append(Decimal(weight_kg))  # type: ignore[union-attr]
             latest_at = bucket["latest_at"]
-            if confirmed_at is not None and (latest_at is None or confirmed_at > latest_at):  # type: ignore[operator]
+            if confirmed_at is not None and (
+                latest_at is None or confirmed_at > latest_at  # type: ignore[operator]
+            ):
                 bucket["latest_at"] = confirmed_at
 
         normalized_search = normalize_label(busca) if busca and busca.strip() else ""
@@ -1315,7 +1340,8 @@ def list_pending_delivery_freights(
             if normalized_search:
                 region_keywords = "Rio de Janeiro RJ" if carrier_code == "JUST_IN_TIME" else ""
                 searchable = normalize_label(
-                    f"{driver_name} {carrier_name or ''} {route} {' '.join(cities)} {region_keywords}"
+                    f"{driver_name} {carrier_name or ''} {route} "
+                    f"{' '.join(cities)} {region_keywords}"
                 )
                 if normalized_search not in searchable:
                     continue
@@ -1356,7 +1382,9 @@ def list_pending_delivery_freights(
                     quantidade_avarias=damages,
                     quantidade_registros=len(delivery_ids_in_bucket),
                     peso_total_kg=total_weight,
-                    peso_completo=not missing_weight and total_weight is not None and total_weight > 0,
+                    peso_completo=(
+                        not missing_weight and total_weight is not None and total_weight > 0
+                    ),
                     status_lancamento=launch_status,
                     quantidade_fretes_lancados=len(linked_freights),
                     codigo_frete_principal=(
@@ -1573,7 +1601,9 @@ def import_historical_freights(
             for component in _person_name_components(driver.nome_exibicao):
                 drivers_by_name_component.setdefault(component, []).append(driver)
             if driver.codigo_transportadora_independente in {"JUST_IN_TIME", "PAULO_CRUZ"}:
-                drivers_by_carrier.setdefault(driver.codigo_transportadora_independente, []).append(driver)
+                drivers_by_carrier.setdefault(
+                    driver.codigo_transportadora_independente, []
+                ).append(driver)
         tariff_route_index, locality_route_index = _build_historical_route_indexes(
             repository.list_localities_for_freight_import(db)
         )
@@ -1678,7 +1708,9 @@ def import_historical_freights(
                 tariff_route_index,
                 locality_route_index,
             )
-            route_value = route_match.value if route_match.status == "VINCULADA" else item.rota_cidade
+            route_value = (
+                route_match.value if route_match.status == "VINCULADA" else item.rota_cidade
+            )
             if match.status == "VINCULADO":
                 if transport_fields["tipo_transporte"] == "TRANSPORTADORA":
                     matched_carriers += 1
@@ -1693,20 +1725,24 @@ def import_historical_freights(
             if match.status == "AMBIGUO":
                 if match.carrier_code is not None:
                     pending_reasons.append(
-                        "A transportadora foi identificada, mas há mais de um motorista possível no cadastro."
+                        "A transportadora foi identificada, "
+                    "mas há mais de um motorista possível no cadastro."
                     )
                 else:
                     pending_reasons.append(
-                        "Há mais de um motorista com esse nome no cadastro; o vínculo precisa de conferência."
+                        "Há mais de um motorista com esse nome no cadastro; "
+                    "o vínculo precisa de conferência."
                     )
             elif match.status != "VINCULADO":
                 if match.carrier_code is not None:
                     pending_reasons.append(
-                        "A transportadora foi identificada, mas o motorista não foi encontrado no cadastro."
+                        "A transportadora foi identificada, "
+                    "mas o motorista não foi encontrado no cadastro."
                     )
                 else:
                     pending_reasons.append(
-                        "Responsável não encontrado no cadastro de agregados ou transportadoras independentes."
+                        "Responsável não encontrado no cadastro de agregados "
+                    "ou transportadoras independentes."
                     )
             pending_reason = " ".join(pending_reasons) or None
             status_calculation = (
@@ -1735,9 +1771,15 @@ def import_historical_freights(
                 "vinculo_responsavel_status": match.status,
                 "vinculo_responsavel_criterio": match.basis,
                 "vinculo_responsavel_correspondencia": match.name_match_type,
-                "vinculo_responsavel_id_pessoa": matched_driver.id_pessoa if matched_driver else None,
-                "vinculo_responsavel_nome_cadastrado": matched_driver.nome_exibicao if matched_driver else None,
-                "vinculo_responsavel_modalidade": matched_driver.modalidade_terceirizada if matched_driver else None,
+                "vinculo_responsavel_id_pessoa": (
+                    matched_driver.id_pessoa if matched_driver else None
+                ),
+                "vinculo_responsavel_nome_cadastrado": (
+                    matched_driver.nome_exibicao if matched_driver else None
+                ),
+                "vinculo_responsavel_modalidade": (
+                    matched_driver.modalidade_terceirizada if matched_driver else None
+                ),
                 "vinculo_responsavel_transportadora": (
                     matched_driver.codigo_transportadora_independente
                     if matched_driver
@@ -1753,12 +1795,17 @@ def import_historical_freights(
                 ),
                 "rota_cidade_status": route_match.status,
                 "rota_cidade_criterio": route_match.basis,
-                "rota_cidade_cadastrada": route_value if route_match.status == "VINCULADA" else None,
+                "rota_cidade_cadastrada": (
+                    route_value if route_match.status == "VINCULADA" else None
+                ),
                 "campos_nao_informados": [
                     label
                     for label, value in (
                         ("transportador", item.nome_transportador),
-                        ("rota_cidade", _historical_source_text(item, "rota_cidade", item.rota_cidade)),
+                        (
+                            "rota_cidade",
+                            _historical_source_text(item, "rota_cidade", item.rota_cidade),
+                        ),
                         ("quantidade_entregas", item.quantidade_entregas),
                         ("peso_kg", item.peso_kg),
                         ("valor_nota", item.valor_nota),
@@ -1774,9 +1821,13 @@ def import_historical_freights(
                 ],
                 "quantidade_avarias_informada": False,
                 "responsavel_vinculado_ao_cadastro": match.status == "VINCULADO",
-                "valor_frete_bruto_planilha": _historical_source_text(item, "valor_frete_bruto", gross),
+                "valor_frete_bruto_planilha": _historical_source_text(
+                    item, "valor_frete_bruto", gross
+                ),
                 "valor_avaria_planilha": _historical_source_text(item, "valor_avaria", damage),
-                "valor_frete_pago_planilha": _historical_source_text(item, "valor_frete_pago", item.valor_frete_pago),
+                "valor_frete_pago_planilha": _historical_source_text(
+                    item, "valor_frete_pago", item.valor_frete_pago
+                ),
                 "valor_frete_pago_importado": str(paid) if paid is not None else None,
                 "percentual_frete_planilha": _historical_source_text(
                     item,
@@ -1811,7 +1862,8 @@ def import_historical_freights(
                 source_matches = existing_by_source.get(source_key, [])
                 if len(source_matches) > 1:
                     raise ConflictError(
-                        f"A linha {item.linha_planilha} aparece mais de uma vez no histórico da importação."
+                        f"A linha {item.linha_planilha} aparece mais de uma vez "
+                        "no histórico da importação."
                     )
                 previous = source_matches[0] if source_matches else None
             if previous is not None:
@@ -1843,10 +1895,15 @@ def import_historical_freights(
                         and route_match.status in {"VINCULADA", "NAO_INFORMADA"}
                     )
                 )
-                if previous_import.get("fingerprint") == row_fingerprint and not resolution_improved:
+                if (
+                    previous_import.get("fingerprint") == row_fingerprint
+                    and not resolution_improved
+                ):
                     already_exists += 1
                     continue
-                can_complete_missing_gross = previous.valor_frete_bruto is None and gross is not None
+                can_complete_missing_gross = (
+                    previous.valor_frete_bruto is None and gross is not None
+                )
                 if previous.status_calculo != "PENDENTE_CONFERENCIA" or not (
                     can_complete_missing_gross or resolution_improved
                 ):
@@ -1958,13 +2015,14 @@ def import_historical_freights(
             vinculados_transportadoras=matched_carriers,
             sem_vinculo=unmatched,
         )
-    except (ConflictError, PermissionDeniedError, NotFoundError):
+    except ConflictError, PermissionDeniedError, NotFoundError:
         db.rollback()
         raise
     except IntegrityError as exc:
         db.rollback()
         raise ConflictError(
-            "O banco recusou a importação. Confira se a migration de Fretes está aplicada e se a planilha já foi importada."
+            "O banco recusou a importação. Confira se a migration de Fretes está aplicada "
+            "e se a planilha já foi importada."
         ) from exc
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -2207,7 +2265,9 @@ def update_historical_freight(
             for component in _person_name_components(driver.nome_exibicao):
                 drivers_by_name_component.setdefault(component, []).append(driver)
             if driver.codigo_transportadora_independente in {"JUST_IN_TIME", "PAULO_CRUZ"}:
-                drivers_by_carrier.setdefault(driver.codigo_transportadora_independente, []).append(driver)
+                drivers_by_carrier.setdefault(
+                    driver.codigo_transportadora_independente, []
+                ).append(driver)
 
         if payload.id_motorista_selecionado is not None:
             selected_driver = repository.get_historical_freight_driver_at_date(
@@ -2393,7 +2453,9 @@ def update_historical_freight(
                     data_servico=payload.data_servico,
                     tipo_transporte="TRANSPORTADORA",
                     nome_transportador=str(transport_fields["nome_transportador"]),
-                    id_motorista_transportadora=int(transport_fields["id_motorista_transportadora"]),
+                    id_motorista_transportadora=int(
+                        transport_fields["id_motorista_transportadora"]
+                    ),
                     codigo_fonte_tarifa="JUST_IN_TIME",
                     rota_cidade=route_value or payload.rota_cidade or "JUST IN TIME",
                     km_inicial=None,
@@ -2415,7 +2477,9 @@ def update_historical_freight(
                     data_servico=payload.data_servico,
                     tipo_transporte="TRANSPORTADORA",
                     nome_transportador=str(transport_fields["nome_transportador"]),
-                    id_motorista_transportadora=int(transport_fields["id_motorista_transportadora"]),
+                    id_motorista_transportadora=int(
+                        transport_fields["id_motorista_transportadora"]
+                    ),
                     codigo_fonte_tarifa="PAULO_CRUZ",
                     rota_cidade=route_value or payload.rota_cidade or "Paulo Cruz",
                     km_inicial=None,
@@ -2431,7 +2495,9 @@ def update_historical_freight(
             if calculation_input is not None:
                 result = calculate_freight(calculation_input)
                 if result.status == "CALCULADO" and result.valor_frete_bruto is not None:
-                    payload = payload.model_copy(update={"valor_frete_bruto": result.valor_frete_bruto})
+                    payload = payload.model_copy(
+                        update={"valor_frete_bruto": result.valor_frete_bruto}
+                    )
                     historical_calculation = result.detalhe
 
         paid = payload.valor_frete_pago
@@ -2453,20 +2519,24 @@ def update_historical_freight(
         if match.status == "AMBIGUO":
             if match.carrier_code is not None:
                 pending_reasons.append(
-                    "A transportadora foi identificada, mas há mais de um motorista possível no cadastro."
+                    "A transportadora foi identificada, "
+                    "mas há mais de um motorista possível no cadastro."
                 )
             else:
                 pending_reasons.append(
-                    "Há mais de um motorista com esse nome no cadastro; o vínculo precisa de conferência."
+                    "Há mais de um motorista com esse nome no cadastro; "
+                    "o vínculo precisa de conferência."
                 )
         elif match.status != "VINCULADO":
             if match.carrier_code is not None:
                 pending_reasons.append(
-                    "A transportadora foi identificada, mas o motorista não foi encontrado no cadastro."
+                    "A transportadora foi identificada, "
+                    "mas o motorista não foi encontrado no cadastro."
                 )
             else:
                 pending_reasons.append(
-                    "Responsável não encontrado no cadastro de agregados ou transportadoras independentes."
+                    "Responsável não encontrado no cadastro de agregados "
+                    "ou transportadoras independentes."
                 )
         pending_reason = " ".join(pending_reasons) or None
         status_calculation = (
@@ -2641,12 +2711,14 @@ def update_historical_freight(
         db.commit()
         db.refresh(freight)
         return _freight_response(freight)
-    except (ConflictError, PermissionDeniedError, NotFoundError):
+    except ConflictError, PermissionDeniedError, NotFoundError:
         db.rollback()
         raise
     except IntegrityError as exc:
         db.rollback()
-        raise ConflictError("A edição do frete histórico conflita com os dados cadastrados.") from exc
+        raise ConflictError(
+            "A edição do frete histórico conflita com os dados cadastrados."
+        ) from exc
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
 
@@ -2840,7 +2912,7 @@ def get_freight_history_filter_options(
             rotas=sorted(routes, key=normalize_label),
             possui_sem_motorista=has_unlinked,
         )
-    except (ConflictError, PermissionDeniedError, NotFoundError):
+    except ConflictError, PermissionDeniedError, NotFoundError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -2894,7 +2966,7 @@ def export_freight_history(
             db,
             freight_ids=[freight.id_frete for freight in records],
         )
-    except (ConflictError, PermissionDeniedError, NotFoundError):
+    except ConflictError, PermissionDeniedError, NotFoundError:
         raise
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
@@ -2985,7 +3057,8 @@ def export_freight_history(
         cell.border = header_border
     worksheet.row_dimensions[3].height = 34
     worksheet.freeze_panes = "A4"
-    worksheet.auto_filter.ref = f"A3:{worksheet.cell(row=3, column=len(headers)).coordinate}{max(3, len(records) + 3)}"
+    last_col_coord = worksheet.cell(row=3, column=len(headers)).coordinate
+    worksheet.auto_filter.ref = f"A3:{last_col_coord}{max(3, len(records) + 3)}"
 
     widths = (
         13, 22, 24, 25, 24, 11, 12, 16, 14, 16, 16, 17, 16, 21,
@@ -2993,7 +3066,8 @@ def export_freight_history(
         18, 24, 32,
     )
     for column, width in enumerate(widths, start=1):
-        worksheet.column_dimensions[worksheet.cell(row=3, column=column).column_letter].width = width
+        col_letter = worksheet.cell(row=3, column=column).column_letter
+        worksheet.column_dimensions[col_letter].width = width
 
     currency_columns = {8, 10, 11, 13}
     decimal_columns = {7, 22, 23, 24}
@@ -3437,6 +3511,7 @@ def update_payment_settlement_status(
     codigo_pagamento: UUID,
     payload: FreightPaymentSettlementStatusRequest,
 ) -> FreightPaymentSettlementSummary:
+    """Atualiza o status de um fechamento de pagamento (ex.: pago/estornado) validando escopo."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.update_payment_settlement_status(
@@ -3459,6 +3534,7 @@ def update_payment_settlement_invoice(
     codigo_pagamento: UUID,
     payload: FreightPaymentInvoiceUpdateRequest,
 ) -> FreightPaymentSettlementSummary:
+    """Registra ou atualiza o número da nota fiscal vinculada a um fechamento de frete."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.update_payment_settlement_invoice(
@@ -3486,6 +3562,7 @@ def list_payment_settlements(
     limit: int = 50,
     offset: int = 0,
 ) -> FreightPaymentSettlementPage:
+    """Lista fechamentos financeiros de fretes paginados no setor Transporte."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.list_payment_settlements(
@@ -3517,6 +3594,7 @@ def list_payment_adjustments(
     tipo_transporte: PaymentTransportType | None = None,
     nome_transportador: str | None = None,
 ) -> list[FreightPaymentAdjustmentItem]:
+    """Lista ajustes financeiros manuais vinculados a pagamentos do setor Transporte."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.list_payment_adjustments(
@@ -3539,6 +3617,7 @@ def create_payment_adjustments(
     access: AuthorizationContext,
     payload: FreightPaymentAdjustmentCreateRequest,
 ) -> list[FreightPaymentAdjustmentItem]:
+    """Lança acréscimos ou descontos manuais auditados para um responsável de pagamento."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.create_payment_adjustments(
@@ -3559,6 +3638,7 @@ def delete_payment_adjustment(
     access: AuthorizationContext,
     codigo_ajuste: UUID,
 ) -> None:
+    """Remove um ajuste manual ainda não liquidado preservando auditoria."""
     try:
         sector_id = _transport_access(db, access)
         payment_service.delete_payment_adjustment(
@@ -3578,6 +3658,7 @@ def get_pending_payment_summary(
     *,
     access: AuthorizationContext,
 ) -> FreightPaymentPendingSummary:
+    """Consolida o resumo de fretes ainda em aberto aguardando fechamento financeiro."""
     try:
         sector_id = _transport_access(db, access)
         return payment_service.get_pending_payment_summary(

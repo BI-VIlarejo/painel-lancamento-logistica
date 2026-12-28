@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript dos Painéis Gerenciais de Entregas (OTIF/Meta), Pessoas e Transportes.
+ */
+
 import type { FreightResponse } from "../freights/types";
 
 export type DashboardFilters = {

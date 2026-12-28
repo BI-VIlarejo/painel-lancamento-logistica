@@ -1,3 +1,8 @@
+/**
+ * Formulário operacional de cálculo, cotação em tempo real e gravação de Fretes
+ * (Agregados CD, Paulo Cruz e Just In Time) com rascunho em sessão e idempotência.
+ */
+
 import { useAuth } from "../../../app/providers";
 import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../../../shared/drafts/sessionDraft";
 import { useEffect, useId, useRef, useState } from "react";

@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from app.core.orm import Base
 from app.modules.access_control.models import AutorizacaoEvento
 from app.modules.audit.repository import list_events
+from app.modules.auth.models import Usuario
 from app.modules.deliveries.models import LancamentoEvento
 from app.modules.feedback.models import Feedback
-from app.modules.auth.models import Usuario
 
 
 class AuditRepositoryTests(TestCase):

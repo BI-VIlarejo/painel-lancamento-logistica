@@ -1,3 +1,7 @@
+/**
+ * Geração de planilha Excel (`.xlsx`) do histórico consolidado de Fretes via ExcelJS.
+ */
+
 import { Workbook } from "exceljs";
 import { parseUtcTimestamp } from "../../shared/dateTime";
 import type { CellValue } from "exceljs";

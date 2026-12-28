@@ -5,7 +5,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 
-from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, RequestId, require_permission
+from app.api.v1.dependencies import (
+    CsrfProtectedAuth,
+    DatabaseSession,
+    RequestId,
+    require_permission,
+)
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 from app.modules.analytics import service, transport_service
@@ -33,6 +38,7 @@ def get_dashboard(
     id_localidade: int | None = Query(default=None, ge=1),
     tipo_transporte_entrega: Literal["PROPRIA", "TERCEIRIZADA"] | None = None,
 ) -> DashboardResponse:
+    """Retorna os KPIs, tendência OTIF, motivos, equipes e ranking do Painel Gerencial."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.get_dashboard(
@@ -52,6 +58,7 @@ def get_goal(
     response: Response,
     access: AuthorizationContext = Depends(_dashboard_access),
 ) -> DashboardGoalResponse:
+    """Consulta a meta vigente do Painel Gerencial e informa se o usuário pode editá-la."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.get_dashboard_goal(db, access=access)
@@ -65,6 +72,7 @@ def update_goal(
     response: Response,
     access: AuthorizationContext = Depends(_dashboard_access),
 ) -> DashboardGoalResponse:
+    """Atualiza a meta do Painel Gerencial com trilha de auditoria (Diretoria/DEV global)."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return service.update_dashboard_goal(

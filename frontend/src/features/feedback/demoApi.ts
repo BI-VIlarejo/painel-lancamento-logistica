@@ -1,3 +1,7 @@
+/**
+ * Simulação em navegador do módulo de Reclamações e Elogios para `VITE_DEMO_MODE=true`.
+ */
+
 import { demoApi } from "../deliveries/demoApi";
 import type {
   FeedbackCreateInput,

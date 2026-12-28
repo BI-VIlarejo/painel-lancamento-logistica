@@ -1,3 +1,7 @@
+/**
+ * Contratos TypeScript de lançamentos diários de Entregas/Coletas, revisões, motivos e filtros.
+ */
+
 import type { DeliveryTransportType, NonDeliveryReasonGroup } from "./classifications";
 
 export type DeliveryStatus =

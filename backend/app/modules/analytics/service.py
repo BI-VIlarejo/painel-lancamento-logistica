@@ -14,23 +14,26 @@ from sqlalchemy.orm import Session, aliased
 from app.core.exceptions import APIError, ServiceUnavailableError
 from app.modules.access_control import service as access_control_service
 from app.modules.access_control.service import AuthorizationContext
+from app.modules.analytics.models import DashboardGoal, DashboardGoalEvent
+from app.modules.analytics.schemas import DashboardGoalResponse, DashboardGoalUpdate
 from app.modules.analytics.schemas import (
     DashboardResponse,
     DashboardSummary,
-    DeliveryDriverReason,
     DeliveryDriverPerformance,
+    DeliveryDriverReason,
     DeliveryTypePerformance,
     FeedbackSummary,
     LocalityPerformance,
     PersonPerformance,
     PersonReasonCount,
-    ReasonPerformance,
     ReasonGroupPerformance,
+    ReasonPerformance,
     ReasonTeamPerformance,
     TeamPerformance,
     TeamReasonPerformance,
     TrendPoint,
 )
+from app.modules.auth.models import Usuario
 from app.modules.catalogs.models import Localidade, MotivoNaoEntrega, Pessoa
 from app.modules.deliveries.models import (
     EntregaDiaria,
@@ -41,9 +44,6 @@ from app.modules.deliveries.models import (
     LancamentoRevisao,
 )
 from app.modules.feedback.models import Feedback
-from app.modules.auth.models import Usuario
-from app.modules.analytics.models import DashboardGoal, DashboardGoalEvent
-from app.modules.analytics.schemas import DashboardGoalResponse, DashboardGoalUpdate
 
 logger = logging.getLogger("lancamento.api.analytics")
 
@@ -115,6 +115,7 @@ def get_dashboard_goal(
     *,
     access: AuthorizationContext,
 ) -> DashboardGoalResponse:
+    """Lê a meta única (``id_meta=1``) e calcula permissão de edição para Diretoria/DEV global."""
     try:
         row = db.execute(
             select(DashboardGoal, Usuario.nome_completo)
@@ -123,10 +124,14 @@ def get_dashboard_goal(
         ).first()
     except SQLAlchemyError as exc:
         db.rollback()
-        raise ServiceUnavailableError("A meta do Painel Gerencial está temporariamente indisponível.") from exc
+        raise ServiceUnavailableError(
+            "A meta do Painel Gerencial está temporariamente indisponível."
+        ) from exc
 
     if row is None:
-        raise ServiceUnavailableError("A meta ainda não está preparada no banco. Aplique a atualização de banco do Portal.")
+        raise ServiceUnavailableError(
+            "A meta ainda não está preparada no banco. Aplique a atualização de banco do Portal."
+        )
     goal, updated_by = row
     return DashboardGoalResponse(
         valor_percentual=float(goal.valor_percentual),
@@ -145,6 +150,7 @@ def update_dashboard_goal(
     id_usuario_ator: int,
     payload: DashboardGoalUpdate,
 ) -> DashboardGoalResponse:
+    """Atualiza percentual, periodicidade e escopo da meta sob lock gravando evento auditado."""
     if not _goal_editor(access):
         raise APIError(
             status_code=403,
@@ -160,7 +166,10 @@ def update_dashboard_goal(
             .with_for_update()
         )
         if goal is None:
-            raise ServiceUnavailableError("A meta ainda não está preparada no banco. Aplique a atualização de banco do Portal.")
+            raise ServiceUnavailableError(
+                "A meta ainda não está preparada no banco. "
+                "Aplique a atualização de banco do Portal."
+            )
 
         previous = Decimal(goal.valor_percentual)
         previous_periodicity = goal.periodicidade
@@ -190,7 +199,9 @@ def update_dashboard_goal(
             db.commit()
     except SQLAlchemyError as exc:
         db.rollback()
-        raise ServiceUnavailableError("Não foi possível salvar a meta do Painel Gerencial.") from exc
+        raise ServiceUnavailableError(
+            "Não foi possível salvar a meta do Painel Gerencial."
+        ) from exc
     return get_dashboard_goal(db, access=access)
 
 
@@ -204,6 +215,7 @@ def get_dashboard(
     tipo_transporte_entrega: str | None = None,
     request_id: str | None = None,
 ) -> DashboardResponse:
+    """Consolida OTIF, tendências, localidades, motivos, equipes e ranking no período autorizado."""
     if data_de is not None and data_ate is not None and data_de > data_ate:
         raise APIError(
             status_code=422,
@@ -273,7 +285,9 @@ def get_dashboard(
         select(
             base_registered_items.c.id_entrega_diaria.label("id_entrega_diaria"),
             func.count(func.distinct(Pessoa.tipo_transporte_entrega)).label("type_count"),
-            func.sum(case((Pessoa.tipo_transporte_entrega.is_(None), 1), else_=0)).label("unclassified_count"),
+            func.sum(
+                case((Pessoa.tipo_transporte_entrega.is_(None), 1), else_=0)
+            ).label("unclassified_count"),
             func.min(Pessoa.tipo_transporte_entrega).label("single_type"),
         )
         .select_from(base_registered_items)
@@ -370,10 +384,54 @@ def get_dashboard(
                 func.coalesce(func.sum(registered_items.c.nao_realizadas), 0).label(
                     "not_completed_total"
                 ),
-                func.coalesce(func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas), else_=0)), 0).label("delivery_completed"),
-                func.coalesce(func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.nao_realizadas), else_=0)), 0).label("delivery_not_completed"),
-                func.coalesce(func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas), else_=0)), 0).label("collection_completed"),
-                func.coalesce(func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.nao_realizadas), else_=0)), 0).label("collection_not_completed"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                registered_items.c.tipo_operacao == "ENTREGA",
+                                registered_items.c.realizadas,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("delivery_completed"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                registered_items.c.tipo_operacao == "ENTREGA",
+                                registered_items.c.nao_realizadas,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("delivery_not_completed"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                registered_items.c.tipo_operacao == "COLETA",
+                                registered_items.c.realizadas,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("collection_completed"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                registered_items.c.tipo_operacao == "COLETA",
+                                registered_items.c.nao_realizadas,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("collection_not_completed"),
             )
             .select_from(registered_items)
         ).one()
@@ -403,10 +461,42 @@ def get_dashboard(
                 registered_items.c.data_entrega,
                 func.sum(registered_items.c.realizadas).label("completed"),
                 func.sum(registered_items.c.nao_realizadas).label("not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas), else_=0)).label("delivery_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.nao_realizadas), else_=0)).label("delivery_not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas), else_=0)).label("collection_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.nao_realizadas), else_=0)).label("collection_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_not_completed"),
             )
             .select_from(registered_items)
             .group_by(registered_items.c.data_entrega)
@@ -423,10 +513,42 @@ def get_dashboard(
                 ).label("launch_count"),
                 func.sum(registered_items.c.realizadas).label("completed"),
                 func.sum(registered_items.c.nao_realizadas).label("not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas), else_=0)).label("delivery_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.nao_realizadas), else_=0)).label("delivery_not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas), else_=0)).label("collection_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.nao_realizadas), else_=0)).label("collection_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_not_completed"),
             )
             .select_from(registered_items)
             .group_by(
@@ -497,20 +619,83 @@ def get_dashboard(
                 func.count(
                     func.distinct(
                         case(
-                            (classified_items.c.tipo_operacao == "ENTREGA", classified_items.c.id_entrega_diaria),
+                            (
+                                classified_items.c.tipo_operacao == "ENTREGA",
+                                classified_items.c.id_entrega_diaria,
+                            ),
                             else_=None,
                         )
                     )
                 ).label("delivery_count"),
                 func.sum(classified_items.c.realizadas).label("completed"),
                 func.sum(classified_items.c.nao_realizadas).label("not_completed"),
-                func.sum(case((classified_items.c.tipo_operacao == "ENTREGA", classified_items.c.realizadas), else_=0)).label("delivery_completed"),
-                func.sum(case((classified_items.c.tipo_operacao == "ENTREGA", classified_items.c.nao_realizadas), else_=0)).label("delivery_not_completed"),
-                func.sum(case((classified_items.c.tipo_operacao == "COLETA", classified_items.c.realizadas), else_=0)).label("collection_completed"),
-                func.sum(case((classified_items.c.tipo_operacao == "COLETA", classified_items.c.nao_realizadas), else_=0)).label("collection_not_completed"),
-                func.sum(case((classified_items.c.tipo_operacao == "ENTREGA", classified_items.c.realizadas + classified_items.c.nao_realizadas), else_=0)).label("delivery_planned"),
-                func.sum(case((classified_items.c.tipo_operacao == "COLETA", classified_items.c.realizadas + classified_items.c.nao_realizadas), else_=0)).label("collection_planned"),
-                func.count(func.distinct(case((classified_items.c.tipo_operacao == "COLETA", classified_items.c.id_entrega_diaria), else_=None))).label("collection_count"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "ENTREGA",
+                            classified_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_completed"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "ENTREGA",
+                            classified_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "COLETA",
+                            classified_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_completed"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "COLETA",
+                            classified_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "ENTREGA",
+                            classified_items.c.realizadas
+                            + classified_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_planned"),
+                func.sum(
+                    case(
+                        (
+                            classified_items.c.tipo_operacao == "COLETA",
+                            classified_items.c.realizadas
+                            + classified_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_planned"),
+                func.count(
+                    func.distinct(
+                        case(
+                            (
+                                classified_items.c.tipo_operacao == "COLETA",
+                                classified_items.c.id_entrega_diaria,
+                            ),
+                            else_=None,
+                        )
+                    )
+                ).label("collection_count"),
             )
             .select_from(classified_items)
             .group_by(classified_items.c.tipo_transporte_entrega)
@@ -580,10 +765,42 @@ def get_dashboard(
                 ).label("planned"),
                 func.sum(registered_items.c.realizadas).label("completed"),
                 func.sum(registered_items.c.nao_realizadas).label("not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas), else_=0)).label("delivery_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.nao_realizadas), else_=0)).label("delivery_not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas), else_=0)).label("collection_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.nao_realizadas), else_=0)).label("collection_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_not_completed"),
             )
             .select_from(team_members)
             .join(
@@ -605,12 +822,62 @@ def get_dashboard(
                 team_members.c.driver_id,
                 Pessoa.nome_exibicao.label("driver_name"),
                 registered_items.c.tipo_transporte_entrega,
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas + registered_items.c.nao_realizadas), else_=0)).label("delivery_planned"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.realizadas), else_=0)).label("delivery_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "ENTREGA", registered_items.c.nao_realizadas), else_=0)).label("delivery_not_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas + registered_items.c.nao_realizadas), else_=0)).label("collection_planned"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.realizadas), else_=0)).label("collection_completed"),
-                func.sum(case((registered_items.c.tipo_operacao == "COLETA", registered_items.c.nao_realizadas), else_=0)).label("collection_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.realizadas
+                            + registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_planned"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "ENTREGA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("delivery_not_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.realizadas
+                            + registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_planned"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_completed"),
+                func.sum(
+                    case(
+                        (
+                            registered_items.c.tipo_operacao == "COLETA",
+                            registered_items.c.nao_realizadas,
+                        ),
+                        else_=0,
+                    )
+                ).label("collection_not_completed"),
             )
             .select_from(team_members)
             .join(
@@ -843,11 +1110,24 @@ def get_dashboard(
                     # equipes em que trabalhou; totais pessoais não são somáveis.
                     person["planned"] = int(person["planned"]) + int(row.planned or 0)
                     person["completed"] = int(person["completed"]) + int(row.completed or 0)
-                    person["not_completed"] = int(person["not_completed"]) + int(row.not_completed or 0)
-                    person["delivery_completed"] = int(person["delivery_completed"]) + int(row.delivery_completed or 0)
-                    person["delivery_not_completed"] = int(person["delivery_not_completed"]) + int(row.delivery_not_completed or 0)
-                    person["collection_completed"] = int(person["collection_completed"]) + int(row.collection_completed or 0)
-                    person["collection_not_completed"] = int(person["collection_not_completed"]) + int(row.collection_not_completed or 0)
+                    person["not_completed"] = (
+                        int(person["not_completed"]) + int(row.not_completed or 0)
+                    )
+                    person["delivery_completed"] = (
+                        int(person["delivery_completed"]) + int(row.delivery_completed or 0)
+                    )
+                    person["delivery_not_completed"] = (
+                        int(person["delivery_not_completed"])
+                        + int(row.delivery_not_completed or 0)
+                    )
+                    person["collection_completed"] = (
+                        int(person["collection_completed"])
+                        + int(row.collection_completed or 0)
+                    )
+                    person["collection_not_completed"] = (
+                        int(person["collection_not_completed"])
+                        + int(row.collection_not_completed or 0)
+                    )
 
         team_reason_details: dict[str, list[TeamReasonPerformance]] = {}
         reason_team_details: dict[tuple[str, int], list[ReasonTeamPerformance]] = {}

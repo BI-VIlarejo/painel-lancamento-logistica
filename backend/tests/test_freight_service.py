@@ -1,20 +1,20 @@
 """Persistência, autorização, idempotência e consolidação financeira isoladas."""
 
-from io import BytesIO
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from openpyxl import load_workbook
 from freight_support import access, database, payload
+from openpyxl import load_workbook
 from sqlalchemy import func, select
 
 from app.core.exceptions import ConflictError, PermissionDeniedError
+from app.modules.catalogs.models import Pessoa
 from app.modules.fretes import service
 from app.modules.fretes.models import Frete, FreteEvento
-from app.modules.catalogs.models import Pessoa
 from app.modules.fretes.schemas import HistoricalFreightEditInput, HistoricalFreightImportRequest
 
 
@@ -30,7 +30,12 @@ class FreightServiceTests(TestCase):
             "sha256_arquivo": "a" * 64,
             "aba_origem": "LANÇAMENTO",
             "itens": [
-                {"linha_planilha": line, "data_servico": "2026-11-03", "nome_transportador": name, "valor_frete_bruto": "100"}
+                {
+                    "linha_planilha": line,
+                    "data_servico": "2026-11-03",
+                    "nome_transportador": name,
+                    "valor_frete_bruto": "100",
+                }
                 for line, name in enumerate(("VITOR", "SEBASTIÃO", "ADÃO"), 4)
             ],
         })
@@ -45,7 +50,8 @@ class FreightServiceTests(TestCase):
         request = HistoricalFreightImportRequest.model_validate({
             "nome_arquivo": "fretes.xlsx", "sha256_arquivo": "a" * 64, "aba_origem": "LANÇAMENTO",
             "itens": [{"linha_planilha": 4, "data_servico": "2026-11-03",
-                       "nome_transportador": "Motorista Agregado Teste", "rota_cidade": "Rota desconhecida",
+                       "nome_transportador": "Motorista Agregado Teste",
+                       "rota_cidade": "Rota desconhecida",
                        "valor_frete_bruto": "100"}],
         })
         service.import_historical_freights(self.db, payload=request, access=access())
@@ -67,7 +73,10 @@ class FreightServiceTests(TestCase):
         self.assertEqual(report.quantidade_pendentes, 0)
         self.assertEqual(report.valor_a_pagar, Decimal("100"))
         freight.motivo_pendencia = "Responsável não encontrado. " + freight.motivo_pendencia
-        self.assertEqual(service._freight_response(freight).motivo_pendencia, "Responsável não encontrado.")
+        self.assertEqual(
+            service._freight_response(freight).motivo_pendencia,
+            "Responsável não encontrado.",
+        )
         self.assertEqual(service._freight_response(freight).status_calculo, "PENDENTE_CONFERENCIA")
 
     def test_historical_aggregate_calculates_missing_gross_when_distance_is_supplied(self):
@@ -88,8 +97,13 @@ class FreightServiceTests(TestCase):
             "valor_frete_bruto": None, "valor_frete_pago": None,
             "percentual_frete": None, "valor_avaria": "0",
         })
-        saved = service.update_historical_freight(self.db, codigo_frete=service.UUID(freight.codigo_frete),
-                                                 payload=edit, idempotency_key=uuid4(), access=access())
+        saved = service.update_historical_freight(
+            self.db,
+            codigo_frete=service.UUID(freight.codigo_frete),
+            payload=edit,
+            idempotency_key=uuid4(),
+            access=access(),
+        )
         self.assertEqual(saved.valor_frete_bruto, Decimal("785.85"))
         self.assertEqual(saved.valor_frete_pago, Decimal("785.85"))
         self.assertEqual(saved.status_calculo, "CALCULADO")
@@ -190,9 +204,14 @@ class FreightServiceTests(TestCase):
                              quantidade_avarias=3, peso_kg="1500")
             quote = service.quote_freight(self.db, payload=manual, access=access())
             self.assertEqual(quote.status_calculo, "CALCULADO")
-            self.assertTrue(quote.detalhe_calculo["origem_entregas"]["dados_informados_manualmente"])
-            freight = service.create_freight(self.db, payload=manual, idempotency_key=uuid4(), access=access())
-            self.assertEqual((freight.rota_cidade, freight.quantidade_entregas, freight.quantidade_avarias),
+            self.assertTrue(
+                quote.detalhe_calculo["origem_entregas"]["dados_informados_manualmente"]
+            )
+            freight = service.create_freight(
+                self.db, payload=manual, idempotency_key=uuid4(), access=access()
+            )
+            self.assertEqual(
+                (freight.rota_cidade, freight.quantidade_entregas, freight.quantidade_avarias),
                              ("Rio das Ostras", 7, 3))
             self.assertEqual(freight.peso_kg, Decimal("1500"))
 
@@ -240,8 +259,16 @@ class FreightServiceTests(TestCase):
         quote = service.quote_freight(self.db, payload=request, access=access())
         self.assertEqual(quote.detalhe_calculo["aba_tarifa"], "CF")
         self.assertTrue(quote.detalhe_calculo["origem_entregas"]["dados_alterados_no_frete"])
-        saved = service.create_freight(self.db, payload=request, idempotency_key=uuid4(), access=access())
-        self.assertEqual((saved.rota_cidade, saved.quantidade_entregas, saved.quantidade_avarias, saved.peso_kg),
+        saved = service.create_freight(
+            self.db, payload=request, idempotency_key=uuid4(), access=access()
+        )
+        self.assertEqual(
+            (
+                saved.rota_cidade,
+                saved.quantidade_entregas,
+                saved.quantidade_avarias,
+                saved.peso_kg,
+            ),
                          ("Cabo Frio", 7, 3, Decimal("1500")))
 
     def test_same_driver_can_launch_two_freights_with_different_routes_on_same_day(self):
@@ -261,7 +288,9 @@ class FreightServiceTests(TestCase):
         self.assertEqual(freight.valor_frete_bruto, Decimal("1450.00"))
         self.assertEqual(freight.valor_frete_pago, Decimal("1434.00"))
         self.db.expire_all()
-        stored = self.db.scalar(select(Frete).where(Frete.codigo_frete == str(freight.codigo_frete)))
+        stored = self.db.scalar(
+            select(Frete).where(Frete.codigo_frete == str(freight.codigo_frete))
+        )
         self.assertEqual(service._freight_response(stored).carro_apoio, "KIA_BONGO")
         self.assertEqual(stored.detalhe_calculo["valor_carro_apoio"], "500.00")
         update = payload(tipo_transporte="TRANSPORTADORA", id_motorista_agregado=None,
@@ -452,7 +481,7 @@ class FreightServiceTests(TestCase):
         freight = self.db.scalar(select(Frete))
         assert freight is not None
 
-        # Permite selecionar carro de apoio sem obrigar tipo_caminhao e permite editar valores + código do cliente.
+        # Permite carro de apoio sem obrigar tipo_caminhao e edição de valores + código do cliente.
         edit = HistoricalFreightEditInput.model_validate({
             "data_servico": "2026-11-03",
             "id_motorista_selecionado": 2,
@@ -490,7 +519,9 @@ class FreightServiceTests(TestCase):
         self.assertEqual(saved.observacao, "Adicionado carro de apoio")
         # Originais da planilha continuam preservados na memória do cálculo.
         self.assertEqual(
-            saved.detalhe_calculo["importacao_planilha"]["valores_originais_planilha"]["valor_frete_bruto"],
+            saved.detalhe_calculo["importacao_planilha"]["valores_originais_planilha"][
+                "valor_frete_bruto"
+            ],
             "950.00",
         )
         # Exportação do histórico inclui o código do cliente.
@@ -630,7 +661,7 @@ class FreightServiceTests(TestCase):
         self.assertEqual(dec_freight.detalhe_calculo["vigencia_tarifa_desde"], "2026-12-01")
         self.assertEqual(dec_freight.detalhe_calculo["valor_carro_apoio"], "315.00")
 
-        # Editar data de serviço de novembro para dezembro com bruto antigo recalcula pela vigência nova.
+        # Editar data de serviço de nov para dez com bruto antigo recalcula pela vigência nova.
         nov_freight = self.create_transporter(
             data_servico=date(2026, 11, 30),
             tipo_caminhao="CAMINHAO_TOCO",
@@ -1191,7 +1222,9 @@ class CarrierDeliverySummaryTests(TestCase):
             self.assertEqual(queue_launched.total, 1)
             self.assertEqual(queue_launched.items[0].status_lancamento, "LANCADO")
             self.assertEqual(queue_launched.items[0].quantidade_fretes_lancados, 1)
-            self.assertEqual(str(queue_launched.items[0].codigo_frete_principal), str(created.codigo_frete))
+            self.assertEqual(
+                str(queue_launched.items[0].codigo_frete_principal), str(created.codigo_frete)
+            )
 
             # Se cancelar o frete, volta a aparecer como PENDENTE
             service.cancel_freight(
@@ -1211,7 +1244,7 @@ class CarrierDeliverySummaryTests(TestCase):
             self.assertEqual(queue_after_cancel.total_pendentes, 1)
             self.assertEqual(queue_after_cancel.total_lancados, 0)
 
-            # 4) Segunda entrega com data de serviço mais antiga (02/11), porém lançada MAIS tarde (18:00)
+            # 4) Segunda entrega com data mais antiga (02/11), porém lançada MAIS tarde (18:00)
             later = datetime(2026, 11, 4, 18, 0, 0)
             l_older_date_newer_launch = Lancamento(
                 id_lancamento=3,
@@ -1267,7 +1300,7 @@ class CarrierDeliverySummaryTests(TestCase):
             )
             db.commit()
 
-            # Padrão (lancamento_desc): lançado às 18h (data 02/11) vem ANTES do lançado às 14h (data 04/11)
+            # Padrão (lancamento_desc): lançado às 18h (02/11) vem ANTES do lançado às 14h (04/11)
             by_recent = service.list_pending_delivery_freights(
                 db,
                 access=access(),
@@ -1275,7 +1308,9 @@ class CarrierDeliverySummaryTests(TestCase):
                 data_ate=date(2026, 11, 10),
                 status_lancamento="PENDENTE",
             )
-            self.assertEqual([i.data_servico for i in by_recent.items], [date(2026, 11, 2), date(2026, 11, 4)])
+            self.assertEqual(
+                [i.data_servico for i in by_recent.items], [date(2026, 11, 2), date(2026, 11, 4)]
+            )
 
             # lancamento_asc: mais antigo primeiro
             by_oldest = service.list_pending_delivery_freights(
@@ -1286,7 +1321,9 @@ class CarrierDeliverySummaryTests(TestCase):
                 status_lancamento="PENDENTE",
                 ordenacao="lancamento_asc",
             )
-            self.assertEqual([i.data_servico for i in by_oldest.items], [date(2026, 11, 4), date(2026, 11, 2)])
+            self.assertEqual(
+                [i.data_servico for i in by_oldest.items], [date(2026, 11, 4), date(2026, 11, 2)]
+            )
 
             # data_desc: data do serviço mais nova primeiro (04/11 antes de 02/11)
             by_date_desc = service.list_pending_delivery_freights(
@@ -1297,7 +1334,10 @@ class CarrierDeliverySummaryTests(TestCase):
                 status_lancamento="PENDENTE",
                 ordenacao="data_desc",
             )
-            self.assertEqual([i.data_servico for i in by_date_desc.items], [date(2026, 11, 4), date(2026, 11, 2)])
+            self.assertEqual(
+                [i.data_servico for i in by_date_desc.items],
+                [date(2026, 11, 4), date(2026, 11, 2)],
+            )
 
             # data_asc: data do serviço mais antiga primeiro (02/11 antes de 04/11)
             by_date_asc = service.list_pending_delivery_freights(
@@ -1308,12 +1348,15 @@ class CarrierDeliverySummaryTests(TestCase):
                 status_lancamento="PENDENTE",
                 ordenacao="data_asc",
             )
-            self.assertEqual([i.data_servico for i in by_date_asc.items], [date(2026, 11, 2), date(2026, 11, 4)])
+            self.assertEqual(
+                [i.data_servico for i in by_date_asc.items],
+                [date(2026, 11, 2), date(2026, 11, 4)],
+            )
         finally:
             db.close()
             engine.dispose()
 
-    def test_pending_queue_preserves_correction_partial_weight_deactivated_driver_and_rj_search(self):
+    def test_pending_queue_preserves_correction_partial_weight_deactivated_and_rj_search(self):
         from datetime import datetime
 
         from app.modules.catalogs.models import Localidade, Setor
@@ -1461,7 +1504,7 @@ class CarrierDeliverySummaryTests(TestCase):
                 ]
             )
 
-            # Lançamento JUST IN TIME (id_pessoa=3) na loja Niterói -> busca "Rio de Janeiro" deve encontrar
+            # Lançamento JUST IN TIME (id_pessoa=3) em Niterói -> busca "Rio de Janeiro" acha
             l_jit = Lancamento(
                 id_lancamento=20,
                 codigo_lancamento=str(uuid4()),

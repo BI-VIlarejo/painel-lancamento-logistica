@@ -1,3 +1,11 @@
+/**
+ * Página de Cadastros e Acessos (`/cadastros`).
+ *
+ * Centraliza manutenção de localidades (cidade/UF), motoristas/ajudantes (incluindo
+ * modalidade de frete e dados fiscais), motivos de não entrega e provisionamento de
+ * contas com concessão/revogação de perfis e escopos.
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "./RegistriesPage.module.css";

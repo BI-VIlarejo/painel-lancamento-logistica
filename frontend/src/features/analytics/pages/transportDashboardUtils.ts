@@ -1,3 +1,7 @@
+/**
+ * Funções puras de formatação e rotulagem auxiliares do Painel Gerencial de Transportes.
+ */
+
 import { numericValue, tariffSourceLabel } from "../../freights/format";
 import type { FreightResponse } from "../../freights/types";
 import type { DeliveryItemResponse, DeliveryParticipantResponse } from "../../deliveries/types";
