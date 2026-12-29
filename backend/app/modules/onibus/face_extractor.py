@@ -35,6 +35,8 @@ MAX_BASE64_CHARS = 2_100_000
 MAX_IMAGE_SIDE_PX = 2048
 MIN_IMAGE_SIDE_PX = 64
 MAX_IMAGE_PIXELS = MAX_IMAGE_SIDE_PX * MAX_IMAGE_SIDE_PX
+# Define o limite global uma única vez na inicialização do módulo (thread-safe no AnyIO).
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 _YUNET_INPUT_SIZE = 640
 _YUNET_SCORE_THRESHOLD = 0.60
@@ -186,12 +188,9 @@ def decode_base64_image_bytes(raw_b64: str) -> bytes:
 def _open_rgb_image_safe(image_bytes: bytes) -> Image.Image:
     """Abre e normaliza a imagem para RGB validando resolução antes de decodificar pixels.
 
-    Restringe ``Image.MAX_IMAGE_PIXELS`` e rejeita imagens abaixo de 64 px ou acima de
-    2048 px por lado para bloquear *decompression bombs* antes da alocação de memória.
-    Também aplica ``exif_transpose`` para corrigir orientação de câmeras móveis.
+    Rejeita imagens abaixo de 64 px ou acima de 2048 px por lado (combinado ao limite
+    ``Image.MAX_IMAGE_PIXELS`` definido na carga do módulo) e aplica ``exif_transpose``.
     """
-    previous_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             width, height = img.size
@@ -210,8 +209,6 @@ def _open_rgb_image_safe(image_bytes: bytes) -> Image.Image:
         raise
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
         raise FaceExtractionError("Não foi possível ler a imagem facial enviada.") from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = previous_limit
 
 
 def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int]:

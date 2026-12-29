@@ -44,11 +44,13 @@ DEFAULT_GESTOR_LGPD_VERSION = "v1.0"
 _GESTOR_CADASTRO_PREFIX = "/onibus/cadastro"
 
 _convite_limiter = service.InMemoryWindowLimiter()
+_convite_conflict_limiter = service.InMemoryWindowLimiter()
 
 
 def reset_rate_limiters() -> None:
     """Limpa contadores em memória do validador de tokens (uso em testes automatizados)."""
     _convite_limiter.reset_all()
+    _convite_conflict_limiter.reset_all()
 
 
 def _now() -> datetime:
@@ -363,7 +365,6 @@ def authenticate_convite_gestor(
     client_ip: str,
 ) -> OnibusConviteGestor:
     """Autentica o link mágico via ``X-Convite-Token`` com rate limit contra força bruta."""
-    _require_table_available(db)
     settings = get_settings()
     rate_key = hashlib.sha256(f"convite\x00{client_ip}".encode("utf-8")).hexdigest()
     retry = _convite_limiter.retry_after(
@@ -390,7 +391,14 @@ def authenticate_convite_gestor(
             message="Link de cadastro inválido ou incompleto. Solicite um novo link ao RH.",
         )
 
-    convite = repository.get_convite_gestor_by_hash(db, hash_secret_sha256(cleaned))
+    try:
+        _require_table_available(db)
+        convite = repository.get_convite_gestor_by_hash(db, hash_secret_sha256(cleaned))
+    except APIError:
+        raise
+    except SQLAlchemyError as exc:
+        raise _db_unavailable(db, exc) from exc
+
     if not _is_convite_valid(convite, now=_now()):
         _convite_limiter.record_failure(
             rate_key,
@@ -402,7 +410,7 @@ def authenticate_convite_gestor(
             message="Este link de cadastro foi encerrado ou expirou. Solicite um novo link ao RH.",
         )
 
-    _convite_limiter.clear(rate_key)
+    # Não zera falhas por IP em sucesso para evitar reset por NAT compartilhado.
     assert convite is not None
     return convite
 
@@ -464,14 +472,38 @@ def register_cadastro_gestor_pessoa(
                 ),
             )
 
+        settings = get_settings()
+        conflict_key = hashlib.sha256(
+            f"convite-submit\x00{convite.id_convite}".encode("utf-8")
+        ).hexdigest()
+        retry = _convite_conflict_limiter.retry_after(
+            conflict_key,
+            max_attempts=settings.login_rate_limit_attempts * 3,
+            window_seconds=settings.login_rate_limit_window_seconds,
+        )
+        if retry is not None:
+            raise APIError(
+                status_code=429,
+                code="too_many_requests",
+                message=(
+                    f"Muitas tentativas com conflito neste link. Aguarde {retry} segundos "
+                    "ou acione o RH."
+                ),
+            )
+
         expected_version = service.ensure_expected_model_version(payload.versao_modelo)
 
         # Quando o link do RH define o setor do gestor, trava esse setor contra erros de digitação.
         resolved_setor = convite.setor_trabalho or payload.setor_trabalho
+        resolved_rota_id = (
+            payload.id_rota_habitual
+            if payload.id_rota_habitual is not None
+            else convite.id_rota_padrao
+        )
 
         rota_nome: str | None = None
-        if payload.id_rota_habitual is not None:
-            rota = repository.get_rota(db, payload.id_rota_habitual)
+        if resolved_rota_id is not None:
+            rota = repository.get_rota(db, resolved_rota_id)
             if rota is None:
                 raise NotFoundError("Rota selecionada não encontrada.")
             if not rota.ativo:
@@ -481,9 +513,13 @@ def register_cadastro_gestor_pessoa(
         if payload.matricula is not None:
             existing = repository.get_pessoa_by_matricula(db, payload.matricula)
             if existing is not None:
+                _convite_conflict_limiter.record_failure(
+                    conflict_key,
+                    window_seconds=settings.login_rate_limit_window_seconds,
+                )
                 raise ConflictError(
-                    f"A matrícula {existing.matricula} já existe no sistema "
-                    f"({existing.nome_completo}). Procure o RH ou deixe a matrícula em branco."
+                    "A matrícula informada já existe no sistema. "
+                    "Procure o RH ou deixe a matrícula em branco."
                 )
 
         vectors, scores = service.resolve_enrollment_vectors(
@@ -491,7 +527,6 @@ def register_cadastro_gestor_pessoa(
             vetores=payload.vetores,
             qualidade=payload.qualidade,
         )
-        settings = get_settings()
         key = settings.onibus_biometria_key_bytes
         duplicate = service.find_duplicate_face_owner(
             db,
@@ -501,12 +536,16 @@ def register_cadastro_gestor_pessoa(
             biometry_key=key,
         )
         if duplicate is not None:
+            _convite_conflict_limiter.record_failure(
+                conflict_key,
+                window_seconds=settings.login_rate_limit_window_seconds,
+            )
             raise APIError(
                 status_code=409,
                 code="biometria_duplicada",
                 message=(
-                    f"Este rosto já está cadastrado para {duplicate.nome_completo} "
-                    f"({duplicate.matricula}). Não é necessário cadastrar novamente."
+                    f"Este rosto já está cadastrado para {duplicate.nome_completo}. "
+                    "Não é necessário cadastrar novamente."
                 ),
             )
 
@@ -534,7 +573,7 @@ def register_cadastro_gestor_pessoa(
                         eh_passageiro=True,
                         eh_motorista=False,
                         hash_pin_motorista=None,
-                        id_rota_habitual=payload.id_rota_habitual,
+                        id_rota_habitual=resolved_rota_id,
                         biometria_situacao="CADASTRADA",
                         termo_lgpd_versao=payload.termo_lgpd_versao,
                         termo_lgpd_registrado_em=now,

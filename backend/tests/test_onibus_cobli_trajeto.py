@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -646,3 +647,153 @@ class OnibusCobliTrajetoTests(TestCase):
 
         resp = self.client.get("/onibus/indicadores?de=2024-01-01&ate=2026-12-23")
         self.assertEqual(resp.status_code, 409)
+
+    def test_cobli_http_transport_retries_204_pagination_telemetry_timeout_and_no_redirects(self):
+        # 1) Pool HTTP nunca segue redirects (evita vazamento da cobli-api-key)
+        client = cobli_service._get_http_client()
+        self.assertFalse(client.follow_redirects)
+
+        # 2) Retry curto em 429 (com Retry-After) e 503, sucesso na 2ª tentativa
+        resp_429 = httpx.Response(429, headers={"Retry-After": "0.1"})
+        resp_ok = httpx.Response(200, json={"ok": True})
+        fake_client = MagicMock()
+        fake_client.get.side_effect = [resp_429, resp_ok]
+
+        with (
+            patch("app.modules.onibus.cobli_service._get_http_client", return_value=fake_client),
+            patch("app.modules.onibus.cobli_service.time.sleep") as mock_sleep,
+        ):
+            data = cobli_service._cobli_get_json("/public/v1/vehicles")
+            self.assertEqual(data, {"ok": True})
+            self.assertEqual(fake_client.get.call_count, 2)
+            mock_sleep.assert_called_once()
+
+        # 3) HTTP 204 devolve dicionário vazio sem erro
+        fake_client_204 = MagicMock()
+        fake_client_204.get.return_value = httpx.Response(204)
+        with patch(
+            "app.modules.onibus.cobli_service._get_http_client",
+            return_value=fake_client_204,
+        ):
+            self.assertEqual(
+                cobli_service._cobli_get_json("/herbie-1.1/dash/device-trip"),
+                {},
+            )
+
+        # 4) /telemetry limita timeout a 4s e faz apenas 1 tentativa (sem retry em 503)
+        fake_client_tel = MagicMock()
+        fake_client_tel.get.return_value = httpx.Response(503)
+        with (
+            patch(
+                "app.modules.onibus.cobli_service._get_http_client",
+                return_value=fake_client_tel,
+            ),
+            patch("app.modules.onibus.cobli_service.time.sleep") as mock_sleep_tel,
+        ):
+            with self.assertRaises(cobli_service.CobliIntegrationError):
+                cobli_service._cobli_get_json("/public/v1/devices/dev-1/telemetry")
+            self.assertEqual(fake_client_tel.get.call_count, 1)
+            self.assertLessEqual(fake_client_tel.get.call_args.kwargs["timeout"], 4.0)
+            mock_sleep_tel.assert_not_called()
+
+        # 5) Paginação do catálogo de veículos percorre página 1 (200) -> página 2 (1) e para
+        page1_rows = [
+            {
+                "id": f"v-{idx}",
+                "license_plate": f"AAA{idx:04d}",
+                "device": {"id": f"d-{idx}"},
+            }
+            for idx in range(200)
+        ]
+        page2_rows = [
+            {
+                "id": "v-200",
+                "license_plate": "RJV-4E12",
+                "device": {"id": "350424061493514"},
+            }
+        ]
+        with patch(
+            "app.modules.onibus.cobli_service._cobli_get_json",
+            side_effect=[{"data": page1_rows}, {"data": page2_rows}],
+        ) as mock_get:
+            cobli_service.reset_caches()
+            by_plate = cobli_service._fetch_cobli_vehicles_by_plate(force_refresh=True)
+            self.assertEqual(mock_get.call_count, 2)
+            self.assertIn("RJV4E12", by_plate)
+            self.assertEqual(by_plate["RJV4E12"].device_id, "350424061493514")
+
+    def test_cobli_background_sync_triggers_on_close_without_prior_live_get(self):
+        ctx = self._seed_bus_terminal_driver()
+        drv_tok = self.client.post(
+            "/onibus/terminal/motorista-pin",
+            headers=ctx["term_headers"],
+            json={"pin": "654321"},
+        ).json()["token_motorista"]
+        cod_viagem = self.client.post(
+            "/onibus/terminal/viagens",
+            headers=ctx["term_headers"],
+            json={"token_motorista": drv_tok, "chave_idempotencia": str(uuid4())},
+        ).json()["codigo_viagem"]
+
+        def fake_cobli(endpoint: str, *, params=None):
+            if "vehicles" in endpoint:
+                return {
+                    "data": [
+                        {
+                            "id": "cobli-bg-veh",
+                            "license_plate": "KXN8F65",
+                            "device": {"id": "350424061493514"},
+                        }
+                    ]
+                }
+            if "device-trip" in endpoint:
+                return _sample_cobli_trip_payload()
+            return {}
+
+        # Fecha viagem sem nunca ter chamado GET /trajeto antes: BackgroundTasks deve sincronizar
+        with patch("app.modules.onibus.cobli_service._cobli_get_json", side_effect=fake_cobli):
+            closed = self.client.post(
+                "/onibus/terminal/viagens/atual/encerrar",
+                headers=ctx["term_headers"],
+                json={"token_motorista": drv_tok},
+            )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.db.expire_all()
+        viagem = repository.get_viagem_by_codigo(self.db, cod_viagem)
+        assert viagem is not None
+        snap = repository.get_viagem_trajeto(self.db, viagem.id_viagem)
+        assert snap is not None
+        self.assertEqual(snap.cobli_device_id, "350424061493514")
+        self.assertEqual(snap.pontos_count, 3)
+
+    def test_cobli_first_point_outlier_discarded_and_unordered_timestamps_sorted(self):
+        from app.modules.onibus.schemas import OnibusTrajetoPonto
+
+        t0 = datetime(2026, 12, 29, 10, 0, 0)
+        # 1º ponto corrompido (salto de >1000 km em 10s), e pontos 2/3 fora de ordem cronológica
+        raw = [
+            OnibusTrajetoPonto(
+                lat=-10.000000,
+                lng=-50.000000,
+                capturado_em=t0,
+                velocidade_kmh=0.0,
+            ),
+            OnibusTrajetoPonto(
+                lat=-22.522000,
+                lng=-41.970000,
+                capturado_em=t0 + timedelta(seconds=90),
+                velocidade_kmh=35.0,
+            ),
+            OnibusTrajetoPonto(
+                lat=-22.527000,
+                lng=-41.975000,
+                capturado_em=t0 + timedelta(seconds=10),
+                velocidade_kmh=10.0,
+            ),
+        ]
+        clean, km = cobli_service._sanitize_points_and_distance(raw)
+        self.assertEqual(len(clean), 2)
+        self.assertAlmostEqual(clean[0].lat, -22.527000, places=5)
+        self.assertAlmostEqual(clean[1].lat, -22.522000, places=5)
+        self.assertGreater(float(km), 0.5)
+        self.assertLess(float(km), 2.0)

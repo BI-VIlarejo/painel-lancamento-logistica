@@ -11,13 +11,21 @@ from app.core.database_tunnel import get_database_url
 
 
 @lru_cache
-
 def get_engine() -> Engine | None:
     """Cria a engine somente quando a URL operacional estiver configurada."""
     database_url = get_database_url()
     if not database_url:
         return None
-    return create_engine(database_url, pool_pre_ping=True, pool_recycle=1800)
+    if database_url.startswith("sqlite"):
+        return create_engine(database_url, pool_pre_ping=True)
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_size=10,
+        max_overflow=20,
+        pool_timeout=15,
+    )
 
 @lru_cache
 

@@ -9,8 +9,8 @@ segurança e LGPD em um único ponto auditável:
 - **Segredos opacos (SHA-256 + ``compare_digest``):** códigos de pareamento e tokens de
   terminal são armazenados apenas como digest hexadecimal em tempo constante;
 - **Tokens stateless HMAC-SHA256 com separação de domínio:** separa criptograficamente
-  a autorização do motorista (abrir/fechar viagem/cadastrar passageiro) da autorização
-  por PIN universal (cadastrar novo motorista).
+  a autorização do motorista (abrir/fechar viagem) da autorização por PIN universal
+  (cadastrar novo motorista).
 """
 
 from __future__ import annotations

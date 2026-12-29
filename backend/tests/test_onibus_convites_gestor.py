@@ -563,3 +563,100 @@ class OnibusConvitesGestorTests(TestCase):
         )
         self.assertEqual(rh_dup.status_code, 409)
         self.assertEqual(rh_dup.json()["error"]["code"], "biometria_duplicada")
+
+    def test_convite_gestor_hides_third_party_name_on_matricula_409_and_rate_limits_conflicts(self):
+        created = self.client.post(
+            "/onibus/convites-gestor",
+            json={"nome_gestor": "Gestor LGPD", "setor_trabalho": "Expedição"},
+            headers=self.rh_headers,
+        ).json()
+        gestor_headers = {"X-Convite-Token": created["token_acesso"]}
+
+        # Pré-cadastra pessoa com matrícula e rosto conhecidos
+        seeded = self.client.post(
+            "/onibus/pessoas",
+            json={
+                "nome_completo": "Segredo Privado RH",
+                "matricula": "MAT-900",
+                "eh_passageiro": True,
+                "eh_motorista": False,
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(seeded.status_code, 201, seeded.text)
+        seeded_id = seeded.json()["id_pessoa"]
+        bio = self.client.put(
+            f"/onibus/pessoas/{seeded_id}/biometria",
+            json={
+                "vetores": [_vec(20, 0.00), _vec(20, 0.02), _vec(20, -0.02)],
+                "qualidade": ["0.95", "0.95", "0.95"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=self.rh_headers,
+        )
+        self.assertEqual(bio.status_code, 200, bio.text)
+
+        # Decisão 2 = Opção 2: colisão de matrícula NÃO revela nome de terceiro
+        mat_dup = self.client.post(
+            "/onibus/cadastro-gestor/pessoas",
+            json={
+                "nome_completo": "Outro Colaborador",
+                "matricula": "MAT-900",
+                "vetores": [_vec(25, 0.00), _vec(25, 0.02), _vec(25, -0.02)],
+                "qualidade": ["0.92", "0.92", "0.92"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=gestor_headers,
+        )
+        self.assertEqual(mat_dup.status_code, 409)
+        self.assertNotIn("Segredo Privado RH", mat_dup.json()["error"]["message"])
+
+        # Decisão 2 = Opção 2: rosto duplicado mantém o nome para orientação operacional
+        face_dup = self.client.post(
+            "/onibus/cadastro-gestor/pessoas",
+            json={
+                "nome_completo": "Tentativa Duplicada",
+                "vetores": [_vec(20, 0.01), _vec(20, 0.02), _vec(20, -0.01)],
+                "qualidade": ["0.94", "0.94", "0.94"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=gestor_headers,
+        )
+        self.assertEqual(face_dup.status_code, 409)
+        self.assertEqual(face_dup.json()["error"]["code"], "biometria_duplicada")
+        self.assertIn("Segredo Privado RH", face_dup.json()["error"]["message"])
+
+        # Rate limit de conflitos por convite (login_rate_limit_attempts * 3 = 6 permitidos)
+        # Já consumimos 2 conflitos acima; mais 4 chegam a 6 e o próximo estoura 429
+        for _ in range(4):
+            r = self.client.post(
+                "/onibus/cadastro-gestor/pessoas",
+                json={
+                    "nome_completo": "Sonda Matricula",
+                    "matricula": "MAT-900",
+                    "vetores": [_vec(26, 0.00), _vec(26, 0.02), _vec(26, -0.02)],
+                    "qualidade": ["0.92", "0.92", "0.92"],
+                    "versao_modelo": MODEL_VERSION,
+                    "termo_lgpd_versao": "v1.0",
+                },
+                headers=gestor_headers,
+            )
+            self.assertEqual(r.status_code, 409)
+
+        blocked = self.client.post(
+            "/onibus/cadastro-gestor/pessoas",
+            json={
+                "nome_completo": "Sonda Bloqueada",
+                "matricula": "MAT-900",
+                "vetores": [_vec(27, 0.00), _vec(27, 0.02), _vec(27, -0.02)],
+                "qualidade": ["0.92", "0.92", "0.92"],
+                "versao_modelo": MODEL_VERSION,
+                "termo_lgpd_versao": "v1.0",
+            },
+            headers=gestor_headers,
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked.json()["error"]["code"], "too_many_requests")

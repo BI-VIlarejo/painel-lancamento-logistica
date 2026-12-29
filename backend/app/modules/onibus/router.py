@@ -17,7 +17,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, Response, status
 
-from app.api.v1.dependencies import CsrfProtectedAuth, DatabaseSession, require_permission
+from app.api.v1 import dependencies as api_dependencies
+from app.api.v1.dependencies import (
+    CsrfProtectedAuth,
+    CurrentAuth,
+    DatabaseSession,
+    require_permission,
+)
+from app.core.exceptions import PermissionDeniedError
 from app.modules.access_control.catalog import PermissionCode
 from app.modules.access_control.service import AuthorizationContext
 
@@ -106,10 +113,38 @@ from .schemas import (
 
 router = APIRouter(prefix="/onibus", tags=["Ônibus"])
 
+def _require_any_onibus_permission(*permission_codes: str):
+    """Aceita qualquer uma das permissões listadas delegando ao ``require_permission``."""
+
+    def dependency(
+        db: DatabaseSession,
+        auth: CurrentAuth,
+    ) -> AuthorizationContext:
+        last_error: PermissionDeniedError | None = None
+        for code in permission_codes:
+            try:
+                return api_dependencies.access_control_service.require_permission(
+                    db,
+                    id_usuario=auth.user.id_usuario,
+                    permission_code=code,
+                )
+            except PermissionDeniedError as exc:
+                last_error = exc
+        raise last_error or PermissionDeniedError()
+
+    return dependency
+
+
 _view_access = require_permission(PermissionCode.BUS_VIEW)
 _admin_access = require_permission(PermissionCode.BUS_ADMIN)
 _manual_access = require_permission(PermissionCode.BUS_MANUAL_REGISTER)
 _export_access = require_permission(PermissionCode.BUS_EXPORT)
+_view_or_manual_access = _require_any_onibus_permission(
+    PermissionCode.BUS_VIEW, PermissionCode.BUS_MANUAL_REGISTER
+)
+_view_or_admin_access = _require_any_onibus_permission(
+    PermissionCode.BUS_VIEW, PermissionCode.BUS_ADMIN
+)
 
 
 def _csv_response(content: str, *, filename: str) -> Response:
@@ -142,7 +177,7 @@ def list_veiculos(
     db: DatabaseSession,
     response: Response,
     ativo: bool | None = None,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> list[OnibusVeiculoResponse]:
     """Lista os ônibus cadastrados."""
     _no_store(response)
@@ -203,7 +238,7 @@ def list_rotas(
     db: DatabaseSession,
     response: Response,
     ativo: bool | None = None,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> list[OnibusRotaResponse]:
     """Lista as rotas de ônibus ordenadas por horário previsto."""
     _no_store(response)
@@ -251,7 +286,7 @@ def list_terminais(
     db: DatabaseSession,
     response: Response,
     ativo: bool | None = None,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> list[OnibusTerminalResponse]:
     """Lista os terminais cadastrados e seu estado de pareamento."""
     _no_store(response)
@@ -312,7 +347,7 @@ def generate_terminal_pairing_code(
 def get_universal_driver_register_pin_status(
     db: DatabaseSession,
     response: Response,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> OnibusUniversalCadastroPinStatusResponse:
     """Informa se o PIN universal de cadastro de motoristas no aplicativo está configurado."""
     _no_store(response)
@@ -377,7 +412,7 @@ def list_pessoas(
     busca: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> OnibusPessoaPage:
     """Lista colaboradores e motoristas com filtros e contagem de templates faciais."""
     _no_store(response)
@@ -399,7 +434,9 @@ def export_pessoas_uso_csv(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = Query(default=None, ge=1),
     busca: str | None = Query(default=None, max_length=120),
     access: AuthorizationContext = Depends(_export_access),  # noqa: B008
 ) -> Response:
@@ -410,7 +447,9 @@ def export_pessoas_uso_csv(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
+        id_pessoa=id_pessoa,
         busca=busca,
     )
     return _csv_response(content, filename="onibus-uso-por-colaborador.csv")
@@ -423,7 +462,9 @@ def list_pessoas_uso(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = Query(default=None, ge=1),
     busca: str | None = Query(default=None, max_length=120),
     ordenacao: OnibusPessoaUsoSort = "viagens_desc",
     limit: int = Query(default=50, ge=1, le=100),
@@ -438,7 +479,9 @@ def list_pessoas_uso(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
+        id_pessoa=id_pessoa,
         busca=busca,
         ordenacao=ordenacao,
         limit=limit,
@@ -453,6 +496,9 @@ def list_pessoa_embarques(
     response: Response,
     de: date | None = None,
     ate: date | None = None,
+    id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
+    sentido: OnibusSentido | None = None,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     access: AuthorizationContext = Depends(_view_access),  # noqa: B008
@@ -465,6 +511,9 @@ def list_pessoa_embarques(
         access=access,
         de=de,
         ate=ate,
+        id_rota=id_rota,
+        sem_rota=sem_rota,
+        sentido=sentido,
         limit=limit,
         offset=offset,
     )
@@ -475,7 +524,7 @@ def get_pessoa(
     id_pessoa: int,
     db: DatabaseSession,
     response: Response,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_admin_access),  # noqa: B008
 ) -> OnibusPessoaResponse:
     """Detalha um colaborador ou motorista cadastrado."""
     _no_store(response)
@@ -767,11 +816,17 @@ def sync_terminal_offline(
     payload: OnibusTerminalSyncRequest,
     db: DatabaseSession,
     response: Response,
+    background_tasks: BackgroundTasks,
     terminal: OnibusTerminal = Depends(_current_terminal),  # noqa: B008
 ) -> OnibusTerminalSyncResponse:
     """Sincroniza em ordem os registros enfileirados offline no celular do ônibus."""
     _no_store(response)
-    return terminal_service.sync_offline_batch(db, terminal=terminal, payload=payload)
+    sync_resp, closed_viagem_ids = terminal_service.sync_offline_batch_with_closed_ids(
+        db, terminal=terminal, payload=payload
+    )
+    for viagem_id in closed_viagem_ids:
+        background_tasks.add_task(cobli_service.sync_viagem_trajeto_in_background, viagem_id)
+    return sync_resp
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +942,7 @@ def create_manual_boarding(
 def get_evidencia_image(
     id_evidencia: int,
     db: DatabaseSession,
-    access: AuthorizationContext = Depends(_view_access),  # noqa: B008
+    access: AuthorizationContext = Depends(_view_or_manual_access),  # noqa: B008
 ) -> Response:
     """Devolve foto JPEG descriptografada (sem cache) e grava evento EVIDENCIA_VISUALIZADA."""
     jpeg_bytes = management_service.get_evidencia_image(
@@ -918,6 +973,7 @@ def export_viagens_csv(
     ate: date | None = None,
     id_veiculo: int | None = Query(default=None, ge=1),
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     status_filtro: OnibusViagemStatusFiltro = Query(  # noqa: B008
         default="TODAS", alias="status"
@@ -932,6 +988,7 @@ def export_viagens_csv(
         ate=ate,
         id_veiculo=id_veiculo,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         status=status_filtro,
     )
@@ -946,6 +1003,7 @@ def list_viagens(
     ate: date | None = None,
     id_veiculo: int | None = Query(default=None, ge=1),
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     status_filtro: OnibusViagemStatusFiltro = Query(  # noqa: B008
         default="TODAS", alias="status"
@@ -963,6 +1021,7 @@ def list_viagens(
         ate=ate,
         id_veiculo=id_veiculo,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         status=status_filtro,
         limit=limit,
@@ -1083,6 +1142,7 @@ def export_indicadores_csv(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     id_pessoa: int | None = Query(default=None, ge=1),
     access: AuthorizationContext = Depends(_export_access),  # noqa: B008
@@ -1094,6 +1154,7 @@ def export_indicadores_csv(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         id_pessoa=id_pessoa,
     )
@@ -1139,6 +1200,7 @@ def get_indicadores(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = Query(default=None, ge=1),
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     id_pessoa: int | None = Query(default=None, ge=1),
     access: AuthorizationContext = Depends(_view_access),  # noqa: B008
@@ -1151,6 +1213,7 @@ def get_indicadores(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         id_pessoa=id_pessoa,
     )

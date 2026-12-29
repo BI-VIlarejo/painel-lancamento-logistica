@@ -131,13 +131,9 @@ class InMemoryWindowLimiter:
 def require_onibus_scope(
     db: Session,
     access: AuthorizationContext,
-    *,
-    allow_any_sector: bool = False,
 ) -> None:
-    """Exige escopo GLOBAL ou do setor RH para operações administrativas e de gestão."""
+    """Exige escopo GLOBAL ou do setor RH em todos os endpoints do Controle do Ônibus."""
     if any(grant.tipo_escopo == "GLOBAL" for grant in access.grants):
-        return
-    if allow_any_sector and access.grants:
         return
     sector = repository.get_active_sector_by_code(db, codigo=RH_SECTOR_CODE)
     if sector is not None and any(
@@ -153,11 +149,19 @@ def require_onibus_scope(
 def _require_onibus_scope(
     db: Session,
     access: AuthorizationContext,
-    *,
-    allow_any_sector: bool = False,
 ) -> None:
     """Delega verificação de escopo organizacional (RH/global) para ``require_onibus_scope``."""
-    require_onibus_scope(db, access, allow_any_sector=allow_any_sector)
+    require_onibus_scope(db, access)
+
+
+def is_terminal_paired(terminal: OnibusTerminal | None) -> bool:
+    """Regra única de pareamento vigente: ativo, com token salvo e não revogado."""
+    return (
+        terminal is not None
+        and terminal.ativo
+        and terminal.hash_token_terminal is not None
+        and terminal.token_revogado_em is None
+    )
 
 
 def _veiculo_response(veiculo: OnibusVeiculo) -> OnibusVeiculoResponse:
@@ -198,11 +202,7 @@ def _terminal_response(
     nome_veiculo: str | None,
 ) -> OnibusTerminalResponse:
     """Serializa ``OnibusTerminal`` ocultando hashes e derivando status ``pareado``."""
-    pareado = (
-        terminal.ativo
-        and terminal.hash_token_terminal is not None
-        and terminal.token_revogado_em is None
-    )
+    pareado = is_terminal_paired(terminal)
     return OnibusTerminalResponse(
         id_terminal=terminal.id_terminal,
         codigo_terminal=UUID(terminal.codigo_terminal),
@@ -885,7 +885,7 @@ def search_active_pessoas(
 ) -> list[OnibusPessoaSearchItem]:
     """Busca rápida de pessoas ativas para autocomplete da supervisão no registro manual."""
     try:
-        _require_onibus_scope(db, access, allow_any_sector=True)
+        _require_onibus_scope(db, access)
         cleaned = query.strip()
         if len(cleaned) < 3:
             raise ConflictError("Informe pelo menos 3 caracteres para buscar o colaborador.")
@@ -946,8 +946,7 @@ def create_pessoa(
     try:
         _require_onibus_scope(db, access)
         if payload.matricula:
-            matricula = payload.matricula
-            existing = repository.get_pessoa_by_matricula(db, matricula)
+            existing = repository.get_pessoa_by_matricula(db, payload.matricula)
             if existing is not None:
                 if not existing.ativo:
                     raise ConflictError(
@@ -955,8 +954,6 @@ def create_pessoa(
                         "Reative o registro existente em vez de criar duplicado."
                     )
                 raise ConflictError("Já existe um colaborador ativo cadastrado com essa matrícula.")
-        else:
-            matricula = repository.generate_next_auto_matricula(db)
 
         rota_nome: str | None = None
         if payload.id_rota_habitual is not None:
@@ -966,48 +963,61 @@ def create_pessoa(
             rota_nome = rota.nome
 
         now = _now()
-        pessoa = repository.add_pessoa(
-            db,
-            OnibusPessoa(
-                codigo_pessoa=str(uuid4()),
-                nome_completo=payload.nome_completo,
-                matricula=matricula,
-                setor_trabalho=payload.setor_trabalho,
-                eh_passageiro=payload.eh_passageiro,
-                eh_motorista=payload.eh_motorista,
-                id_rota_habitual=payload.id_rota_habitual,
-                biometria_situacao="PENDENTE",
-                ativo=True,
-                criado_por=access.id_usuario,
-                criado_em=now,
-                atualizado_em=now,
-            ),
-        )
-        repository.add_evento(
-            db,
-            entidade_tipo="PESSOA",
-            entidade_id=pessoa.id_pessoa,
-            tipo_evento="PESSOA_CRIADA",
-            id_usuario_ator=access.id_usuario,
-            ocorrido_em=now,
-            detalhes={
-                "matricula": pessoa.matricula,
-                "eh_passageiro": pessoa.eh_passageiro,
-                "eh_motorista": pessoa.eh_motorista,
-            },
-        )
-        db.commit()
-        return _pessoa_response(
-            pessoa,
-            nome_rota_habitual=rota_nome,
-            quantidade_templates=0,
-        )
+        max_attempts = 3 if not payload.matricula else 1
+        for attempt in range(1, max_attempts + 1):
+            matricula = (
+                payload.matricula
+                if payload.matricula
+                else repository.generate_next_auto_matricula(db)
+            )
+            try:
+                pessoa = repository.add_pessoa(
+                    db,
+                    OnibusPessoa(
+                        codigo_pessoa=str(uuid4()),
+                        nome_completo=payload.nome_completo,
+                        matricula=matricula,
+                        setor_trabalho=payload.setor_trabalho,
+                        eh_passageiro=payload.eh_passageiro,
+                        eh_motorista=payload.eh_motorista,
+                        id_rota_habitual=payload.id_rota_habitual,
+                        biometria_situacao="PENDENTE",
+                        ativo=True,
+                        criado_por=access.id_usuario,
+                        criado_em=now,
+                        atualizado_em=now,
+                    ),
+                )
+                repository.add_evento(
+                    db,
+                    entidade_tipo="PESSOA",
+                    entidade_id=pessoa.id_pessoa,
+                    tipo_evento="PESSOA_CRIADA",
+                    id_usuario_ator=access.id_usuario,
+                    ocorrido_em=now,
+                    detalhes={
+                        "matricula": pessoa.matricula,
+                        "eh_passageiro": pessoa.eh_passageiro,
+                        "eh_motorista": pessoa.eh_motorista,
+                    },
+                )
+                db.commit()
+                return _pessoa_response(
+                    pessoa,
+                    nome_rota_habitual=rota_nome,
+                    quantidade_templates=0,
+                )
+            except IntegrityError as exc:
+                db.rollback()
+                if payload.matricula is None and attempt < max_attempts:
+                    continue
+                raise ConflictError(
+                    "Já existe um colaborador cadastrado com essa matrícula."
+                ) from exc
+        raise ConflictError("Já existe um colaborador cadastrado com essa matrícula.")
     except ConflictError, NotFoundError, PermissionDeniedError:
         db.rollback()
         raise
-    except IntegrityError as exc:
-        db.rollback()
-        raise ConflictError("Já existe um colaborador cadastrado com essa matrícula.") from exc
     except SQLAlchemyError as exc:
         raise _database_unavailable(db, exc) from exc
 
@@ -1071,8 +1081,9 @@ def update_pessoa(
         if "ativo" in fields and payload.ativo is not None:
             was_active = pessoa.ativo
             pessoa.ativo = payload.ativo
-            # Decisão 2A (LGPD): ao inativar, apaga vetores faciais fisicamente na hora.
+            # Decisão 2A (LGPD): ao inativar, apaga vetores faciais e PIN do motorista.
             if was_active and not payload.ativo:
+                pessoa.hash_pin_motorista = None
                 biometry_removed = repository.delete_templates_for_pessoa(db, pessoa.id_pessoa)
                 if pessoa.biometria_situacao == "CADASTRADA" or biometry_removed > 0:
                     pessoa.biometria_situacao = "PENDENTE"

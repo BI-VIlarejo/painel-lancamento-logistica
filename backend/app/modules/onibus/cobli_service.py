@@ -45,7 +45,12 @@ _PLATE_MISS_COOLDOWN_SECONDS = 120.0
 _LIVE_TRIP_CACHE_TTL_SECONDS = 25.0
 _LIVE_TRIP_CACHE_MAX_SIZE = 200
 _MANUAL_SYNC_COOLDOWN_SECONDS = 20.0
+_COOLDOWN_DICT_MAX_SIZE = 512
 _FINALIZE_GRACE_SECONDS = 180.0
+_CRON_RETRY_BACKOFF_MINUTES = 30
+_CRON_FRESH_RETRY_WINDOW_MINUTES = 15
+_EMPTY_TRIP_FINALIZE_HOURS = 24
+_TELEMETRY_TIMEOUT_SECONDS = 4.0
 _MIN_MOVE_METERS_FOR_STORE = 4.0
 _MAX_PLAUSIBLE_SPEED_KMH = 160.0
 _MAX_ZERO_DT_JUMP_METERS = 150.0
@@ -145,6 +150,24 @@ def invalidate_vehicle_live_cache(db: Session, id_veiculo: int) -> None:
         invalidate_trip_live_cache(open_trip.id_viagem)
 
 
+def _prune_timestamp_dict(
+    bucket: dict[Any, float],
+    *,
+    now_mono: float,
+    ttl_seconds: float,
+) -> None:
+    """Remove entradas expiradas e limita tamanho máximo dos mapas de cooldown/miss em RAM."""
+    if len(bucket) <= _COOLDOWN_DICT_MAX_SIZE // 2:
+        return
+    expired = [k for k, ts in bucket.items() if now_mono - ts >= ttl_seconds]
+    for k in expired:
+        bucket.pop(k, None)
+    if len(bucket) > _COOLDOWN_DICT_MAX_SIZE:
+        oldest = sorted(bucket.items(), key=lambda item: item[1])
+        for k, _ in oldest[: len(bucket) - _COOLDOWN_DICT_MAX_SIZE]:
+            bucket.pop(k, None)
+
+
 def _put_live_cache(id_viagem: int, response: OnibusViagemTrajetoResponse) -> None:
     now_mono = time.monotonic()
     with _cache_lock:
@@ -233,28 +256,59 @@ def _haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> flo
     return _EARTH_RADIUS_KM * 1000.0 * c
 
 
+def _is_implausible_step(
+    prev: OnibusTrajetoPonto,
+    curr: OnibusTrajetoPonto,
+    dist_m: float,
+) -> bool:
+    if prev.capturado_em is None or curr.capturado_em is None:
+        return False
+    dt_sec = (curr.capturado_em - prev.capturado_em).total_seconds()
+    if dt_sec <= 0 and dist_m > _MAX_ZERO_DT_JUMP_METERS:
+        return True
+    return dt_sec > 0 and (dist_m / dt_sec) * 3.6 > _MAX_PLAUSIBLE_SPEED_KMH
+
+
 def _sanitize_points_and_distance(
     raw_points: Sequence[OnibusTrajetoPonto],
 ) -> tuple[list[OnibusTrajetoPonto], Decimal]:
-    """Filtra outliers de salto GPS (>160 km/h) sem ancorar no ponto ruim e calcula KM real."""
+    """Ordena por timestamp, descarta 1º ponto outlier e saltos >160 km/h e calcula KM real."""
     if not raw_points:
         return [], Decimal("0.00")
 
-    clean: list[OnibusTrajetoPonto] = [raw_points[0]]
-    total_meters = 0.0
-    anchor = raw_points[0]
+    ordered = list(raw_points)
+    if len(ordered) > 1 and all(pt.capturado_em is not None for pt in ordered):
+        ordered.sort(key=lambda pt: pt.capturado_em or datetime.min)
 
-    for curr in raw_points[1:]:
+    # Proteção contra 1º fix GPS corrompido: se p0->p1 for salto impossível mas p1->p2 for
+    # consistente, descarta p0 em vez de ancorar nele e rejeitar o restante da viagem.
+    start_idx = 0
+    while len(ordered) - start_idx >= 3:
+        p0, p1, p2 = ordered[start_idx], ordered[start_idx + 1], ordered[start_idx + 2]
+        d01 = _haversine_meters(p0.lat, p0.lng, p1.lat, p1.lng)
+        d12 = _haversine_meters(p1.lat, p1.lng, p2.lat, p2.lng)
+        if _is_implausible_step(p0, p1, d01) and not _is_implausible_step(p1, p2, d12):
+            start_idx += 1
+        else:
+            break
+
+    trimmed = ordered[start_idx:]
+    clean: list[OnibusTrajetoPonto] = [trimmed[0]]
+    total_meters = 0.0
+    anchor = trimmed[0]
+
+    for curr in trimmed[1:]:
         dist_m = _haversine_meters(anchor.lat, anchor.lng, curr.lat, curr.lng)
-        if anchor.capturado_em is not None and curr.capturado_em is not None:
-            dt_sec = (curr.capturado_em - anchor.capturado_em).total_seconds()
-            if dt_sec <= 0 and dist_m > _MAX_ZERO_DT_JUMP_METERS:
-                continue
-            if dt_sec > 0 and (dist_m / dt_sec) * 3.6 > _MAX_PLAUSIBLE_SPEED_KMH:
-                # Descarta ponto corrompido mantendo a âncora válida anterior
-                continue
+        if _is_implausible_step(anchor, curr, dist_m):
+            # Descarta ponto corrompido mantendo a âncora válida anterior
+            continue
+        is_same_instant = (
+            anchor.capturado_em is not None
+            and curr.capturado_em is not None
+            and (curr.capturado_em - anchor.capturado_em).total_seconds() <= 0
+        )
         clean.append(curr)
-        if dist_m >= 3.0:
+        if dist_m >= 3.0 and not is_same_instant:
             total_meters += dist_m
         anchor = curr
 
@@ -263,18 +317,12 @@ def _sanitize_points_and_distance(
     return clean, km
 
 
-def compute_haversine_km(points: Sequence[OnibusTrajetoPonto]) -> Decimal:
-    """Calcula a distância real em KM filtrando micro-ruído parado e saltos GPS impossíveis."""
-    _, km = _sanitize_points_and_distance(points)
-    return km
-
-
 def _cobli_get_json(
     endpoint: str,
     *,
     params: dict[str, Any] | None = None,
 ) -> Any:
-    """Executa GET autenticado na API da Cobli com pool reutilizável e 1 retry curto."""
+    """Executa GET autenticado na API da Cobli com pool reutilizável e retry curto."""
     settings = get_settings()
     api_key = settings.effective_cobli_api_key
     if not api_key:
@@ -287,27 +335,35 @@ def _cobli_get_json(
         "Accept": "application/json",
     }
     client = _get_http_client()
+    # Telemetria ao vivo é best-effort: timeout curto (4s) e sem retry para não travar o mapa.
+    is_telemetry = endpoint.rstrip("/").endswith("/telemetry")
+    request_timeout = (
+        min(float(settings.cobli_timeout_seconds), _TELEMETRY_TIMEOUT_SECONDS)
+        if is_telemetry
+        else float(settings.cobli_timeout_seconds)
+    )
+    max_attempts = 1 if is_telemetry else 2
 
-    for attempt in range(2):
+    for attempt in range(max_attempts):
         try:
             response = client.get(
                 url,
                 params=params,
                 headers=headers,
-                timeout=settings.cobli_timeout_seconds,
+                timeout=request_timeout,
             )
         except httpx.HTTPError as exc:
             logger.warning(
                 "Erro de rede ao consultar Cobli (%s): %s", endpoint, exc.__class__.__name__
             )
-            if attempt == 0:
+            if attempt + 1 < max_attempts:
                 time.sleep(0.4)
                 continue
             raise CobliIntegrationError(
                 "Não foi possível conectar ao serviço de rastreamento Cobli no momento."
             ) from exc
 
-        if response.status_code in _RETRYABLE_STATUS_CODES and attempt == 0:
+        if response.status_code in _RETRYABLE_STATUS_CODES and attempt + 1 < max_attempts:
             retry_after_raw = response.headers.get("Retry-After")
             delay = 0.6
             if retry_after_raw:
@@ -419,39 +475,43 @@ def _fetch_cobli_vehicles_by_plate(*, force_refresh: bool = False) -> dict[str, 
         return by_plate
 
 
-def _resolve_vehicle_cobli_binding(
-    db: Session,
-    veiculo: OnibusVeiculo,
+def _resolve_cobli_binding_http(
     *,
+    saved_vehicle_id: str | None,
+    saved_device_id: str | None,
+    placa: str | None,
     force_refresh: bool = False,
-) -> tuple[str | None, str | None]:
-    """Retorna ``(cobli_vehicle_id, cobli_device_id)`` com cache negativo de 120s para miss."""
-    if not force_refresh and veiculo.cobli_device_id:
-        return veiculo.cobli_vehicle_id, veiculo.cobli_device_id
+) -> tuple[str | None, str | None, bool]:
+    """Resolve vínculo Cobli via HTTP (sem segurar transação de banco) com cache de miss 120s."""
+    if not force_refresh and saved_device_id:
+        return saved_vehicle_id, saved_device_id, False
 
-    norm_plate = normalize_plate(veiculo.placa)
+    norm_plate = normalize_plate(placa)
     if not norm_plate:
-        return None, None
+        return None, None, False
 
     if not force_refresh:
         now_mono = time.monotonic()
         with _cache_lock:
             missed_at = _plate_miss_cache.get(norm_plate)
             if missed_at is not None and now_mono - missed_at < _PLATE_MISS_COOLDOWN_SECONDS:
-                return None, None
+                return None, None, False
 
     by_plate = _fetch_cobli_vehicles_by_plate(force_refresh=force_refresh)
     match = by_plate.get(norm_plate)
     if match is None:
+        now_mono = time.monotonic()
         with _cache_lock:
-            _plate_miss_cache[norm_plate] = time.monotonic()
-        return None, None
+            _prune_timestamp_dict(
+                _plate_miss_cache,
+                now_mono=now_mono,
+                ttl_seconds=_PLATE_MISS_COOLDOWN_SECONDS,
+            )
+            _plate_miss_cache[norm_plate] = now_mono
+        return None, None, False
 
-    if veiculo.cobli_vehicle_id != match.vehicle_id or veiculo.cobli_device_id != match.device_id:
-        veiculo.cobli_vehicle_id = match.vehicle_id
-        veiculo.cobli_device_id = match.device_id
-        db.flush()
-    return match.vehicle_id, match.device_id
+    changed = saved_vehicle_id != match.vehicle_id or saved_device_id != match.device_id
+    return match.vehicle_id, match.device_id, changed
 
 
 def _parse_stop_duration_sec(s_props: dict[str, Any]) -> int | None:
@@ -850,12 +910,14 @@ def _should_mark_finalized(
     points_count: int,
     forcar_sync: bool,
 ) -> bool:
-    """Só congela snapshot quando encerrada + possui pontos + após janela de ingestão Cobli."""
-    if viagem.encerrada_em is None or points_count <= 0:
+    """Congela snapshot pós-janela de ingestão (ou após 24h encerrada sem pontos)."""
+    if viagem.encerrada_em is None:
         return False
-    if forcar_sync:
-        return True
-    return (now - viagem.encerrada_em).total_seconds() >= _FINALIZE_GRACE_SECONDS
+    if points_count > 0:
+        if forcar_sync:
+            return True
+        return (now - viagem.encerrada_em).total_seconds() >= _FINALIZE_GRACE_SECONDS
+    return (now - viagem.encerrada_em) >= timedelta(hours=_EMPTY_TRIP_FINALIZE_HOURS)
 
 
 def _sync_trip_from_cobli(
@@ -863,45 +925,56 @@ def _sync_trip_from_cobli(
     *,
     viagem: OnibusViagem,
     veiculo: OnibusVeiculo,
-    existing_snap: OnibusViagemTrajeto | None,
     now: datetime,
     forcar_sync: bool = False,
 ) -> OnibusViagemTrajetoResponse:
-    """Consulta a Cobli para uma viagem (aberta ou encerrada), atualiza snapshot e KM real."""
+    """Consulta Cobli sem reter conexão RDS durante HTTP e persiste snapshot + KM real."""
     is_open = viagem.encerrada_em is None
+    viagem_id = viagem.id_viagem
+    viagem_codigo = viagem.codigo_viagem
+    janela_inicio = viagem.iniciada_em
+    janela_fim = now if is_open else (viagem.encerrada_em or now)
+    if janela_fim < janela_inicio:
+        janela_fim = janela_inicio
+    veiculo_id = veiculo.id_veiculo
+    veiculo_placa = veiculo.placa
+    saved_vehicle_id = veiculo.cobli_vehicle_id
+    saved_device_id = veiculo.cobli_device_id
+
     settings = get_settings()
     if not settings.effective_cobli_api_key:
         return OnibusViagemTrajetoResponse(
-            codigo_viagem=UUID(viagem.codigo_viagem),
+            codigo_viagem=UUID(viagem_codigo),
             disponivel=False,
             ao_vivo=is_open,
             status="NAO_CONFIGURADO",
             mensagem="Integração de rastreamento Cobli não habilitada neste ambiente.",
         )
 
-    # Em sync manual só força busca de veículos se o ônibus ainda não estiver vinculado
-    cobli_vehicle_id, cobli_device_id = _resolve_vehicle_cobli_binding(
-        db,
-        veiculo,
-        force_refresh=forcar_sync and not veiculo.cobli_device_id,
+    trajeto_table_available = repository.is_trajeto_table_available(db)
+
+    # Libera a conexão do pool MySQL RDS antes das chamadas HTTP externas à Cobli.
+    if db.in_transaction():
+        db.rollback()
+
+    cobli_vehicle_id, cobli_device_id, binding_changed = _resolve_cobli_binding_http(
+        saved_vehicle_id=saved_vehicle_id,
+        saved_device_id=saved_device_id,
+        placa=veiculo_placa,
+        force_refresh=forcar_sync and not saved_device_id,
     )
     if not cobli_device_id:
         return OnibusViagemTrajetoResponse(
-            codigo_viagem=UUID(viagem.codigo_viagem),
+            codigo_viagem=UUID(viagem_codigo),
             disponivel=False,
             ao_vivo=is_open,
             status="VEICULO_NAO_VINCULADO",
             mensagem=(
-                f"Nenhum rastreador Cobli encontrado para a placa {veiculo.placa}."
-                if veiculo.placa
+                f"Nenhum rastreador Cobli encontrado para a placa {veiculo_placa}."
+                if veiculo_placa
                 else "Cadastre a placa deste ônibus em Cadastros → Ônibus para vincular à Cobli."
             ),
         )
-
-    janela_inicio = viagem.iniciada_em
-    janela_fim = now if is_open else (viagem.encerrada_em or now)
-    if janela_fim < janela_inicio:
-        janela_fim = janela_inicio
 
     raw_trip = _cobli_get_json(
         "/herbie-1.1/dash/device-trip",
@@ -914,11 +987,45 @@ def _sync_trip_from_cobli(
     parsed = _parse_cobli_device_trip(raw_trip)
     posicao_atual = _fetch_live_telemetry(cobli_device_id) if is_open else None
 
-    # Nunca sobrescreve um trajeto já populado com uma resposta vazia da Cobli
-    if len(parsed.points) == 0 and existing_snap is not None and existing_snap.pontos_count > 0:
+    # Reabre transação curta apenas para persistir o vínculo/snapshot no banco.
+    viagem_db = repository.get_viagem_by_codigo(db, viagem_codigo)
+    if viagem_db is None:
+        raise NotFoundError("Viagem não encontrada.")
+    veiculo_db = repository.get_veiculo(db, veiculo_id)
+    if veiculo_db is not None and binding_changed:
+        veiculo_db.cobli_vehicle_id = cobli_vehicle_id
+        veiculo_db.cobli_device_id = cobli_device_id
+        db.flush()
+
+    existing_snap_db = (
+        repository.get_viagem_trajeto(db, viagem_id) if trajeto_table_available else None
+    )
+    is_open = viagem_db.encerrada_em is None
+    sync_now = _now()
+
+    # Nunca sobrescreve trajeto já populado com resposta vazia, mas atualiza sincronizado_em
+    # e finaliza pós-janela para evitar reprocessamento infinito no cron.
+    if (
+        len(parsed.points) == 0
+        and existing_snap_db is not None
+        and existing_snap_db.pontos_count > 0
+    ):
+        existing_snap_db.sincronizado_em = sync_now
+        if _should_mark_finalized(
+            viagem_db,
+            now=sync_now,
+            points_count=existing_snap_db.pontos_count,
+            forcar_sync=forcar_sync,
+        ):
+            existing_snap_db.finalizado = True
+            if existing_snap_db.distancia_km is not None:
+                _apply_real_km_to_viagem(
+                    viagem_db, existing_snap_db.distancia_km, is_open=False
+                )
+        db.commit()
         return _snapshot_to_response(
-            viagem,
-            existing_snap,
+            viagem_db,
+            existing_snap_db,
             ao_vivo=is_open,
             posicao_atual=posicao_atual,
             mensagem=(
@@ -927,18 +1034,18 @@ def _sync_trip_from_cobli(
             ),
         )
 
-    _apply_real_km_to_viagem(viagem, parsed.distancia_km, is_open=is_open)
+    _apply_real_km_to_viagem(viagem_db, parsed.distancia_km, is_open=is_open)
     is_final = _should_mark_finalized(
-        viagem,
-        now=now,
+        viagem_db,
+        now=sync_now,
         points_count=len(parsed.points),
         forcar_sync=forcar_sync,
     )
 
-    if repository.is_trajeto_table_available(db):
+    if trajeto_table_available:
         snap = repository.upsert_viagem_trajeto(
             db,
-            id_viagem=viagem.id_viagem,
+            id_viagem=viagem_db.id_viagem,
             fonte="COBLI",
             cobli_vehicle_id=cobli_vehicle_id,
             cobli_device_id=cobli_device_id,
@@ -951,12 +1058,12 @@ def _sync_trip_from_cobli(
             paradas_count=len(parsed.stops),
             pontos_json=_serialize_points(parsed.points),
             paradas_json=_serialize_stops(parsed.stops),
-            sincronizado_em=now,
+            sincronizado_em=sync_now,
             finalizado=is_final,
         )
         db.commit()
         return _snapshot_to_response(
-            viagem,
+            viagem_db,
             snap,
             ao_vivo=is_open,
             posicao_atual=posicao_atual,
@@ -964,14 +1071,14 @@ def _sync_trip_from_cobli(
 
     db.commit()
     return _build_trajeto_response(
-        viagem=viagem,
+        viagem=viagem_db,
         ao_vivo=is_open,
         fonte="COBLI",
         cobli_vehicle_id=cobli_vehicle_id,
         cobli_device_id=cobli_device_id,
         janela_inicio_em=janela_inicio,
         janela_fim_em=janela_fim,
-        sincronizado_em=now,
+        sincronizado_em=sync_now,
         distancia_km=parsed.distancia_km,
         velocidade_media_kmh=parsed.velocidade_media_kmh,
         velocidade_max_kmh=parsed.velocidade_max_kmh,
@@ -1005,10 +1112,18 @@ def get_viagem_trajeto(
         if veiculo is None:
             raise NotFoundError("Ônibus da viagem não encontrado.")
 
+        viagem_id = viagem.id_viagem
+        viagem_codigo_str = viagem.codigo_viagem
+
         if forcar_sync:
             now_mono = time.monotonic()
             with _cache_lock:
-                last_sync = _manual_trip_sync_at.get(viagem.id_viagem)
+                _prune_timestamp_dict(
+                    _manual_trip_sync_at,
+                    now_mono=now_mono,
+                    ttl_seconds=_MANUAL_SYNC_COOLDOWN_SECONDS,
+                )
+                last_sync = _manual_trip_sync_at.get(viagem_id)
                 if last_sync is not None and now_mono - last_sync < _MANUAL_SYNC_COOLDOWN_SECONDS:
                     wait_s = max(1, int(_MANUAL_SYNC_COOLDOWN_SECONDS - (now_mono - last_sync)))
                     raise APIError(
@@ -1016,15 +1131,23 @@ def get_viagem_trajeto(
                         code="too_many_requests",
                         message=f"Aguarde {wait_s}s antes de sincronizar novamente este trajeto.",
                     )
-                _manual_trip_sync_at[viagem.id_viagem] = now_mono
 
-        trip_lock = _get_trip_lock(viagem.id_viagem)
+        trip_lock = _get_trip_lock(viagem_id)
         with trip_lock:
+            # Encerra eventual transação read-only anterior ao lock para abrir snapshot
+            # InnoDB REPEATABLE READ novo e enxergar snapshots commitados concorrentemente.
+            if db.in_transaction():
+                db.rollback()
+            viagem = repository.get_viagem_by_codigo(db, viagem_codigo_str)
+            if viagem is None:
+                raise NotFoundError("Viagem não encontrada.")
+            veiculo = repository.get_veiculo(db, viagem.id_veiculo)
+            if veiculo is None:
+                raise NotFoundError("Ônibus da viagem não encontrado.")
             is_open = viagem.encerrada_em is None
+            trajeto_table_available = repository.is_trajeto_table_available(db)
             existing_snap = (
-                repository.get_viagem_trajeto(db, viagem.id_viagem)
-                if repository.is_trajeto_table_available(db)
-                else None
+                repository.get_viagem_trajeto(db, viagem_id) if trajeto_table_available else None
             )
 
             if (
@@ -1049,9 +1172,9 @@ def get_viagem_trajeto(
             if is_open and not forcar_sync:
                 now_mono = time.monotonic()
                 with _cache_lock:
-                    cached = _live_trip_cache.get(viagem.id_viagem)
+                    cached = _live_trip_cache.get(viagem_id)
                     if cached is not None and now_mono - cached[0] < _LIVE_TRIP_CACHE_TTL_SECONDS:
-                        _live_trip_cache.move_to_end(viagem.id_viagem)
+                        _live_trip_cache.move_to_end(viagem_id)
                         return cached[1]
 
             try:
@@ -1059,16 +1182,25 @@ def get_viagem_trajeto(
                     db,
                     viagem=viagem,
                     veiculo=veiculo,
-                    existing_snap=existing_snap,
                     now=_now(),
                     forcar_sync=forcar_sync,
                 )
             except CobliIntegrationError as exc:
                 db.rollback()
-                if existing_snap is not None and existing_snap.pontos_count > 0:
+                fallback_viagem = repository.get_viagem_by_codigo(db, viagem_codigo_str)
+                fallback_snap = (
+                    repository.get_viagem_trajeto(db, viagem_id)
+                    if trajeto_table_available and fallback_viagem is not None
+                    else None
+                )
+                if (
+                    fallback_viagem is not None
+                    and fallback_snap is not None
+                    and fallback_snap.pontos_count > 0
+                ):
                     return _snapshot_to_response(
-                        viagem,
-                        existing_snap,
+                        fallback_viagem,
+                        fallback_snap,
                         ao_vivo=is_open,
                         mensagem=(
                             "Exibindo último trajeto salvo "
@@ -1076,17 +1208,27 @@ def get_viagem_trajeto(
                         ),
                     )
                 return OnibusViagemTrajetoResponse(
-                    codigo_viagem=UUID(viagem.codigo_viagem),
+                    codigo_viagem=UUID(viagem_codigo_str),
                     disponivel=False,
                     ao_vivo=is_open,
                     status="ERRO_COBLI",
                     mensagem=str(exc),
                 )
 
+            if forcar_sync and response.status != "NAO_CONFIGURADO":
+                now_mono = time.monotonic()
+                with _cache_lock:
+                    _prune_timestamp_dict(
+                        _manual_trip_sync_at,
+                        now_mono=now_mono,
+                        ttl_seconds=_MANUAL_SYNC_COOLDOWN_SECONDS,
+                    )
+                    _manual_trip_sync_at[viagem_id] = now_mono
+
             if is_open and response.status in {"AO_VIVO", "SINCRONIZADO", "SEM_PONTOS"}:
-                _put_live_cache(viagem.id_viagem, response)
+                _put_live_cache(viagem_id, response)
             elif not is_open:
-                invalidate_trip_live_cache(viagem.id_viagem)
+                invalidate_trip_live_cache(viagem_id)
             return response
     except APIError:
         raise
@@ -1101,17 +1243,19 @@ def try_sync_closed_trip_trajeto(db: Session, viagem: OnibusViagem) -> None:
     """Best-effort: sincroniza trajeto e KM real da Cobli para uma viagem encerrada."""
     if viagem.encerrada_em is None:
         return
-    invalidate_trip_live_cache(viagem.id_viagem)
+    viagem_id = viagem.id_viagem
+    viagem_codigo = viagem.codigo_viagem
+    invalidate_trip_live_cache(viagem_id)
     if not get_settings().effective_cobli_api_key:
         return
-    trip_lock = _get_trip_lock(viagem.id_viagem)
+    trip_lock = _get_trip_lock(viagem_id)
     with trip_lock:
         try:
             veiculo = repository.get_veiculo(db, viagem.id_veiculo)
             if veiculo is None or (not veiculo.cobli_device_id and not veiculo.placa):
                 return
             existing_snap = (
-                repository.get_viagem_trajeto(db, viagem.id_viagem)
+                repository.get_viagem_trajeto(db, viagem_id)
                 if repository.is_trajeto_table_available(db)
                 else None
             )
@@ -1121,15 +1265,14 @@ def try_sync_closed_trip_trajeto(db: Session, viagem: OnibusViagem) -> None:
                 db,
                 viagem=viagem,
                 veiculo=veiculo,
-                existing_snap=existing_snap,
                 now=_now(),
                 forcar_sync=False,
             )
         except Exception as exc:
             logger.warning(
                 "Sincronização best-effort Cobli falhou para viagem %s: %s",
-                viagem.codigo_viagem,
-                exc,
+                viagem_codigo,
+                type(exc).__name__,
             )
             try:
                 db.rollback()
@@ -1151,7 +1294,11 @@ def sync_viagem_trajeto_in_background(id_viagem: int) -> None:
         if viagem is not None and viagem.encerrada_em is not None:
             try_sync_closed_trip_trajeto(db, viagem)
     except Exception as exc:
-        logger.warning("Erro na task em segundo plano Cobli (viagem %s): %s", id_viagem, exc)
+        logger.warning(
+            "Erro na task em segundo plano Cobli (viagem %s): %s",
+            id_viagem,
+            type(exc).__name__,
+        )
     finally:
         db.close()
 
@@ -1167,12 +1314,18 @@ def sync_pending_closed_trips_maintenance(db: Session, *, now: datetime | None =
         db,
         closed_before=current - timedelta(seconds=_FINALIZE_GRACE_SECONDS),
         closed_after=current - timedelta(days=7),
+        retry_before=current - timedelta(minutes=_CRON_RETRY_BACKOFF_MINUTES),
+        fresh_retry_after=current - timedelta(minutes=_CRON_FRESH_RETRY_WINDOW_MINUTES),
         limit=15,
     )
+    pending_ids = [v.id_viagem for v in pending]
     synced = 0
-    for viagem in pending:
+    for viagem_id in pending_ids:
+        viagem = db.get(OnibusViagem, viagem_id)
+        if viagem is None or viagem.encerrada_em is None:
+            continue
         try_sync_closed_trip_trajeto(db, viagem)
-        snap = repository.get_viagem_trajeto(db, viagem.id_viagem)
+        snap = repository.get_viagem_trajeto(db, viagem_id)
         if snap is not None and snap.finalizado:
             synced += 1
     return synced
@@ -1199,6 +1352,11 @@ def sync_veiculo_cobli(
 
         now_mono = time.monotonic()
         with _cache_lock:
+            _prune_timestamp_dict(
+                _manual_vehicle_sync_at,
+                now_mono=now_mono,
+                ttl_seconds=_MANUAL_SYNC_COOLDOWN_SECONDS,
+            )
             last_sync = _manual_vehicle_sync_at.get(id_veiculo)
             if last_sync is not None and now_mono - last_sync < _MANUAL_SYNC_COOLDOWN_SECONDS:
                 wait_s = max(1, int(_MANUAL_SYNC_COOLDOWN_SECONDS - (now_mono - last_sync)))
@@ -1207,39 +1365,64 @@ def sync_veiculo_cobli(
                     code="too_many_requests",
                     message=f"Aguarde {wait_s}s antes de revalidar este veículo na Cobli.",
                 )
-            _manual_vehicle_sync_at[id_veiculo] = now_mono
+
+        veiculo_placa = veiculo.placa
+        saved_vehicle_id = veiculo.cobli_vehicle_id
+        saved_device_id = veiculo.cobli_device_id
+
+        # Libera a conexão do pool MySQL RDS antes da chamada HTTP à Cobli.
+        if db.in_transaction():
+            db.rollback()
 
         try:
-            cobli_vehicle_id, cobli_device_id = _resolve_vehicle_cobli_binding(
-                db, veiculo, force_refresh=True
+            cobli_vehicle_id, cobli_device_id, _ = _resolve_cobli_binding_http(
+                saved_vehicle_id=saved_vehicle_id,
+                saved_device_id=saved_device_id,
+                placa=veiculo_placa,
+                force_refresh=True,
             )
         except CobliIntegrationError as exc:
             raise ServiceUnavailableError(str(exc)) from exc
 
+        now_mono = time.monotonic()
+        with _cache_lock:
+            _prune_timestamp_dict(
+                _manual_vehicle_sync_at,
+                now_mono=now_mono,
+                ttl_seconds=_MANUAL_SYNC_COOLDOWN_SECONDS,
+            )
+            _manual_vehicle_sync_at[id_veiculo] = now_mono
+
         if not cobli_device_id:
             raise NotFoundError(
                 "Nenhum veículo com rastreador ativo foi encontrado na Cobli "
-                f"para a placa {veiculo.placa}."
+                f"para a placa {veiculo_placa}."
             )
 
+        veiculo_db = repository.get_veiculo(db, id_veiculo)
+        if veiculo_db is None:
+            raise NotFoundError("Ônibus não encontrado.")
+
         now = _now()
-        veiculo.atualizado_em = now
+        veiculo_db.cobli_vehicle_id = cobli_vehicle_id
+        veiculo_db.cobli_device_id = cobli_device_id
+        veiculo_db.atualizado_em = now
         repository.add_evento(
             db,
             entidade_tipo="VEICULO",
-            entidade_id=veiculo.id_veiculo,
+            entidade_id=veiculo_db.id_veiculo,
             tipo_evento="VEICULO_VINCULADO_COBLI",
             id_usuario_ator=access.id_usuario,
             ocorrido_em=now,
             detalhes={
-                "placa": veiculo.placa,
+                "placa": veiculo_db.placa,
                 "cobli_vehicle_id": cobli_vehicle_id,
                 "cobli_device_id": cobli_device_id,
             },
         )
-        invalidate_vehicle_live_cache(db, veiculo.id_veiculo)
+        invalidate_vehicle_live_cache(db, veiculo_db.id_veiculo)
         db.commit()
-        return service._veiculo_response(veiculo)
+        return service._veiculo_response(veiculo_db)
     except APIError:
         db.rollback()
         raise

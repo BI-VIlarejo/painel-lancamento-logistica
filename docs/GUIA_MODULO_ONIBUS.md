@@ -9,8 +9,8 @@ Este documento descreve a arquitetura completa, a segurança (incluindo LGPD), a
 O módulo **Controle do Ônibus** atende **três frentes complementares** sobre o mesmo backend FastAPI (`/api/v1/onibus`) e o mesmo banco MySQL operacional (`op_logistica_onibus_*`):
 
 1. **Portal Web do RH e Supervisão (`/rh/onibus/*`):** acompanhamento ao vivo (*Agora* com painel consolidado *Quem está no ônibus agora* e mapa real ao vivo da **Cobli**), fila de pendências com foto de evidência (prazo de 24 h), histórico de viagens com mapa rua a rua e paradas, indicadores gerenciais com drill-down nominal, métricas técnicas de reconhecimento, gestão de colaboradores/motoristas/biometria, geração de links para gestores, cadastros de ônibus/rotas/terminais (com vínculo Cobli por placa) e PIN universal.
-2. **Terminal Embarcado PWA (`/onibus/terminal` e `/onibus/terminal/parear`):** aplicativo web instalável para o celular fixo do ônibus (ou aparelho reserva), em tela cheia sem sessão humana, com **abertura direta de viagem sem rota e sem GPS do celular (Decisão 1A)**, embarque contínuo *hands-free* (`Face-Exit Guard` + retorno automático em 1,8 s), fila offline `IndexedDB`, áudio/bipe e WakeLock.
-3. **Link de Cadastro para Gestores (`/onibus/cadastro?t=<token>`):** página pública ultra-simples (sem login no portal) enviada pelo RH a cada gestor para que ele cadastre nome, setor e as 3 poses faciais dos seus colaboradores direto no banco, com detecção de rosto duplicado.
+2. **Terminal Embarcado PWA (`/onibus/terminal` e `/onibus/terminal/parear`):** aplicativo web instalável para o celular fixo do ônibus (ou aparelho reserva), montado **fora do `AuthProvider`** (zero 401 de sessão humana), com **abertura direta de viagem sem rota e sem GPS do celular (Decisão 1A)**, embarque contínuo *hands-free* (`Face-Exit Guard` + retorno automático em 1,8 s), feedback por **voz `pt-BR` offline + beeps** (com botão Voz/Mudo), fila offline `IndexedDB`, Service Worker (`/onibus-sw.js`) para reabertura sem internet e WakeLock.
+3. **Link de Cadastro para Gestores (`/onibus/cadastro#t=<token>` ou `?t=<token>`):** página pública ultra-simples (sem login no portal) enviada pelo RH a cada gestor para que ele cadastre nome, setor e as 3 poses faciais dos seus colaboradores direto no banco, com detecção de rosto duplicado e rate limit por convite.
 
 ```text
 Portal RH (/rh/onibus/*)       Terminal PWA (/onibus/terminal/*)     Link Gestor (/onibus/cadastro)
@@ -55,18 +55,18 @@ Todas as rotas do portal exigem sessão por cookie + `Origin`/CSRF em mutações
 | Permissão | Código | Escopo de uso |
 | :--- | :--- | :--- |
 | Visualização | `ONIBUS:VER` | Painel *Agora*, histórico de viagens, mapa/sync Cobli (`POST /trajeto/sincronizar` com CSRF), indicadores + drill-down nominal, métricas de reconhecimento e consulta de pessoas |
-| Registro Manual | `ONIBUS:REGISTRAR_MANUAL` | Fila de pendências, visualização de evidências, confirmação/descarte de pendências e registro manual avulso |
+| Registro Manual | `ONIBUS:REGISTRAR_MANUAL` | Fila de pendências, visualização de evidências (`GET /evidencias/{id}` aceita `VER` ou `REGISTRAR_MANUAL`), confirmação/descarte de pendências e registro manual avulso |
 | Exportação | `ONIBUS:EXPORTAR` | Exportações CSV auditadas (viagens, uso por colaborador e indicadores) |
-| Administração | `ONIBUS:ADMINISTRAR` | CRUD de veículos (+ vínculo Cobli), rotas, terminais, código de pareamento, PIN universal, convites de gestores, cadastro/edição/importação de pessoas, PIN de motorista, biometria e abertura/encerramento gerencial de viagens |
+| Administração | `ONIBUS:ADMINISTRAR` | CRUD de veículos (+ vínculo Cobli), rotas, terminais, código de pareamento, PIN universal, convites de gestores, cadastro/edição/importação de pessoas (`GET`s administrativos aceitam `VER` ou `ADMINISTRAR`), PIN de motorista, biometria e abertura/encerramento gerencial de viagens |
 
 ### 2.2 Autenticação do Terminal e dos Links de Gestores
 
 - **Terminal Embarcado (`X-Terminal-Token`):** pareamento por código de 8 caracteres (sem `0/O/1/I`). Por padrão (`ONIBUS_PAIRING_TTL_MINUTES=0`, `ONIBUS_PAIRING_REUSABLE=true`), o código não expira e pode ser reutilizado pelo mesmo terminal até o RH gerar um novo código ou desativar o aparelho. O banco guarda apenas o hash **SHA-256** do código e do token.
 - **Tokens HMAC com separação de domínio (`crypto.py`):**
-  - `onibus:driver-confirm:v1:` — autoriza o motorista identificado (rosto ou PIN pessoal) a abrir/encerrar viagem ou cadastrar passageiro (`ONIBUS_DRIVER_TOKEN_TTL_SECONDS`, padrão `300 s`).
+  - `onibus:driver-confirm:v1:` — autoriza o motorista identificado (rosto ou PIN pessoal) a abrir ou encerrar viagem (`ONIBUS_DRIVER_TOKEN_TTL_SECONDS`, padrão `300 s`).
   - `onibus:universal-driver-reg:v1:` — autoriza exclusivamente cadastrar **novo motorista** após validar o PIN universal.
-- **Links Mágicos de Gestores (`X-Convite-Token`):** o token é exibido uma única vez ao RH e armazenado apenas como hash **SHA-256**. Pode ser revogado ou regenerado a qualquer momento. A página usa `<meta name="referrer" content="no-referrer">` para impedir vazamento do token da query `?t=` em referrers externos.
-- **Proteção contra força bruta:** pareamento, PIN pessoal de motorista, PIN universal e tokens de convite possuem rate limiting em memória (`HTTP 429`). Todos os PINs usam **Argon2id**.
+- **Links Mágicos de Gestores (`X-Convite-Token`):** o token é exibido uma única vez ao RH e armazenado apenas como hash **SHA-256**. Pode ser revogado ou regenerado a qualquer momento. A página aceita `#t=` (preferido) ou `?t=` e o `vercel.json` + `<meta name="referrer" content="no-referrer">` impedem vazamento do token em referrers externos.
+- **Proteção contra força bruta e IP real atrás de proxy:** pareamento, PIN pessoal de motorista (com bucket global por terminal e teto de 10 verificações por lote offline), PIN universal, tokens de convite e conflitos 409 por convite possuem rate limiting em memória (`HTTP 429`). O `deploy/ec2/nginx.conf` (`client_max_body_size 25m` + `set_real_ip_from` RFC1918) e o `backend/Dockerfile` (`--proxy-headers --forwarded-allow-ips`) garantem que o rate limit leia o IP real do cliente sem aceitar spoofing externo. Todos os PINs usam **Argon2id**.
 
 ### 2.3 Privacidade Biométrica e LGPD
 
@@ -83,8 +83,8 @@ Todas as rotas do portal exigem sessão por cookie + `Origin`/CSRF em mutações
 - **Live Proxy + Snapshot (`cobli_service.py`):**
   - **Vínculo automático por placa:** cruza `op_logistica_onibus_veiculo.placa` normalizada contra `GET /public/v1/vehicles` e grava `cobli_vehicle_id` / `cobli_device_id` no veículo (também acionável manualmente via `POST /veiculos/{id}/vincular-cobli`). Ao alterar a placa do veículo, o vínculo antigo e o cache ao vivo são invalidados.
   - **Viagem aberta (ao vivo):** consulta `GET /herbie-1.1/dash/device-trip` + telemetria `GET /public/v1/devices/{deviceId}/telemetry`, com **cache LRU de 25 s** (máx. 200 viagens, sem cachear erros), **single-flight lock** por `id_viagem` e **cache negativo de 120 s** para placas não encontradas.
-  - **Viagem encerrada (snapshot permanente):** encerramentos (terminal ou gestão) agendam `sync_viagem_trajeto_in_background` via FastAPI **`BackgroundTasks`** (nunca bloqueia o celular do motorista na rede 4G). O snapshot só é marcado `finalizado = True` quando há pontos **e** já passou a janela de estabilização de **3 minutos** pós-encerramento (ou via `POST /viagens/{codigo}/trajeto/sincronizar` com CSRF + cooldown de 20 s). Um snapshot já populado nunca é sobrescrito por resposta vazia da Cobli.
-  - **Cálculo de KM real (Haversine):** filtra coordenadas `(0, 0)`, micro-ruído parado (`< 3 m`) e saltos impossíveis (`> 160 km/h` ou `dt <= 0` com salto `> 150 m`) **sem ancorar no ponto descartado**, alimentando `viagem.distancia_km` e os KPIs gerenciais.
+  - **Viagem encerrada (snapshot permanente):** encerramentos (terminal, gestão ou lote offline) agendam `sync_viagem_trajeto_in_background` via FastAPI **`BackgroundTasks`** (nunca bloqueia o celular do motorista na rede 4G). Todas as chamadas HTTP à Cobli liberam a conexão RDS antes de aguardar rede (`db.rollback()`) e `/telemetry` limita timeout em 4 s sem retry. O snapshot só é marcado `finalizado = True` quando há pontos **e** já passou a janela de estabilização de **3 minutos** pós-encerramento (ou automaticamente após **24 h** se a Cobli continuar sem pontos; também acionável via `POST /viagens/{codigo}/trajeto/sincronizar` com CSRF + cooldown de 20 s). Um snapshot já populado nunca é sobrescrito por resposta vazia da Cobli.
+  - **Cálculo de KM real (Haversine):** ordena timestamps, descarta 1º ponto outlier, coordenadas `(0, 0)`, micro-ruído parado (`< 3 m`) e saltos impossíveis (`> 160 km/h` ou `dt <= 0` com salto `> 150 m`) **sem ancorar no ponto descartado**, alimentando `viagem.distancia_km` e os KPIs gerenciais.
   - **Mapa Leaflet (`OnibusTrajetoMap.tsx`):** estilos `Mapa` (Carto Voyager), `Ruas` (OpenStreetMap com `referrerPolicy: "strict-origin-when-cross-origin"` para evitar HTTP 403 e fallback automático) e `Satélite` (Esri), com polilinha dupla, pinos A/B, paradas com geocercas, embarques e marcador pulsante ao vivo.
 
 ---
@@ -145,6 +145,7 @@ Todas as rotas do portal exigem sessão por cookie + `Origin`/CSRF em mutações
 3. **`a7e9b4c2d831_expand_onibus_biometria_vector_512d.py`** — expande `vetor` para `VARBINARY(2560)` (GhostFaceNet 512D).
 4. **`b9c4e1f2d705_add_onibus_convite_gestor.py`** — cria `op_logistica_onibus_convite_gestor` (links mágicos por gestor/setor).
 5. **`c4a9e7b1d302_add_onibus_cobli_trajeto_and_optional_sentido.py`** — adiciona `cobli_vehicle_id`/`cobli_device_id` em `veiculo`, torna `viagem.sentido` nullable (1A) e cria `op_logistica_onibus_viagem_trajeto`.
+6. **`e7b2d4f9a108_add_onibus_analytics_indexes.py`** — cria `ix_op_log_onibus_emb_data (embarque_em, origem)` e `ix_op_log_onibus_tent_ocorrida (ocorrida_em)` para acelerar relatórios por período.
 
 ---
 
@@ -190,11 +191,11 @@ Todas as rotas do portal exigem sessão por cookie + `Origin`/CSRF em mutações
 
 | Categoria | Arquivos e responsabilidades |
 | :--- | :--- |
-| **Clientes, motor e hardware** | `types.ts`, `api.ts` (Portal RH + formatadores BRT), `terminalApi.ts` (`X-Terminal-Token`), `gestorCadastroApi.ts` (`X-Convite-Token`), `demoApi.ts`, `faceEngine.ts` (MediaPipe local, Quality Gate, 3 poses, *hands-free*), `terminalHardware.ts` (áudio WebAudio iOS + WakeLock), `terminalStorage.ts` (`localStorage` + fila `IndexedDB`). |
+| **Clientes, motor e hardware** | `types.ts`, `api.ts` (Portal RH + formatadores BRT), `terminalApi.ts` (`X-Terminal-Token`), `gestorCadastroApi.ts` (`X-Convite-Token`), `demoApi.ts`, `faceEngine.ts` (MediaPipe local, Quality Gate, 3 poses, *hands-free*), `terminalHardware.ts` (beeps WebAudio, síntese de voz `pt-BR` offline com controle Voz/Mudo e WakeLock), `terminalStorage.ts` (`localStorage` + fila `IndexedDB`). |
 | **Componentes** | `OnibusWorkspaceShell.tsx` (navegação RH + atalho para o App do Motorista), `OnibusTrajetoMap.tsx` (mapa Leaflet Cobli com modos Mapa/Ruas/Satélite, expansão vertical e fallback de tiles), `PessoasABordoPanel.tsx` (tabela consolidada ao vivo com filtro por setor/ônibus e CSV), `OnibusKpiGrid.tsx`, `BiometriaModal.tsx`, `ConvitesGestoresModal.tsx`, `FaceOvalOverlay.tsx`, `EvidenciaViewer.tsx`, `PinInput.tsx`. |
 | **Páginas RH** | `OnibusAgoraPage.tsx`, `OnibusPendenciasPage.tsx`, `OnibusViagensPage.tsx`, `OnibusIndicadoresPage.tsx`, `OnibusReconhecimentoPage.tsx`, `OnibusPessoasPage.tsx`, `OnibusCadastrosPage.tsx`. |
 | **Páginas dedicadas (fora do AppShell)** | `OnibusTerminalPairPage.tsx` (`/onibus/terminal/parear`), `OnibusTerminalPage.tsx` (`/onibus/terminal`), `OnibusGestorCadastroPage.tsx` (`/onibus/cadastro`). |
-| **PWA** | `frontend/onibus-terminal.html` e `frontend/public/onibus-terminal.webmanifest` (`start_url: "/onibus/terminal"`, `display: "standalone"`). |
+| **PWA** | `frontend/onibus-terminal.html`, `frontend/public/onibus-terminal.webmanifest` (`start_url: "/onibus/terminal"`, `display: "standalone"`) e `frontend/public/onibus-sw.js` (Service Worker com escopo `/onibus/` para reabertura 100% offline sem cachear `/api/*`). |
 
 ---
 
@@ -211,7 +212,8 @@ Todas as rotas do portal exigem sessão por cookie + `Origin`/CSRF em mutações
 | `test_onibus_management.py` | Painel *Agora*, pendências (24 h), registro manual vinculado/avulso, descarte e evidências. |
 | `test_onibus_analytics.py` | Histórico, ações gerenciais, indicadores, drill-down nominal, métricas técnicas e CSV. |
 | `test_onibus_convites_gestor.py` | Emissão, revogação, regeneração, validação de token e autocadastro facial via link de gestor. |
-| `test_onibus_cobli_trajeto.py` | Abertura direta 1A, live proxy Cobli, cache 25 s/negativo 120 s, `BackgroundTasks`, `POST /trajeto/sincronizar` (CSRF + `429`), janela 3 min, filtro Haversine de outliers e `https://` em staging. |
+| `test_onibus_cobli_trajeto.py` | Abertura direta 1A, live proxy Cobli, transporte HTTP (retry 429/503, 204, paginação, timeout `/telemetry`, `follow_redirects=False`), cache 25 s/negativo 120 s, `BackgroundTasks`, `POST /trajeto/sincronizar` (CSRF + `429`), janela 3 min, filtro Haversine de outliers (incluindo 1º ponto) e `https://` em staging. |
+| `test_onibus_hardening.py` | Regra 5.6 (`NOVO_EMBARQUE`), bucket global de PIN (429) e `pin_ambiguo` (409), sync offline (2 viagens > 90 min, encerramento tardio, clock-skew clamping, isolamento de `IntegrityError`, limite de 10 PINs/lote), abertura 1A pela Gestão, filtros `sem_rota`/`id_pessoa` e `pessoas/busca` apenas passageiros. |
 
 ```bash
 cd LancamentoLogistica/backend && .venv/bin/python -m unittest discover -s tests -p "test_onibus*.py" -v

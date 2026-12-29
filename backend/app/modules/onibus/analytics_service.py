@@ -144,7 +144,9 @@ def _build_pessoas_uso_items(
     start_utc: datetime | None,
     end_utc: datetime | None,
     id_rota: int | None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None,
+    id_pessoa: int | None = None,
     busca: str | None,
     ordenacao: OnibusPessoaUsoSort,
 ) -> tuple[list[OnibusPessoaUsoItem], float]:
@@ -154,7 +156,9 @@ def _build_pessoas_uso_items(
         start_utc=start_utc,
         end_utc=end_utc,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
+        id_pessoa=id_pessoa,
     )
     grouped: dict[int, _PersonUsageAcc] = {}
     for emb, _viagem, pessoa in rows:
@@ -231,24 +235,28 @@ def list_pessoas_uso(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = None,
     busca: str | None = None,
     ordenacao: OnibusPessoaUsoSort = "viagens_desc",
     limit: int = 50,
     offset: int = 0,
 ) -> OnibusPessoaUsoPage:
-    """Lista viagens por colaborador no período com média geral."""
+    """Lista viagens por colaborador no período (padrão 30d, teto 366d) com média geral."""
     try:
         service.require_onibus_scope(db, access)
         now = _now()
         management_service.sync_operational_state(db, now=now)
-        start_utc, end_utc = management_service.business_period_utc_bounds(de, ate)
+        _de, _ate, start_utc, end_utc = _resolve_period(de, ate)
         items, media = _build_pessoas_uso_items(
             db,
             start_utc=start_utc,
             end_utc=end_utc,
             id_rota=id_rota,
+            sem_rota=sem_rota,
             sentido=sentido,
+            id_pessoa=id_pessoa,
             busca=busca,
             ordenacao=ordenacao,
         )
@@ -272,6 +280,9 @@ def list_pessoa_embarques(
     access: AuthorizationContext,
     de: date | None = None,
     ate: date | None = None,
+    id_rota: int | None = None,
+    sem_rota: bool = False,
+    sentido: OnibusSentido | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> OnibusPessoaEmbarquePage:
@@ -289,6 +300,9 @@ def list_pessoa_embarques(
             id_pessoa=id_pessoa,
             start_utc=start_utc,
             end_utc=end_utc,
+            id_rota=id_rota,
+            sem_rota=sem_rota,
+            sentido=sentido,
             limit=limit,
             offset=offset,
         )
@@ -457,6 +471,7 @@ def get_indicadores(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     id_pessoa: int | None = None,
 ) -> OnibusIndicadoresResponse:
@@ -473,6 +488,7 @@ def get_indicadores(
             start_utc=start_utc,
             end_utc=end_utc,
             id_rota=id_rota,
+            sem_rota=sem_rota,
             sentido=sentido,
         )
         emb_rows = repository.list_embarques_in_period(
@@ -480,6 +496,7 @@ def get_indicadores(
             start_utc=start_utc,
             end_utc=end_utc,
             id_rota=id_rota,
+            sem_rota=sem_rota,
             sentido=sentido,
             id_pessoa=id_pessoa,
         )
@@ -489,9 +506,15 @@ def get_indicadores(
             person_trip_ids = {viagem.id_viagem for _, viagem, _ in emb_rows}
             viagens = [v for v in viagens if v.id_viagem in person_trip_ids]
 
-        rotas_by_id = repository.list_rotas_by_ids(
-            db, [v.id_rota for v in viagens if v.id_rota is not None]
-        )
+        rota_ids = [
+            rid
+            for rid in {
+                *(v.id_rota for v in viagens),
+                *(viagem.id_rota for _, viagem, _ in emb_rows),
+            }
+            if rid is not None
+        ]
+        rotas_by_id = repository.list_rotas_by_ids(db, rota_ids)
 
         # 1) Colaboradores cadastrados (ativos com papel passageiro)
         com_bio = 0
@@ -633,7 +656,13 @@ def get_indicadores(
             por_rota.append(
                 OnibusIndicadorRotaItem(
                     id_rota=r_id,
-                    nome_rota=rota_obj.nome if rota_obj else "Rota não informada",
+                    nome_rota=(
+                        rota_obj.nome
+                        if rota_obj
+                        else (
+                            "Trajeto livre (Cobli)" if r_id is None else "Rota não informada"
+                        )
+                    ),
                     horario_previsto=rota_obj.horario_previsto if rota_obj else None,
                     sentido_padrao=(
                         rota_obj.sentido_padrao if rota_obj else None  # type: ignore[arg-type]
@@ -803,12 +832,12 @@ def get_metricas_reconhecimento(
         )
         taxa_ate_terceira = _pct(len(faciais), len(faciais) + falhas_finais)
 
-        # Terminais ativos pareados sem contato há > 24h
+        # Terminais ativos pareados (não revogados) sem contato há > 24h
         stale_cutoff = now - timedelta(hours=24)
         terminais_sem_contato = sum(
             1
             for term, _ in terminal_rows
-            if term.pareado_em is not None
+            if service.is_terminal_paired(term)
             and (term.ultimo_contato_em is None or term.ultimo_contato_em < stale_cutoff)
         )
 
@@ -1073,20 +1102,23 @@ def _audit_csv_export(
     total_linhas: int,
 ) -> None:
     """Registra evento ``EXPORTACAO_CSV`` na trilha de auditoria antes de devolver o arquivo."""
-    repository.add_evento(
-        db,
-        entidade_tipo="EXPORTACAO",
-        entidade_id=None,
-        tipo_evento="EXPORTACAO_CSV",
-        id_usuario_ator=access.id_usuario,
-        ocorrido_em=_now(),
-        detalhes={
-            "relatorio": relatorio,
-            "filtros": filtros,
-            "total_linhas": total_linhas,
-        },
-    )
-    db.commit()
+    try:
+        repository.add_evento(
+            db,
+            entidade_tipo="EXPORTACAO",
+            entidade_id=None,
+            tipo_evento="EXPORTACAO_CSV",
+            id_usuario_ator=access.id_usuario,
+            ocorrido_em=_now(),
+            detalhes={
+                "relatorio": relatorio,
+                "filtros": filtros,
+                "total_linhas": total_linhas,
+            },
+        )
+        db.commit()
+    except SQLAlchemyError as exc:
+        raise _database_unavailable(db, exc) from exc
 
 
 def export_viagens_csv(
@@ -1097,6 +1129,7 @@ def export_viagens_csv(
     ate: date | None = None,
     id_veiculo: int | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     status: OnibusViagemStatusFiltro = "TODAS",
 ) -> str:
@@ -1108,6 +1141,7 @@ def export_viagens_csv(
         ate=ate,
         id_veiculo=id_veiculo,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         status=status,
         limit=5000,
@@ -1187,7 +1221,9 @@ def export_pessoas_uso_csv(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
+    id_pessoa: int | None = None,
     busca: str | None = None,
 ) -> str:
     """Exporta uso por colaborador em CSV auditado."""
@@ -1197,7 +1233,9 @@ def export_pessoas_uso_csv(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
+        id_pessoa=id_pessoa,
         busca=busca,
         ordenacao="viagens_desc",
         limit=5000,
@@ -1243,7 +1281,9 @@ def export_pessoas_uso_csv(
             "de": de.isoformat() if de else None,
             "ate": ate.isoformat() if ate else None,
             "id_rota": id_rota,
+            "sem_rota": sem_rota,
             "sentido": sentido,
+            "id_pessoa": id_pessoa,
             "busca": busca,
         },
         total_linhas=len(page.items),
@@ -1258,6 +1298,7 @@ def export_indicadores_csv(
     de: date | None = None,
     ate: date | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     id_pessoa: int | None = None,
 ) -> str:
@@ -1268,6 +1309,7 @@ def export_indicadores_csv(
         de=de,
         ate=ate,
         id_rota=id_rota,
+        sem_rota=sem_rota,
         sentido=sentido,
         id_pessoa=id_pessoa,
     )

@@ -11,8 +11,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
+from weakref import WeakSet
 
-from sqlalchemy import delete, func, inspect, or_, select, update
+from sqlalchemy import case, delete, func, inspect, or_, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -40,6 +42,12 @@ from .models import (
 def _is_sqlite(db: Session) -> bool:
     """Identifica dialeto SQLite (usado nos testes) para adaptar comparações case-insensitive."""
     return db.get_bind().dialect.name == "sqlite"
+
+
+def _like_contains(raw: str) -> str:
+    """Escapa curingas ``\\``, ``%`` e ``_`` antes de montar filtro SQL ``LIKE``."""
+    escaped = raw.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 # ---------------------------------------------------------------------------
@@ -258,12 +266,14 @@ def list_pessoas(
     if biometria_situacao is not None:
         base = base.where(OnibusPessoa.biometria_situacao == biometria_situacao)
     if busca and busca.strip():
-        pattern = f"%{busca.strip().lower()}%"
+        pattern = _like_contains(busca)
         base = base.where(
             or_(
-                func.lower(OnibusPessoa.nome_completo).like(pattern),
-                func.lower(OnibusPessoa.matricula).like(pattern),
-                func.lower(func.coalesce(OnibusPessoa.setor_trabalho, "")).like(pattern),
+                func.lower(OnibusPessoa.nome_completo).like(pattern, escape="\\"),
+                func.lower(OnibusPessoa.matricula).like(pattern, escape="\\"),
+                func.lower(func.coalesce(OnibusPessoa.setor_trabalho, "")).like(
+                    pattern, escape="\\"
+                ),
             )
         )
 
@@ -279,14 +289,15 @@ def list_pessoas(
 
 
 def search_active_pessoas(db: Session, *, query: str, limit: int = 20) -> list[OnibusPessoa]:
-    pattern = f"%{query.strip().lower()}%"
+    pattern = _like_contains(query)
     statement = (
         select(OnibusPessoa)
         .where(
             OnibusPessoa.ativo.is_(True),
+            OnibusPessoa.eh_passageiro.is_(True),
             or_(
-                func.lower(OnibusPessoa.nome_completo).like(pattern),
-                func.lower(OnibusPessoa.matricula).like(pattern),
+                func.lower(OnibusPessoa.nome_completo).like(pattern, escape="\\"),
+                func.lower(OnibusPessoa.matricula).like(pattern, escape="\\"),
             ),
         )
         .order_by(OnibusPessoa.nome_completo.asc())
@@ -635,6 +646,15 @@ def count_pending_tentativas_for_viagem(db: Session, id_viagem: int) -> int:
     )
 
 
+def get_max_embarque_em_for_viagem(db: Session, id_viagem: int) -> datetime | None:
+    """Retorna o maior ``embarque_em`` registrado na viagem (proteção para CheckConstraint)."""
+    return db.scalar(
+        select(func.max(OnibusEmbarque.embarque_em)).where(
+            OnibusEmbarque.id_viagem == id_viagem,
+        )
+    )
+
+
 def close_open_embarques_for_viagem(
     db: Session,
     *,
@@ -642,7 +662,11 @@ def close_open_embarques_for_viagem(
     saida_em: datetime,
     modo_saida: str,
 ) -> int:
-    """Marca ``saida_em`` e ``modo_saida`` em lote nos embarques abertos da viagem."""
+    """Marca ``saida_em`` e ``modo_saida`` em lote garantindo ``saida_em >= embarque_em``."""
+    safe_saida_em = case(
+        (OnibusEmbarque.embarque_em > saida_em, OnibusEmbarque.embarque_em),
+        else_=saida_em,
+    )
     result = cast(
         CursorResult[Any],
         db.execute(
@@ -651,10 +675,13 @@ def close_open_embarques_for_viagem(
                 OnibusEmbarque.id_viagem == id_viagem,
                 OnibusEmbarque.saida_em.is_(None),
             )
-            .values(saida_em=saida_em, modo_saida=modo_saida)
-            .execution_options(synchronize_session="fetch")
+            .values(saida_em=safe_saida_em, modo_saida=modo_saida)
+            .execution_options(synchronize_session=False)
         ),
     )
+    for obj in list(db.identity_map.values()):
+        if isinstance(obj, OnibusEmbarque) and obj.id_viagem == id_viagem and obj.saida_em is None:
+            db.expire(obj)
     return result.rowcount or 0
 
 
@@ -961,6 +988,52 @@ def list_habitual_passengers_by_rota_ids(
 # ---------------------------------------------------------------------------
 
 
+def has_offline_close_event(
+    db: Session,
+    *,
+    id_terminal: int,
+    chave_idempotencia: str,
+) -> bool:
+    """Verifica se uma chave de encerramento offline já foi processada pelo terminal."""
+    recent_events = db.scalars(
+        select(OnibusEvento)
+        .where(
+            OnibusEvento.entidade_tipo == "VIAGEM",
+            OnibusEvento.tipo_evento == "VIAGEM_ENCERRADA_OFFLINE",
+            OnibusEvento.id_terminal_ator == id_terminal,
+        )
+        .order_by(OnibusEvento.id_evento.desc())
+        .limit(50)
+    ).all()
+    return any(
+        isinstance(evt.detalhes, dict)
+        and evt.detalhes.get("chave_idempotencia") == chave_idempotencia
+        for evt in recent_events
+    )
+
+
+def has_duplicate_offline_tentativa(
+    db: Session,
+    *,
+    id_viagem: int,
+    id_terminal: int,
+    ocorrida_em: datetime,
+    motivo: str,
+) -> bool:
+    """Evita duplicar pendência/evidência em retry de rede após timeout no sync offline."""
+    existing = db.scalar(
+        select(OnibusTentativa.id_tentativa)
+        .where(
+            OnibusTentativa.id_viagem == id_viagem,
+            OnibusTentativa.id_terminal == id_terminal,
+            OnibusTentativa.ocorrida_em == ocorrida_em,
+            OnibusTentativa.motivo == motivo,
+        )
+        .limit(1)
+    )
+    return existing is not None
+
+
 def list_viagens_filtered(
     db: Session,
     *,
@@ -968,6 +1041,7 @@ def list_viagens_filtered(
     end_utc: datetime | None = None,
     id_veiculo: int | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: str | None = None,
     status: str = "TODAS",
     limit: int = 50,
@@ -981,7 +1055,9 @@ def list_viagens_filtered(
         statement = statement.where(OnibusViagem.iniciada_em < end_utc)
     if id_veiculo is not None:
         statement = statement.where(OnibusViagem.id_veiculo == id_veiculo)
-    if id_rota is not None:
+    if sem_rota:
+        statement = statement.where(OnibusViagem.id_rota.is_(None))
+    elif id_rota is not None:
         statement = statement.where(OnibusViagem.id_rota == id_rota)
     if sentido is not None:
         statement = statement.where(OnibusViagem.sentido == sentido)
@@ -1138,6 +1214,7 @@ def list_viagens_in_period(
     start_utc: datetime,
     end_utc: datetime,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: str | None = None,
     id_veiculo: int | None = None,
 ) -> list[OnibusViagem]:
@@ -1145,7 +1222,9 @@ def list_viagens_in_period(
         OnibusViagem.iniciada_em >= start_utc,
         OnibusViagem.iniciada_em < end_utc,
     )
-    if id_rota is not None:
+    if sem_rota:
+        statement = statement.where(OnibusViagem.id_rota.is_(None))
+    elif id_rota is not None:
         statement = statement.where(OnibusViagem.id_rota == id_rota)
     if sentido is not None:
         statement = statement.where(OnibusViagem.sentido == sentido)
@@ -1160,6 +1239,7 @@ def list_embarques_in_period(
     start_utc: datetime | None = None,
     end_utc: datetime | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: str | None = None,
     id_veiculo: int | None = None,
     id_pessoa: int | None = None,
@@ -1173,7 +1253,9 @@ def list_embarques_in_period(
         statement = statement.where(OnibusEmbarque.embarque_em >= start_utc)
     if end_utc is not None:
         statement = statement.where(OnibusEmbarque.embarque_em < end_utc)
-    if id_rota is not None:
+    if sem_rota:
+        statement = statement.where(OnibusViagem.id_rota.is_(None))
+    elif id_rota is not None:
         statement = statement.where(OnibusViagem.id_rota == id_rota)
     if sentido is not None:
         statement = statement.where(OnibusViagem.sentido == sentido)
@@ -1194,6 +1276,9 @@ def list_pessoa_embarques_page(
     id_pessoa: int,
     start_utc: datetime | None = None,
     end_utc: datetime | None = None,
+    id_rota: int | None = None,
+    sem_rota: bool = False,
+    sentido: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[tuple[OnibusEmbarque, OnibusViagem]], int]:
@@ -1206,6 +1291,12 @@ def list_pessoa_embarques_page(
         base = base.where(OnibusEmbarque.embarque_em >= start_utc)
     if end_utc is not None:
         base = base.where(OnibusEmbarque.embarque_em < end_utc)
+    if sem_rota:
+        base = base.where(OnibusViagem.id_rota.is_(None))
+    elif id_rota is not None:
+        base = base.where(OnibusViagem.id_rota == id_rota)
+    if sentido is not None:
+        base = base.where(OnibusViagem.sentido == sentido)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = db.execute(
         base.order_by(OnibusEmbarque.embarque_em.desc(), OnibusEmbarque.id_embarque.desc())
@@ -1309,28 +1400,45 @@ def list_tentativas_in_period(
 # ---------------------------------------------------------------------------
 
 
-def is_onibus_config_table_available(db: Session) -> bool:
-    """Confirma se a migration da tabela op_logistica_onibus_config já foi aplicada."""
-    return inspect(db.get_bind()).has_table(OnibusConfig.__tablename__)
-
-
-_trajeto_table_available_binds: set[int] = set()
+_config_table_available_binds: WeakSet[Any] = WeakSet()
+_trajeto_table_available_binds: WeakSet[Any] = WeakSet()
+_convite_gestor_table_available_binds: WeakSet[Any] = WeakSet()
 
 
 def reset_schema_caches() -> None:
     """Limpa caches de detecção de schema (usado nos testes)."""
+    _config_table_available_binds.clear()
     _trajeto_table_available_binds.clear()
+    _convite_gestor_table_available_binds.clear()
+
+
+def _is_table_available_cached(
+    db: Session,
+    table_name: str,
+    cache: WeakSet[Any],
+) -> bool:
+    """Verifica existência de tabela na conexão atual com cache positivo por Engine."""
+    bind = db.get_bind()
+    if bind in cache:
+        return True
+    exists = inspect(db.connection()).has_table(table_name)
+    if exists:
+        cache.add(bind)
+    return exists
+
+
+def is_onibus_config_table_available(db: Session) -> bool:
+    """Confirma se a migration da tabela op_logistica_onibus_config já foi aplicada."""
+    return _is_table_available_cached(
+        db, OnibusConfig.__tablename__, _config_table_available_binds
+    )
 
 
 def is_trajeto_table_available(db: Session) -> bool:
     """Confirma se a migration da tabela op_logistica_onibus_viagem_trajeto já foi aplicada."""
-    bind_key = id(db.get_bind())
-    if bind_key in _trajeto_table_available_binds:
-        return True
-    exists = inspect(db.connection()).has_table(OnibusViagemTrajeto.__tablename__)
-    if exists:
-        _trajeto_table_available_binds.add(bind_key)
-    return exists
+    return _is_table_available_cached(
+        db, OnibusViagemTrajeto.__tablename__, _trajeto_table_available_binds
+    )
 
 
 def get_viagem_trajeto(db: Session, id_viagem: int) -> OnibusViagemTrajeto | None:
@@ -1345,23 +1453,46 @@ def list_closed_viagens_pending_trajeto(
     *,
     closed_before: datetime,
     closed_after: datetime,
+    retry_before: datetime | None = None,
+    fresh_retry_after: datetime | None = None,
     limit: int = 15,
 ) -> list[OnibusViagem]:
-    """Lista viagens encerradas recentes ainda sem snapshot finalizado de trajeto Cobli."""
-    subq = (
-        select(OnibusViagemTrajeto.id_viagem)
-        .where(OnibusViagemTrajeto.finalizado.is_(True))
-        .subquery()
-    )
+    """Lista viagens encerradas elegíveis à Cobli com anti-starvation e backoff de retry."""
+    conditions = [
+        OnibusViagem.encerrada_em.is_not(None),
+        OnibusViagem.encerrada_em <= closed_before,
+        OnibusViagem.encerrada_em >= closed_after,
+        or_(
+            OnibusVeiculo.cobli_device_id.is_not(None),
+            OnibusVeiculo.placa.is_not(None),
+        ),
+        or_(
+            OnibusViagemTrajeto.id_trajeto.is_(None),
+            OnibusViagemTrajeto.finalizado.is_(False),
+        ),
+    ]
+    if retry_before is not None:
+        retry_conds = [
+            OnibusViagemTrajeto.sincronizado_em.is_(None),
+            OnibusViagemTrajeto.sincronizado_em <= retry_before,
+        ]
+        if fresh_retry_after is not None:
+            retry_conds.append(OnibusViagem.encerrada_em >= fresh_retry_after)
+        conditions.append(or_(*retry_conds))
+
     stmt = (
         select(OnibusViagem)
-        .where(
-            OnibusViagem.encerrada_em.is_not(None),
-            OnibusViagem.encerrada_em <= closed_before,
-            OnibusViagem.encerrada_em >= closed_after,
-            OnibusViagem.id_viagem.not_in(select(subq.c.id_viagem)),
+        .join(OnibusVeiculo, OnibusVeiculo.id_veiculo == OnibusViagem.id_veiculo)
+        .outerjoin(
+            OnibusViagemTrajeto,
+            OnibusViagemTrajeto.id_viagem == OnibusViagem.id_viagem,
         )
-        .order_by(OnibusViagem.encerrada_em.desc())
+        .where(*conditions)
+        .order_by(
+            OnibusViagemTrajeto.sincronizado_em.is_not(None),
+            OnibusViagemTrajeto.sincronizado_em.asc(),
+            OnibusViagem.encerrada_em.desc(),
+        )
         .limit(limit)
     )
     return list(db.scalars(stmt).all())
@@ -1404,6 +1535,38 @@ def upsert_viagem_trajeto(
         target.finalizado = finalizado
         return target
 
+    payload_values = {
+        "id_viagem": id_viagem,
+        "fonte": fonte,
+        "cobli_vehicle_id": cobli_vehicle_id,
+        "cobli_device_id": cobli_device_id,
+        "janela_inicio_em": janela_inicio_em,
+        "janela_fim_em": janela_fim_em,
+        "distancia_km": distancia_km,
+        "velocidade_media_kmh": velocidade_media_kmh,
+        "velocidade_max_kmh": velocidade_max_kmh,
+        "pontos_count": pontos_count,
+        "paradas_count": paradas_count,
+        "pontos_json": pontos_json,
+        "paradas_json": paradas_json,
+        "sincronizado_em": sincronizado_em,
+        "finalizado": finalizado,
+    }
+
+    if db.get_bind().dialect.name == "mysql":
+        stmt = mysql_insert(OnibusViagemTrajeto).values(**payload_values)
+        update_fields = {k: v for k, v in payload_values.items() if k != "id_viagem"}
+        db.execute(stmt.on_duplicate_key_update(**update_fields))
+        db.flush()
+        refreshed = db.scalar(
+            select(OnibusViagemTrajeto)
+            .where(OnibusViagemTrajeto.id_viagem == id_viagem)
+            .execution_options(populate_existing=True)
+        )
+        if refreshed is None:
+            raise RuntimeError("Falha ao reler snapshot de trajeto após upsert MySQL.")
+        return refreshed
+
     existing = get_viagem_trajeto(db, id_viagem)
     if existing is not None:
         _apply_fields(existing)
@@ -1412,28 +1575,16 @@ def upsert_viagem_trajeto(
 
     try:
         with db.begin_nested():
-            created = OnibusViagemTrajeto(
-                id_viagem=id_viagem,
-                fonte=fonte,
-                cobli_vehicle_id=cobli_vehicle_id,
-                cobli_device_id=cobli_device_id,
-                janela_inicio_em=janela_inicio_em,
-                janela_fim_em=janela_fim_em,
-                distancia_km=distancia_km,
-                velocidade_media_kmh=velocidade_media_kmh,
-                velocidade_max_kmh=velocidade_max_kmh,
-                pontos_count=pontos_count,
-                paradas_count=paradas_count,
-                pontos_json=pontos_json,
-                paradas_json=paradas_json,
-                sincronizado_em=sincronizado_em,
-                finalizado=finalizado,
-            )
+            created = OnibusViagemTrajeto(**payload_values)
             db.add(created)
             db.flush()
             return created
     except IntegrityError:
-        existing_after_race = get_viagem_trajeto(db, id_viagem)
+        existing_after_race = db.scalar(
+            select(OnibusViagemTrajeto)
+            .where(OnibusViagemTrajeto.id_viagem == id_viagem)
+            .execution_options(populate_existing=True)
+        )
         if existing_after_race is None:
             raise
         _apply_fields(existing_after_race)
@@ -1490,7 +1641,9 @@ def list_usuarios_nomes_by_ids(db: Session, user_ids: Sequence[int]) -> dict[int
 
 def is_convite_gestor_table_available(db: Session) -> bool:
     """Confirma se a migration da tabela op_logistica_onibus_convite_gestor já foi aplicada."""
-    return inspect(db.get_bind()).has_table(OnibusConviteGestor.__tablename__)
+    return _is_table_available_cached(
+        db, OnibusConviteGestor.__tablename__, _convite_gestor_table_available_binds
+    )
 
 
 def list_convites_gestor(

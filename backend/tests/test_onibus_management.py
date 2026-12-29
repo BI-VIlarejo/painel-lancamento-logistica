@@ -352,7 +352,7 @@ class OnibusManagementAndSupervisionTests(TestCase):
         )
         self.assertTrue(body["terminais"][0]["online"])
 
-        # Supervisão de outro setor (ex.: 20) consegue consultar pendências e ver evidência
+        # Supervisão de outro setor (ex.: 20) é bloqueada com 403 (escopo estrito RH/GLOBAL)
         self.auth = AuthenticatedSession(
             user=AuthenticatedUser(
                 id_usuario=2,
@@ -362,6 +362,13 @@ class OnibusManagementAndSupervisionTests(TestCase):
             session_id=2,
         )
         self.grant_sector_id = 20
+        blocked_pend = self.client.get("/onibus/pendencias?situacao=PENDENTE")
+        self.assertEqual(blocked_pend.status_code, 403)
+
+        # Supervisão no setor RH (10) apenas com ONIBUS:REGISTRAR_MANUAL vê pendências e foto
+        self.grant_sector_id = 10
+        saved_perms = set(self.allowed_permissions)
+        self.allowed_permissions = {"ONIBUS:REGISTRAR_MANUAL"}
 
         pend_page = self.client.get("/onibus/pendencias?situacao=PENDENTE")
         self.assertEqual(pend_page.status_code, 200, pend_page.text)
@@ -377,7 +384,7 @@ class OnibusManagementAndSupervisionTests(TestCase):
             [True, False],
         )
 
-        # Visualizar evidência retorna JPEG válido e grava evento EVIDENCIA_VISUALIZADA
+        # Visualizar evidência retorna JPEG válido mesmo sem ONIBUS:VER e grava auditoria
         ev_resp = self.client.get(f"/onibus/evidencias/{pend['id_evidencia']}")
         self.assertEqual(ev_resp.status_code, 200)
         self.assertEqual(ev_resp.headers["content-type"], "image/jpeg")
@@ -411,8 +418,8 @@ class OnibusManagementAndSupervisionTests(TestCase):
         )
         self.assertEqual(dup_reg.status_code, 409)
 
-        # Volta escopo RH para painel Agora -> agora 2 a bordo e 1 manual hoje
-        self.grant_sector_id = 10
+        # Volta permissões completas RH para painel Agora -> agora 2 a bordo e 1 manual hoje
+        self.allowed_permissions = saved_perms
         painel_after = self.client.get("/onibus/painel").json()
         self.assertEqual(painel_after["pendentes_reconhecimento_count"], 0)
         self.assertEqual(painel_after["kpis_dia"]["colaboradores_a_bordo"], 2)

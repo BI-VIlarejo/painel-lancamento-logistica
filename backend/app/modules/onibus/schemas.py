@@ -537,9 +537,9 @@ def _validate_image_list(
 
 
 def _validate_qualidade_list(scores: list[Decimal]) -> list[Decimal]:
-    """Garante que todas as notas de qualidade facial permaneçam no intervalo ``[0, 1]``."""
+    """Garante que todas as notas de qualidade facial sejam finitas e estejam em ``[0, 1]``."""
     for score in scores:
-        if score < Decimal("0") or score > Decimal("1"):
+        if not score.is_finite() or score < Decimal("0") or score > Decimal("1"):
             raise ValueError("A qualidade de cada captura deve estar entre 0 e 1.")
     return scores
 
@@ -677,7 +677,7 @@ class OnibusBiometriaTesteResponse(BaseModel):
 
 
 class OnibusTerminalPairRequest(BaseModel):
-    """Troca código de 8 caracteres (uso único) pelo token opaco do terminal."""
+    """Troca código de pareamento de 8 caracteres pelo token opaco do terminal."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -843,23 +843,18 @@ class OnibusTerminalUniversalPinAuthResponse(BaseModel):
     expira_em_segundos: int
 
 
-class _OnibusTerminalBiometryRegisterBase(_BiometryEnrollmentPayloadBase):
-    """Campos comuns para cadastro biométrico pelo aplicativo do terminal."""
+class OnibusTerminalRegisterDriverRequest(_BiometryEnrollmentPayloadBase):
+    """Cadastro de novo motorista pelo aplicativo com autorização por PIN universal."""
 
     nome_completo: str = Field(min_length=2, max_length=160)
+    token_autorizacao: str = Field(min_length=10, max_length=400)
+    pin: str | None = Field(default=None, max_length=8)
+    eh_passageiro: bool = False
 
     @field_validator("nome_completo")
     @classmethod
     def validate_nome(cls, value: str) -> str:
         return _clean_required_text(value, "Nome completo", min_length=2)
-
-
-class OnibusTerminalRegisterDriverRequest(_OnibusTerminalBiometryRegisterBase):
-    """Cadastro de novo motorista pelo aplicativo com autorização por PIN universal."""
-
-    token_autorizacao: str = Field(min_length=10, max_length=400)
-    pin: str | None = Field(default=None, max_length=8)
-    eh_passageiro: bool = False
 
     @field_validator("pin")
     @classmethod

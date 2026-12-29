@@ -1,6 +1,6 @@
 """Modelos ORM do módulo Controle do Ônibus (schema operacional ``op_logistica_onibus_*``).
 
-Define as 12 entidades relacionais do módulo e suas restrições físicas de integridade
+Define as 13 entidades relacionais do módulo e suas restrições físicas de integridade
 (chaves estrangeiras, cascatas LGPD, unicidade de viagem aberta via colunas geradas e
 ``CheckConstraint``s de domínio), mantendo compatibilidade entre MySQL (produção/staging)
 e SQLite (suíte de testes unitários).
@@ -375,6 +375,7 @@ class OnibusTentativa(Base):
             name="ck_op_log_onibus_tent_sit",
         ),
         Index("ix_op_log_onibus_tent_sit_data", "situacao", "ocorrida_em"),
+        Index("ix_op_log_onibus_tent_ocorrida", "ocorrida_em"),
         Index("ix_op_log_onibus_tent_viagem", "id_viagem", "situacao"),
     )
 
@@ -469,6 +470,7 @@ class OnibusEmbarque(Base):
         Index("ix_op_log_onibus_emb_pessoa_data", "id_pessoa", "embarque_em"),
         Index("ix_op_log_onibus_emb_viag_saida", "id_viagem", "saida_em"),
         Index("ix_op_log_onibus_emb_origem_data", "origem", "embarque_em"),
+        Index("ix_op_log_onibus_emb_data", "embarque_em", "origem"),
     )
 
     id_embarque: Mapped[int] = mapped_column(_pk_bigint(), primary_key=True, autoincrement=True)

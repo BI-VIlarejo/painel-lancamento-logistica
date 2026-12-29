@@ -110,9 +110,10 @@ def sync_operational_state(db: Session, *, now: datetime) -> None:
 
 
 def _is_terminal_online(terminal: OnibusTerminal | None, now: datetime) -> bool:
-    """Considera o terminal online se ativo, pareado e com contato nos últimos 5 minutos."""
-    if terminal is None or not terminal.ativo or terminal.pareado_em is None:
+    """Considera o terminal online se ativo, pareado (não revogado) e com contato <= 5 min."""
+    if not service.is_terminal_paired(terminal):
         return False
+    assert terminal is not None
     if terminal.ultimo_contato_em is None:
         return False
     return (now - terminal.ultimo_contato_em) <= _TERMINAL_ONLINE_WINDOW
@@ -232,7 +233,7 @@ def get_painel(
                 apelido=term.apelido,
                 id_veiculo=term.id_veiculo,
                 nome_veiculo=nome_veiculo,
-                pareado=term.pareado_em is not None,
+                pareado=service.is_terminal_paired(term),
                 online=_is_terminal_online(term, now),
                 ultimo_contato_em=term.ultimo_contato_em,
                 versao_modelo_facial=term.versao_modelo_facial,
@@ -441,7 +442,7 @@ def list_pendencias(
 ) -> OnibusPendenciaPage:
     """Lista pendências de reconhecimento com sugestões e situação da foto de evidência."""
     try:
-        service.require_onibus_scope(db, access, allow_any_sector=True)
+        service.require_onibus_scope(db, access)
         now = _now()
         _sync_operational_state(db, now=now)
 
@@ -505,7 +506,7 @@ def resolve_pendencia_registrar(
 ) -> OnibusRegistroManualResponse:
     """Converte uma pendência de reconhecimento em embarque MANUAL_SUPERVISAO (Regra 4.5 / 5.11)."""
     try:
-        service.require_onibus_scope(db, access, allow_any_sector=True)
+        service.require_onibus_scope(db, access)
         now = _now()
         _sync_operational_state(db, now=now)
 
@@ -648,7 +649,7 @@ def discard_pendencia(
 ) -> None:
     """Descarta uma pendência de reconhecimento com justificativa auditada."""
     try:
-        service.require_onibus_scope(db, access, allow_any_sector=True)
+        service.require_onibus_scope(db, access)
         now = _now()
         _sync_operational_state(db, now=now)
 
@@ -709,7 +710,7 @@ def create_manual_boarding(
 ) -> OnibusRegistroManualResponse:
     """Registra embarque manual avulso dentro da janela da viagem (até 24h após encerrar)."""
     try:
-        service.require_onibus_scope(db, access, allow_any_sector=True)
+        service.require_onibus_scope(db, access)
         now = _now()
         _sync_operational_state(db, now=now)
 
@@ -865,7 +866,7 @@ def get_evidencia_image(
 ) -> bytes:
     """Descriptografa JPEG de evidência ainda válido (15 dias) e grava EVIDENCIA_VISUALIZADA."""
     try:
-        service.require_onibus_scope(db, access, allow_any_sector=True)
+        service.require_onibus_scope(db, access)
         now = _now()
         evidencia = repository.get_evidencia(db, id_evidencia)
         if evidencia is None or evidencia.expira_em <= now:
@@ -976,6 +977,7 @@ def list_viagens(
     ate: date | None = None,
     id_veiculo: int | None = None,
     id_rota: int | None = None,
+    sem_rota: bool = False,
     sentido: OnibusSentido | None = None,
     status: OnibusViagemStatusFiltro = "TODAS",
     limit: int = 50,
@@ -993,6 +995,7 @@ def list_viagens(
             end_utc=end_utc,
             id_veiculo=id_veiculo,
             id_rota=id_rota,
+            sem_rota=sem_rota,
             sentido=sentido,
             status=status,
             limit=limit,
@@ -1250,14 +1253,19 @@ def close_trip_gestao(
         if viagem.encerrada_em is not None:
             raise ConflictError("Esta viagem já está encerrada.")
 
-        viagem.encerrada_em = now
+        max_emb = repository.get_max_embarque_em_for_viagem(db, viagem.id_viagem)
+        close_at = max(now, viagem.iniciada_em)
+        if max_emb is not None and max_emb > close_at:
+            close_at = max_emb
+
+        viagem.encerrada_em = close_at
         viagem.encerrada_por = "GESTAO"
         viagem.id_usuario_encerramento = access.id_usuario
         viagem.motivo_encerramento = payload.motivo
         saidas = repository.close_open_embarques_for_viagem(
             db,
             id_viagem=viagem.id_viagem,
-            saida_em=now,
+            saida_em=close_at,
             modo_saida="GESTAO",
         )
         repository.add_evento(
