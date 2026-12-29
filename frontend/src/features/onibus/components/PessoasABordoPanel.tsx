@@ -53,6 +53,21 @@ type Props = {
 
 const SEM_SETOR_LABEL = "Sem setor informado";
 
+function brFilenameTimestamp(date: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "00";
+  return `${pick("year")}-${pick("month")}-${pick("day")}-${pick("hour")}-${pick("minute")}`;
+}
+
 function csvCell(raw: string | null | undefined): string {
   const value = (raw ?? "").replace(/\r?\n/g, " ").trim();
   const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
@@ -197,7 +212,7 @@ export function PessoasABordoPanel({
     const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], {
       type: "text/csv;charset=utf-8",
     });
-    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    const stamp = brFilenameTimestamp();
     downloadBlob(blob, `onibus-a-bordo-${stamp}.csv`);
   };
 

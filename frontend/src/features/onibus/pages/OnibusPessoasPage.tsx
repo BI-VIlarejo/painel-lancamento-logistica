@@ -5,13 +5,13 @@
  * pessoal exclusivo para motoristas e acionamento do `BiometriaModal` (LGPD + captura).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
-import { onibusApi, parsePeopleCsv } from "../api";
+import { downloadBlob, onibusApi, parsePeopleCsv } from "../api";
 import { BiometriaModal } from "../components/BiometriaModal";
 import { ConvitesGestoresModal } from "../components/ConvitesGestoresModal";
 import { PinInput, copyTextSafely, generateSecureNumericPin } from "../components/PinInput";
@@ -103,6 +103,17 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
   const [csvParsedRows, setCsvParsedRows] = useState<OnibusPessoaCsvRowInput[]>([]);
   const [csvPreview, setCsvPreview] = useState<OnibusPessoaCsvImportResponse | null>(null);
   const [csvError, setCsvError] = useState("");
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const copiedPinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedPinTimerRef.current !== null) {
+        window.clearTimeout(copiedPinTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -121,24 +132,41 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
   }, []);
 
   const loadPeople = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setLoadError("");
     try {
       const ativo = statusFilter === "ACTIVE" ? true : statusFilter === "INACTIVE" ? false : undefined;
-      const page = await onibusApi.listPessoas({
-        ativo,
-        papel: roleFilter,
-        biometria_situacao: biometryFilter === "ALL" ? undefined : biometryFilter,
-        busca: debouncedSearch || undefined,
-        limit: PAGE_LIMIT,
-        offset,
-      });
+      const page = await onibusApi.listPessoas(
+        {
+          ativo,
+          papel: roleFilter,
+          biometria_situacao: biometryFilter === "ALL" ? undefined : biometryFilter,
+          busca: debouncedSearch || undefined,
+          limit: PAGE_LIMIT,
+          offset,
+        },
+        controller.signal,
+      );
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (page.items.length === 0 && offset > 0 && page.total > 0) {
+        const lastValidOffset = Math.floor((page.total - 1) / PAGE_LIMIT) * PAGE_LIMIT;
+        setOffset(lastValidOffset);
+        return;
+      }
       setItems(page.items);
       setTotal(page.total);
     } catch (error: unknown) {
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
       setLoadError(messageFromApiError(error));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [statusFilter, roleFilter, biometryFilter, debouncedSearch, offset]);
 
@@ -148,6 +176,9 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
 
   useEffect(() => {
     void loadPeople();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadPeople]);
 
   const pageStats = useMemo(() => {
@@ -248,10 +279,20 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
   const handleCopySavedDriverPin = async () => {
     if (!savedPinReveal) return;
     const copied = await copyTextSafely(savedPinReveal.pin);
-    if (copied) {
-      setCopiedPin(true);
-      window.setTimeout(() => setCopiedPin(false), 2500);
+    if (!copied) {
+      setCopiedPin(false);
+      setPinError("Não foi possível copiar automaticamente. Anote ou selecione o PIN manualmente acima.");
+      return;
     }
+    setPinError("");
+    setCopiedPin(true);
+    if (copiedPinTimerRef.current !== null) {
+      window.clearTimeout(copiedPinTimerRef.current);
+    }
+    copiedPinTimerRef.current = window.setTimeout(() => {
+      setCopiedPin(false);
+      copiedPinTimerRef.current = null;
+    }, 2500);
   };
 
   const submitPin = async (event: FormEvent) => {
@@ -335,12 +376,7 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
 
   const downloadCsvTemplate = () => {
     const blob = new Blob([`\uFEFF${CSV_TEMPLATE}`], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "modelo-colaboradores-onibus.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, "modelo-colaboradores-onibus.csv");
   };
 
   const runCsvPreview = async () => {
@@ -398,7 +434,7 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
     [loadPeople],
   );
 
-  const showingStart = total === 0 ? 0 : offset + 1;
+  const showingStart = items.length === 0 ? 0 : offset + 1;
   const showingEnd = Math.min(offset + items.length, total);
 
   return (
@@ -681,7 +717,7 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
           <span>
             {total === 0 ? "Nenhum registro" : `Exibindo ${showingStart}–${showingEnd} de ${total}`}
           </span>
-          {total > PAGE_LIMIT && (
+          {(total > PAGE_LIMIT || offset > 0) && (
             <div className={cx(styles, commonStyles, "pagination-buttons")}>
               <button
                 type="button"
@@ -859,6 +895,11 @@ export function OnibusPessoasPage({ canAdmin }: Props) {
             </div>
             {savedPinReveal ? (
               <div className={cx(styles, commonStyles, "modal-body")}>
+                {pinError && (
+                  <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                    {pinError}
+                  </div>
+                )}
                 <div className={cx(styles, commonStyles, "pairing-code-box")}>
                   <span className={cx(styles, commonStyles, "pairing-meta")}>PIN salvo (exibição única)</span>
                   <div className={cx(styles, commonStyles, "pairing-code-value")}>{savedPinReveal.pin}</div>

@@ -15,6 +15,8 @@ export type EvidenciaPreviewTarget = {
   idEvidencia: number;
   titulo: string;
   subtitulo?: string;
+  /** ObjectURL já carregado na prévia inline (evita duplo GET e dupla auditoria). */
+  preloadedUrl?: string;
 };
 
 type ModalProps = {
@@ -32,6 +34,12 @@ export function EvidenciaModal({ target, onClose }: ModalProps) {
   useEffect(() => {
     if (!target) {
       setImageUrl(null);
+      setError("");
+      setLoading(false);
+      return;
+    }
+    if (target.preloadedUrl && retryTick === 0) {
+      setImageUrl(target.preloadedUrl);
       setError("");
       setLoading(false);
       return;
@@ -131,7 +139,7 @@ export function EvidenciaModal({ target, onClose }: ModalProps) {
           </div>
 
           <div className={cx(styles, commonStyles, "info-box")}>
-            Esta visualização foi registrada na auditoria (`EVIDENCIA_VISUALIZADA`). Fotos de evidência ficam disponíveis por até 15 dias e não são incluídas em exportações CSV.
+            Esta visualização foi registrada na auditoria (<code>EVIDENCIA_VISUALIZADA</code>). Fotos de evidência ficam disponíveis por até 15 dias e não são incluídas em exportações CSV.
           </div>
 
           <div className={cx(styles, commonStyles, "modal-actions")}>
@@ -153,7 +161,7 @@ type InlineProps = {
   idEvidencia: number | null;
   evidenciaDisponivel: boolean;
   label: string;
-  onExpand?: (idEvidencia: number) => void;
+  onExpand?: (idEvidencia: number, preloadedUrl?: string) => void;
 };
 
 /** Prévia sob demanda no card de pendência: zero requisições até o supervisor clicar em "Ver foto". */
@@ -233,7 +241,7 @@ export function EvidenciaInlineBox({ idEvidencia, evidenciaDisponivel, label, on
             className={cx(styles, commonStyles, "evidence-inline-img")}
             src={imageUrl}
             alt={`Evidência — ${label}`}
-            onClick={() => onExpand?.(idEvidencia)}
+            onClick={() => onExpand?.(idEvidencia, imageUrl)}
           />
         )}
       </div>
@@ -242,7 +250,7 @@ export function EvidenciaInlineBox({ idEvidencia, evidenciaDisponivel, label, on
           <button
             className={cx(styles, commonStyles, "table-action")}
             type="button"
-            onClick={() => onExpand(idEvidencia)}
+            onClick={() => onExpand(idEvidencia, imageUrl)}
           >
             Ampliar foto
           </button>

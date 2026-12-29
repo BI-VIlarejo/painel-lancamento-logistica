@@ -2431,3 +2431,25 @@
   border-color: var(--brand-navy);
   background: var(--brand-navy);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Helpers usados no modal de Convites de Gestores                            */
+/* -------------------------------------------------------------------------- */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@media (max-width: 780px) {
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+}

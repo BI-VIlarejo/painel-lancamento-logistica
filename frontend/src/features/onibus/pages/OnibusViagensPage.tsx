@@ -90,6 +90,7 @@ function TripDetailView({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
+  const [mapRefreshTick, setMapRefreshTick] = useState(0);
 
   // Modal Encerrar Viagem (Gestão)
   const [closeModalOpen, setCloseModalOpen] = useState(false);
@@ -324,7 +325,10 @@ function TripDetailView({
           <button
             className={cx(styles, commonStyles, "button button-secondary")}
             type="button"
-            onClick={() => void loadDetail()}
+            onClick={() => {
+              void loadDetail();
+              setMapRefreshTick((n) => n + 1);
+            }}
           >
             Atualizar
           </button>
@@ -402,17 +406,24 @@ function TripDetailView({
           codigoViagem={trip.codigo_viagem}
           isLive={!trip.encerrada_em}
           height={560}
+          refreshToken={mapRefreshTick}
           boardings={boardingMarkers}
           onSynced={(synced) => {
             if (synced.distancia_km !== null && synced.distancia_km !== undefined) {
               const numKm = Number(synced.distancia_km);
               if (Number.isFinite(numKm) && numKm >= 0.1) {
                 const rounded = Math.round(numKm * 10) / 10;
-                setDetail((prev) =>
-                  prev
-                    ? { ...prev, viagem: { ...prev.viagem, distancia_km: rounded } }
-                    : prev,
-                );
+                setDetail((prev) => {
+                  if (!prev) return prev;
+                  // Preserva KM planejado enquanto viagem de rota fixa está aberta
+                  if (prev.viagem.encerrada_em === null && prev.viagem.id_rota !== null) {
+                    return prev;
+                  }
+                  if (Number(prev.viagem.distancia_km) === rounded) {
+                    return prev;
+                  }
+                  return { ...prev, viagem: { ...prev.viagem, distancia_km: rounded } };
+                });
               }
             }
           }}
@@ -724,6 +735,9 @@ function TripDetailView({
                   <span className={cx(styles, commonStyles, "subtext")}>
                     Ator: {evt.ator_nome ?? "Sistema"}
                     {typeof evt.detalhes.motivo === "string" ? ` · Motivo: ${evt.detalhes.motivo}` : ""}
+                    {typeof evt.detalhes.motivo_descarte === "string"
+                      ? ` · Descarte: ${evt.detalhes.motivo_descarte}`
+                      : ""}
                     {typeof evt.detalhes.motivo_manual === "string"
                       ? ` · ${formatMotivoManual(evt.detalhes.motivo_manual)}`
                       : ""}
@@ -826,6 +840,7 @@ function TripDetailView({
                   <span>Horário do embarque (BRT)</span>
                   <input
                     type="datetime-local"
+                    step={1}
                     required
                     value={manualTime}
                     onChange={(e) => setManualTime(e.target.value)}
@@ -1021,6 +1036,8 @@ function TripListView({
   const [openSaving, setOpenSaving] = useState(false);
   const [openError, setOpenError] = useState("");
   const openKeyRef = useRef<string>(generateUuid());
+  const listSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     void Promise.all([
@@ -1038,31 +1055,50 @@ function TripListView({
       });
   }, [canAdmin]);
 
+  const isSemRotaFilter = idRota === "__SEM_ROTA__";
+  const numericRotaFilter = idRota && !isSemRotaFilter ? Number(idRota) : undefined;
+
   const loadViagens = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
+
     setLoading(true);
     setError("");
     try {
-      const page = await onibusApi.listViagens({
-        de: de || undefined,
-        ate: ate || undefined,
-        id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
-        id_rota: idRota ? Number(idRota) : undefined,
-        sentido: (sentido || undefined) as OnibusSentido | undefined,
-        status: statusFiltro,
-        limit: PAGE_LIMIT,
-        offset,
-      });
+      const page = await onibusApi.listViagens(
+        {
+          de: de || undefined,
+          ate: ate || undefined,
+          id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
+          id_rota: numericRotaFilter,
+          sem_rota: isSemRotaFilter || undefined,
+          sentido: (sentido || undefined) as OnibusSentido | undefined,
+          status: statusFiltro,
+          limit: PAGE_LIMIT,
+          offset,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setItems(page.items);
       setTotal(page.total);
     } catch (err: unknown) {
+      if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setError(messageFromApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === listSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [de, ate, idVeiculo, idRota, sentido, statusFiltro, offset]);
+  }, [de, ate, idVeiculo, numericRotaFilter, isSemRotaFilter, sentido, statusFiltro, offset]);
 
   useEffect(() => {
     void loadViagens();
+    return () => {
+      listAbortRef.current?.abort();
+    };
   }, [loadViagens]);
 
   const hasMultipleBuses = veiculos.length > 1;
@@ -1083,7 +1119,8 @@ function TripListView({
         de: de || undefined,
         ate: ate || undefined,
         id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
-        id_rota: idRota ? Number(idRota) : undefined,
+        id_rota: numericRotaFilter,
+        sem_rota: isSemRotaFilter || undefined,
         sentido: (sentido || undefined) as OnibusSentido | undefined,
         status: statusFiltro,
       });
@@ -1286,6 +1323,7 @@ function TripListView({
                 }}
               >
                 <option value="">Todas</option>
+                <option value="__SEM_ROTA__">Trajeto livre (sem rota)</option>
                 {rotas.map((r) => (
                   <option key={r.id_rota} value={r.id_rota}>
                     {r.nome}

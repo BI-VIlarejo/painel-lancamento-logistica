@@ -383,8 +383,13 @@ function evaluateFaceAppearance(
   const sw = Math.max(8, Math.min(video.videoWidth - sx, Math.ceil(box.width * video.videoWidth)));
   const sh = Math.max(8, Math.min(video.videoHeight - sy, Math.ceil(box.height * video.videoHeight)));
 
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, QUALITY_CROP_SIZE, QUALITY_CROP_SIZE);
-  const { data } = ctx.getImageData(0, 0, QUALITY_CROP_SIZE, QUALITY_CROP_SIZE);
+  let data: Uint8ClampedArray;
+  try {
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, QUALITY_CROP_SIZE, QUALITY_CROP_SIZE);
+    data = ctx.getImageData(0, 0, QUALITY_CROP_SIZE, QUALITY_CROP_SIZE).data;
+  } catch {
+    return null;
+  }
   const totalPixels = QUALITY_CROP_SIZE * QUALITY_CROP_SIZE;
   const gray = new Float32Array(totalPixels);
 
@@ -467,6 +472,26 @@ function validatePose(
   return { ok: true, message: "Ótimo! Mantenha a posição..." };
 }
 
+/** Erro tipado disparado quando a câmera morre ou congela após bloqueio de tela/background. */
+export class CameraTrackEndedError extends Error {
+  constructor(message = "A câmera foi interrompida pelo aparelho.") {
+    super(message);
+    this.name = "CameraTrackEndedError";
+  }
+}
+
+/** Confirma se o `<video>` possui trilha de câmera ativa (`live`) e não está pausado/encerrado. */
+export function isVideoStreamLive(video: HTMLVideoElement): boolean {
+  if (video.ended) return false;
+  if (video.paused && video.readyState >= 2) return false;
+  const src = video.srcObject;
+  if (typeof MediaStream !== "undefined" && src instanceof MediaStream) {
+    const tracks = src.getVideoTracks();
+    return tracks.length > 0 && tracks.some((t) => t.readyState === "live");
+  }
+  return true;
+}
+
 export async function analyzeVideoFrame(
   video: HTMLVideoElement,
   options?: {
@@ -475,6 +500,14 @@ export async function analyzeVideoFrame(
     checkAppearance?: boolean;
   },
 ): Promise<FaceFrameAnalysis> {
+  if (
+    typeof MediaStream !== "undefined" &&
+    video.srcObject instanceof MediaStream &&
+    !isVideoStreamLive(video)
+  ) {
+    throw new CameraTrackEndedError();
+  }
+
   if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
     return {
       status: "SEM_ROSTO",
@@ -1182,22 +1215,27 @@ export async function runHandsFreeBoardingLoop(
       if (analysis.status === "OK") {
         if (scanStartedAt === 0) scanStartedAt = now;
 
-        // Se já capturamos o 1º frame, este 2º frame fecha a leitura dupla
+        // Se já capturamos o 1º frame, exige estabilidade de âncora também no 2º frame
+        // para reduzir rejeições LEITURAS_DIVERGENTES (422) quando a pessoa se mexe rápido.
         if (firstFrame !== null) {
-          const secondFrame = captureFaceJpegBase64(video, 512, 0.8);
-          if (secondFrame) {
-            options.onState?.({
-              phase: "CONFIRMING",
-              status: "OK",
-              message: "Confirmando embarque...",
-              holdProgress: 1,
-            });
-            return {
-              imagensBase64: [firstFrame, secondFrame],
-              duracaoMs: Math.max(180, Math.round(performance.now() - scanStartedAt)),
-            };
+          if (isAnchorStable(lockAnchor, analysis.noseAnchor)) {
+            const secondFrame = captureFaceJpegBase64(video, 512, 0.8);
+            if (secondFrame) {
+              options.onState?.({
+                phase: "CONFIRMING",
+                status: "OK",
+                message: "Confirmando embarque...",
+                holdProgress: 1,
+              });
+              return {
+                imagensBase64: [firstFrame, secondFrame],
+                duracaoMs: Math.max(180, Math.round(performance.now() - scanStartedAt)),
+              };
+            }
           }
           firstFrame = null;
+          holdSince = now;
+          lockAnchor = analysis.noseAnchor;
         }
 
         if (holdSince === 0 || !isAnchorStable(lockAnchor, analysis.noseAnchor)) {
@@ -1219,7 +1257,7 @@ export async function runHandsFreeBoardingLoop(
           if (frame1) {
             firstFrame = frame1;
             holdSince = 0;
-            lockAnchor = null;
+            // Preserva lockAnchor para validar estabilidade no 2º frame pós-180ms
             options.onState?.({
               phase: "SCANNING",
               status: "OK",

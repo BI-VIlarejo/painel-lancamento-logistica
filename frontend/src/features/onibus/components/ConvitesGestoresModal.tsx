@@ -6,7 +6,7 @@
  * cadastrou e revogar ou regenerar convites individualmente.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import styles from "../pages/OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
@@ -53,6 +53,16 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
   const [emitido, setEmitido] = useState<OnibusConviteGestorEmitido | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<number | null>(null);
+  const [confirmRegenerateId, setConfirmRegenerateId] = useState<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadConvites = useCallback(async () => {
     setLoading(true);
@@ -75,7 +85,20 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
   const handleCopyUrl = async () => {
     if (!fullUrl) return;
     const ok = await copyTextSafely(fullUrl);
-    setCopiedUrl(ok);
+    if (!ok) {
+      setCopiedUrl(false);
+      setError("Não foi possível copiar automaticamente. Selecione o link no campo verde e copie manualmente.");
+      return;
+    }
+    setError("");
+    setCopiedUrl(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedUrl(false);
+      copiedTimerRef.current = null;
+    }, 2500);
   };
 
   const handleCreate = async (event: FormEvent) => {
@@ -124,6 +147,7 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
       setEmitido(regenerated);
       setCopiedUrl(false);
       setConfirmRevokeId(null);
+      setConfirmRegenerateId(null);
       setNotice(
         `Novo link emitido para "${item.nome_gestor}". O endereço anterior foi invalidado imediatamente.`,
       );
@@ -142,6 +166,7 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
     try {
       await onibusApi.revokeConviteGestor(item.id_convite);
       setConfirmRevokeId(null);
+      setConfirmRegenerateId(null);
       if (emitido?.convite.id_convite === item.id_convite) {
         setEmitido(null);
       }
@@ -289,8 +314,8 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
             </form>
           )}
 
-          <div className={cx(styles, commonStyles, "table-wrap")} style={{ marginTop: "6px" }}>
-            <table className={cx(styles, commonStyles, "data-table")}>
+          <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")} style={{ marginTop: "6px" }}>
+            <table className={cx(styles, commonStyles, "data-table responsive-cards-table")}>
               <thead>
                 <tr>
                   <th>Gestor</th>
@@ -339,22 +364,60 @@ export function ConvitesGestoresModal({ canAdmin, onClose }: Props) {
                           </span>
                         </td>
                         {canAdmin && (
-                          <td data-label="Ações">
+                          <td data-card-actions="true" data-label="Ações">
                             <div className={cx(styles, commonStyles, "row-actions")}>
-                              <button
-                                type="button"
-                                className={cx(styles, commonStyles, "table-action")}
-                                disabled={saving}
-                                onClick={() => void handleRegenerate(item)}
-                              >
-                                {statusInfo.isUsable ? "Novo link" : "Reativar link"}
-                              </button>
-                              {statusInfo.isUsable && confirmRevokeId !== item.id_convite && (
+                              {statusInfo.isUsable ? (
+                                confirmRegenerateId === item.id_convite ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className={cx(styles, commonStyles, "table-action table-action-danger")}
+                                      disabled={saving}
+                                      onClick={() => void handleRegenerate(item)}
+                                    >
+                                      Confirmar novo link
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={cx(styles, commonStyles, "table-action")}
+                                      disabled={saving}
+                                      onClick={() => setConfirmRegenerateId(null)}
+                                    >
+                                      Não
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className={cx(styles, commonStyles, "table-action")}
+                                    disabled={saving}
+                                    onClick={() => {
+                                      setConfirmRevokeId(null);
+                                      setConfirmRegenerateId(item.id_convite);
+                                    }}
+                                  >
+                                    Novo link
+                                  </button>
+                                )
+                              ) : (
+                                <button
+                                  type="button"
+                                  className={cx(styles, commonStyles, "table-action")}
+                                  disabled={saving}
+                                  onClick={() => void handleRegenerate(item)}
+                                >
+                                  Reativar link
+                                </button>
+                              )}
+                              {statusInfo.isUsable && confirmRevokeId !== item.id_convite && confirmRegenerateId !== item.id_convite && (
                                 <button
                                   type="button"
                                   className={cx(styles, commonStyles, "table-action table-action-danger")}
                                   disabled={saving}
-                                  onClick={() => setConfirmRevokeId(item.id_convite)}
+                                  onClick={() => {
+                                    setConfirmRegenerateId(null);
+                                    setConfirmRevokeId(item.id_convite);
+                                  }}
                                 >
                                   Encerrar
                                 </button>

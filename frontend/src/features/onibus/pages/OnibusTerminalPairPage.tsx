@@ -14,7 +14,13 @@ import { BrandMark } from "../../../shared/components/BrandMark";
 import { messageFromApiError } from "../../../shared/api/apiError";
 import { isDemoMode } from "../../../shared/api/apiClient";
 import { terminalApi } from "../terminalApi";
-import { getTerminalToken, setTerminalToken } from "../terminalStorage";
+import {
+  clearCachedTerminalContext,
+  clearOfflineQueue,
+  getTerminalToken,
+  loadCachedTerminalContext,
+  setTerminalToken,
+} from "../terminalStorage";
 import { unlockTerminalAudio } from "../terminalHardware";
 
 type Props = {
@@ -47,8 +53,15 @@ export function OnibusTerminalPairPage({ onNavigate }: Props) {
 
     setSubmitting(true);
     try {
+      const previousContext = loadCachedTerminalContext();
       const response = await terminalApi.pair(codigo);
       setTerminalToken(response.token_terminal);
+      // Limpa contexto antigo e, se o aparelho mudou de terminal/ônibus, limpa fila offline
+      // para nunca sincronizar registros de um veículo sob a credencial de outro.
+      clearCachedTerminalContext();
+      if (previousContext && previousContext.id_terminal !== response.id_terminal) {
+        await clearOfflineQueue();
+      }
       onNavigate("/onibus/terminal");
     } catch (err: unknown) {
       setError(messageFromApiError(err));

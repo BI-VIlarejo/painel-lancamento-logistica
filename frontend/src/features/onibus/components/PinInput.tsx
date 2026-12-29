@@ -41,25 +41,28 @@ export function generateSecureNumericPin(length = 6): string {
 }
 
 /**
- * Copia texto para a área de transferência sem quebrar em contextos sem `navigator.clipboard`.
+ * Copia texto para a área de transferência compatível com HTTPS, HTTP e iOS Safari.
  */
 export async function copyTextSafely(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      // Fallback abaixo caso a permissão da Clipboard API falhe
     }
-  } catch {
-    // Fallback silencioso abaixo
   }
   try {
     const area = document.createElement("textarea");
     area.value = text;
-    area.setAttribute("readonly", "");
     area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "-9999px";
+    area.style.fontSize = "16px"; // Evita auto-zoom no iOS Safari
     area.style.opacity = "0";
     document.body.appendChild(area);
-    area.select();
+    area.focus();
+    area.setSelectionRange(0, text.length);
     const ok = document.execCommand("copy");
     document.body.removeChild(area);
     return ok;

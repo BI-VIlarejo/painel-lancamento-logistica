@@ -17,10 +17,12 @@ import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import { generateUuid } from "../../../shared/uuid";
 import {
   attachStreamAndWaitReady,
+  CameraTrackEndedError,
   captureTwoConsecutiveFrames,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
   GUIDED_ENROLLMENT_POSES,
+  isVideoStreamLive,
   runGuidedEnrollmentLoop,
   runHandsFreeBoardingLoop,
   startFrontCamera,
@@ -40,7 +42,15 @@ import {
   TerminalNetworkError,
 } from "../terminalApi";
 import {
+  bindGestureAudioUnlock,
+  cancelTerminalSpeech,
+  initTerminalAudioVoices,
+  isTerminalSpeechSupported,
+  isTerminalVoiceEnabled,
   playTerminalBeep,
+  playTerminalFeedback,
+  setTerminalVoiceEnabled,
+  speakTerminalText,
   TerminalWakeLockController,
   unlockTerminalAudio,
 } from "../terminalHardware";
@@ -94,9 +104,11 @@ type DriverPurpose = "OPEN" | "CLOSE";
 
 const TOTAL_REGISTER_POSES = GUIDED_ENROLLMENT_POSES.length;
 const BOARDING_RESULT_WAIT_MS = 1800;
+const BOARDING_RETRY_FAIL_WAIT_MS = 2400;
 const BOARDING_FINAL_FAIL_WAIT_MS = 2800;
 const SYNC_BATCH_SIZE = 10;
 const MAX_SYNC_BATCH_JSON_CHARS = 480_000;
+const TRANSIENT_SYNC_ERROR_CODES = new Set(["too_many_requests"]);
 
 type DriverAuthState =
   | {
@@ -119,6 +131,7 @@ type ResultBanner = {
   tone: "success" | "already" | "offline" | "error";
   title: string;
   subtitle: string;
+  hint?: string;
 };
 
 function formatTimeHHMM(isoValue: string): string {
@@ -150,11 +163,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [scanHoldProgress, setScanHoldProgress] = useState(0);
   const [scanQualityStatus, setScanQualityStatus] = useState<FaceQualityStatus>("SEM_ROSTO");
   const [cameraFlashKey, setCameraFlashKey] = useState(0);
+  const [cameraRecoveryTick, setCameraRecoveryTick] = useState(0);
 
   const [driverPurpose, setDriverPurpose] = useState<DriverPurpose>("OPEN");
   const [driverFailCount, setDriverFailCount] = useState(0);
   const [driverPin, setDriverPin] = useState("");
   const [flowError, setFlowError] = useState("");
+  const [registerErrorStatus, setRegisterErrorStatus] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [consecutiveBoardFails, setConsecutiveBoardFails] = useState(0);
@@ -166,6 +181,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const [loadingABordo, setLoadingABordo] = useState(false);
   const [closeSummary, setCloseSummary] = useState<OnibusTerminalCloseTripResponse | null>(null);
   const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => isTerminalVoiceEnabled());
+  const speechSupported = isTerminalSpeechSupported();
 
   const [universalCadastroPin, setUniversalCadastroPin] = useState("");
   const [driverRegisterAuthToken, setDriverRegisterAuthToken] = useState("");
@@ -198,6 +215,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterInCooldown(false);
     setRegisteredDriver(null);
     setFlowError("");
+    setRegisterErrorStatus(null);
   };
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -209,52 +227,80 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const syncingRef = useRef(false);
   const registerSamplesRef = useRef<GuidedEnrollmentSample[]>([]);
   const registerAutoSaveRef = useRef(false);
-  const saveRegisteredPersonRef = useRef<
+  const preserveRegisterFieldsRef = useRef(false);
+  const saveRegisteredDriverRef = useRef<
     ((samplesOverride?: GuidedEnrollmentSample[]) => Promise<void>) | null
   >(null);
   const autoExpiredTripRef = useRef<string | null>(null);
   const screenRef = useRef<TerminalScreen>("CARREGANDO");
   const consecutiveBoardFailsRef = useRef(0);
   const openTripIdRef = useRef<number>(0);
+  const handsFreePausedRef = useRef(false);
 
   registerSamplesRef.current = registerSamples;
   screenRef.current = screen;
   consecutiveBoardFailsRef.current = consecutiveBoardFails;
   openTripIdRef.current = context?.viagem_aberta?.id_viagem ?? 0;
+  handsFreePausedRef.current = handsFreePaused;
 
-  const stopCameraIfNoTrip = useCallback(() => {
-    if (!openTripIdRef.current) {
+  const stopCameraIfNotHandsFree = useCallback(() => {
+    if (!openTripIdRef.current || handsFreePausedRef.current) {
       stopCameraStream(streamRef.current, videoRef.current);
       streamRef.current = null;
     }
   }, []);
 
-  const ensureCameraWarm = useCallback(async (): Promise<HTMLVideoElement> => {
+  const ensureCameraWarm = useCallback(async (signal?: AbortSignal): Promise<HTMLVideoElement> => {
     const video = videoRef.current;
     if (!video) throw new Error("Elemento de vídeo indisponível.");
     const currentStream = streamRef.current;
     const hasLiveTrack = Boolean(currentStream?.getVideoTracks().some((t) => t.readyState === "live"));
     if (hasLiveTrack && currentStream) {
-      if (video.srcObject === currentStream && video.videoWidth > 0 && !video.paused) {
+      if (video.srcObject === currentStream && video.videoWidth > 0 && !video.paused && !video.ended) {
         return video;
       }
       try {
         await attachStreamAndWaitReady(video, currentStream);
+        if (signal?.aborted) {
+          throw new DOMException("Operação cancelada.", "AbortError");
+        }
         return video;
-      } catch {
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
         stopCameraStream(currentStream, video);
         streamRef.current = null;
       }
     }
     const stream = await startFrontCamera(video);
+    if (signal?.aborted) {
+      stopCameraStream(stream, video);
+      throw new DOMException("Operação cancelada.", "AbortError");
+    }
     streamRef.current = stream;
+    for (const track of stream.getVideoTracks()) {
+      track.addEventListener(
+        "ended",
+        () => {
+          if (streamRef.current === stream) {
+            streamRef.current = null;
+            if (
+              (screenRef.current === "AGUARDANDO_PASSAGEIRO" && !handsFreePausedRef.current) ||
+              screenRef.current === "CADASTRAR_MOTORISTA_CAPTURA"
+            ) {
+              setCameraRecoveryTick((prev) => prev + 1);
+            }
+          }
+        },
+        { once: true },
+      );
+    }
     return video;
   }, []);
 
-  const refreshContext = useCallback(async () => {
+  const refreshContext = useCallback(async (): Promise<OnibusTerminalContext | null> => {
     if (!getTerminalToken()) {
       onNavigate("/onibus/terminal/parear");
-      return;
+      return null;
     }
     try {
       const ctx = await terminalApi.getContexto();
@@ -287,11 +333,12 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
       }
+      return ctx;
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
         onNavigate("/onibus/terminal/parear");
-        return;
+        return null;
       }
       if (err instanceof TerminalNetworkError) {
         setIsOnline(false);
@@ -301,11 +348,12 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           setScreen((prev) =>
             prev === "CARREGANDO" ? (cached.viagem_aberta ? "AGUARDANDO_PASSAGEIRO" : "SEM_VIAGEM") : prev,
           );
-          return;
+          return cached;
         }
       }
       setFlowError(messageFromApiError(err));
       setScreen((prev) => (prev === "CARREGANDO" ? "SEM_VIAGEM" : prev));
+      return null;
     }
   }, [onNavigate]);
 
@@ -318,58 +366,141 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     syncingRef.current = true;
     setSyncing(true);
     const refusalMessages: string[] = [];
-    try {
-      // Envia em lotes FIFO limitados tanto em quantidade quanto em bytes (~480 KB),
-      // mantendo margem segura mesmo atrás de proxies com teto padrão de 1 MB.
-      let offset = 0;
-      while (offset < queued.length) {
-        const chunk: OnibusTerminalSyncItem[] = [];
-        let approxBytes = 64;
-        while (offset + chunk.length < queued.length && chunk.length < SYNC_BATCH_SIZE) {
-          const nextItem = queued[offset + chunk.length];
-          const itemLen = JSON.stringify(nextItem).length + 2;
-          if (chunk.length > 0 && approxBytes + itemLen > MAX_SYNC_BATCH_JSON_CHARS) {
-            break;
-          }
-          chunk.push(nextItem);
-          approxBytes += itemLen;
+    let transientPending = false;
+    let fatalSyncError = "";
+
+    const formatItemLabel = (tipo: OnibusTerminalSyncItem["tipo"]): string =>
+      tipo === "CADASTRAR_MOTORISTA"
+        ? "Cadastro motorista"
+        : tipo === "CADASTRAR_PASSAGEIRO"
+          ? "Cadastro passageiro"
+          : tipo === "EMBARQUE"
+            ? "Embarque"
+            : tipo === "ABRIR_VIAGEM"
+              ? "Abertura de viagem"
+              : "Encerramento";
+
+    const processSyncResponse = async (response: Awaited<ReturnType<typeof terminalApi.syncOffline>>) => {
+      const removableKeys: string[] = [];
+      for (const item of response.itens) {
+        if (
+          item.status === "RECUSADO" &&
+          item.codigo_erro &&
+          TRANSIENT_SYNC_ERROR_CODES.has(item.codigo_erro)
+        ) {
+          transientPending = true;
+          refusalMessages.push(
+            `${formatItemLabel(item.tipo)}: ${item.mensagem || "limite temporário — nova tentativa em instantes"}`,
+          );
+          continue;
         }
-        offset += chunk.length;
-        const response = await terminalApi.syncOffline(chunk);
-        const acknowledgedKeys = response.itens.map((item) => item.chave_idempotencia);
-        const remaining = await removeOfflineItems(acknowledgedKeys);
-        setOfflineCount(remaining);
-        for (const item of response.itens) {
-          if (item.status === "RECUSADO") {
-            const label =
-              item.tipo === "CADASTRAR_MOTORISTA"
-                ? "Cadastro motorista"
-                : item.tipo === "CADASTRAR_PASSAGEIRO"
-                  ? "Cadastro passageiro"
-                  : item.tipo === "EMBARQUE"
-                    ? "Embarque"
-                    : item.tipo === "ABRIR_VIAGEM"
-                      ? "Abertura de viagem"
-                      : "Encerramento";
-            refusalMessages.push(`${label}: ${item.mensagem || item.codigo_erro || "recusado"}`);
-          }
+        removableKeys.push(item.chave_idempotencia);
+        if (item.status === "RECUSADO") {
+          refusalMessages.push(
+            `${formatItemLabel(item.tipo)}: ${item.mensagem || item.codigo_erro || "recusado"}`,
+          );
         }
       }
+      const remaining = await removeOfflineItems(removableKeys);
+      setOfflineCount(remaining);
+    };
+
+    try {
+      // Drena até 2 passagens caso novos itens (ex.: encerramento offline) entrem durante o envio.
+      for (let pass = 0; pass < 2; pass += 1) {
+        const currentQueue = pass === 0 ? queued : await listOfflineQueue();
+        setOfflineCount(currentQueue.length);
+        if (currentQueue.length === 0) break;
+
+        let offset = 0;
+        while (offset < currentQueue.length) {
+          const chunk: OnibusTerminalSyncItem[] = [];
+          let approxBytes = 64;
+          while (offset + chunk.length < currentQueue.length && chunk.length < SYNC_BATCH_SIZE) {
+            const nextItem = currentQueue[offset + chunk.length];
+            const itemLen = JSON.stringify(nextItem).length + 2;
+            if (chunk.length > 0 && approxBytes + itemLen > MAX_SYNC_BATCH_JSON_CHARS) {
+              break;
+            }
+            chunk.push(nextItem);
+            approxBytes += itemLen;
+          }
+          offset += chunk.length;
+
+          try {
+            const response = await terminalApi.syncOffline(chunk);
+            await processSyncResponse(response);
+          } catch (chunkErr: unknown) {
+            // Se um lote de múltiplos itens falhar por 413/422, isola enviando 1 a 1
+            // para impedir poison pill bloqueando os embarques válidos atrás dele.
+            if (
+              chunkErr instanceof ApiError &&
+              (chunkErr.status === 413 || chunkErr.status === 422) &&
+              chunk.length > 1
+            ) {
+              for (const singleItem of chunk) {
+                try {
+                  const singleResp = await terminalApi.syncOffline([singleItem]);
+                  await processSyncResponse(singleResp);
+                } catch (singleErr: unknown) {
+                  if (
+                    singleErr instanceof ApiError &&
+                    (singleErr.status === 413 || singleErr.status === 422)
+                  ) {
+                    const remaining = await removeOfflineItems([singleItem.chave_idempotencia]);
+                    setOfflineCount(remaining);
+                    refusalMessages.push(
+                      `${formatItemLabel(singleItem.tipo)}: descartado (${messageFromApiError(singleErr)})`,
+                    );
+                  } else {
+                    throw singleErr;
+                  }
+                }
+              }
+            } else if (
+              chunkErr instanceof ApiError &&
+              (chunkErr.status === 413 || chunkErr.status === 422) &&
+              chunk.length === 1
+            ) {
+              const badItem = chunk[0];
+              const remaining = await removeOfflineItems([badItem.chave_idempotencia]);
+              setOfflineCount(remaining);
+              refusalMessages.push(
+                `${formatItemLabel(badItem.tipo)}: descartado (${messageFromApiError(chunkErr)})`,
+              );
+            } else {
+              throw chunkErr;
+            }
+          }
+        }
+
+        if (transientPending) break;
+      }
+
       if (refusalMessages.length > 0) {
         setSyncWarning(
-          `Sincronização concluída com ${refusalMessages.length} item(ns) recusado(s): ${refusalMessages.slice(0, 2).join(" · ")}`,
+          `Sincronização concluída com ${refusalMessages.length} aviso(s): ${refusalMessages.slice(0, 2).join(" · ")}`,
         );
       } else {
         setSyncWarning("");
       }
       setIsOnline(true);
-      await refreshContext();
+      // Só atualiza o contexto do servidor quando a fila já zerou (ou só restou item transitório),
+      // evitando sobrescrever uma viagem recém-encerrada offline ainda aguardando envio.
+      const remainingAfter = await countOfflineQueue();
+      setOfflineCount(remainingAfter);
+      if (remainingAfter === 0) {
+        await refreshContext();
+      }
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
         onNavigate("/onibus/terminal/parear");
       } else if (err instanceof TerminalNetworkError) {
         setIsOnline(false);
+      } else {
+        fatalSyncError = messageFromApiError(err);
+        setSyncWarning(`Falha temporária ao sincronizar fila offline: ${fatalSyncError}`);
       }
     } finally {
       syncingRef.current = false;
@@ -377,16 +508,18 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
   }, [onNavigate, refreshContext]);
 
-  // Bootstrap: WakeLock + modelos locais + contexto + fila IndexedDB
+  // Bootstrap: WakeLock + vozes locais + gesto de desbloqueio + recuperação pós-background
   useEffect(() => {
     if (!getTerminalToken()) {
       onNavigate("/onibus/terminal/parear");
       return;
     }
 
+    initTerminalAudioVoices();
     const wakeLock = new TerminalWakeLockController();
     wakeLockRef.current = wakeLock;
     void wakeLock.start();
+    const unbindGestureAudio = bindGestureAudioUnlock(() => wakeLock.ensureActive());
 
     void countOfflineQueue().then(setOfflineCount);
     void refreshContext();
@@ -401,8 +534,22 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       void flushOfflineQueue();
     };
     const handleOffline = () => setIsOnline(false);
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      const shouldKeepCamera =
+        (screenRef.current === "AGUARDANDO_PASSAGEIRO" && !handsFreePausedRef.current) ||
+        screenRef.current === "CADASTRAR_MOTORISTA_CAPTURA";
+      if (!shouldKeepCamera) return;
+      const video = videoRef.current;
+      if (!video || !isVideoStreamLive(video)) {
+        stopCameraStream(streamRef.current, video);
+        streamRef.current = null;
+        setCameraRecoveryTick((prev) => prev + 1);
+      }
+    };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     const syncInterval = window.setInterval(() => {
       if (navigator.onLine) {
@@ -411,11 +558,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }, 30_000);
 
     return () => {
+      unbindGestureAudio();
       wakeLock.stop();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.clearInterval(syncInterval);
       if (resultTimerRef.current !== null) window.clearTimeout(resultTimerRef.current);
+      cancelTerminalSpeech();
       scanAbortRef.current?.abort();
       handsFreeAbortRef.current?.abort();
       stopCameraStream(streamRef.current, videoRef.current);
@@ -431,44 +581,59 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     if (registerSamplesRef.current.length >= TOTAL_REGISTER_POSES) {
       return;
     }
-    const video = videoRef.current;
-    if (!video) return;
 
     const controller = new AbortController();
-    void runGuidedEnrollmentLoop(video, {
-      poses: GUIDED_ENROLLMENT_POSES,
-      initialCount: registerSamplesRef.current.length,
-      holdMs: 500,
-      cooldownMs: 850,
-      hysteresisMs: 380,
-      ovalCenterY: 0.44,
-      signal: controller.signal,
-      onFrameState: (state) => {
-        if (controller.signal.aborted) return;
-        setRegisterDisplayedStatus(state.displayedStatus);
-        setRegisterDisplayedMessage(state.displayedMessage);
-        setRegisterHoldProgress(state.holdProgress);
-        setRegisterInCooldown(state.inCooldown);
-      },
-      onSampleCaptured: (sample) => {
-        if (controller.signal.aborted) return;
-        playTerminalBeep("success");
-        setCameraFlashKey((prev) => prev + 1);
-        setFlowError("");
-        setRegisterSamples((prev) => (prev.length >= TOTAL_REGISTER_POSES ? prev : [...prev, sample]));
-      },
-    }).catch((err: unknown) => {
-      if (!controller.signal.aborted) {
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const video = await ensureCameraWarm(controller.signal);
+        if (cancelled || controller.signal.aborted) return;
+        await runGuidedEnrollmentLoop(video, {
+          poses: GUIDED_ENROLLMENT_POSES,
+          initialCount: registerSamplesRef.current.length,
+          holdMs: 500,
+          cooldownMs: 850,
+          hysteresisMs: 380,
+          ovalCenterY: 0.44,
+          signal: controller.signal,
+          onFrameState: (state) => {
+            if (controller.signal.aborted) return;
+            setRegisterDisplayedStatus(state.displayedStatus);
+            setRegisterDisplayedMessage(state.displayedMessage);
+            setRegisterHoldProgress(state.holdProgress);
+            setRegisterInCooldown(state.inCooldown);
+          },
+          onSampleCaptured: (sample) => {
+            if (controller.signal.aborted) return;
+            playTerminalBeep("success");
+            setCameraFlashKey((prev) => prev + 1);
+            setFlowError("");
+            setRegisterErrorStatus(null);
+            setRegisterSamples((prev) =>
+              prev.length >= TOTAL_REGISTER_POSES ? prev : [...prev, sample],
+            );
+          },
+        });
+      } catch (err: unknown) {
+        if (cancelled || controller.signal.aborted) return;
+        if (err instanceof CameraTrackEndedError) {
+          stopCameraStream(streamRef.current, videoRef.current);
+          streamRef.current = null;
+          setCameraRecoveryTick((prev) => prev + 1);
+          return;
+        }
         setFlowError(err instanceof Error ? err.message : "Não foi possível capturar a pose facial.");
       }
-    });
+    };
+    void run();
 
     return () => {
+      cancelled = true;
       controller.abort();
       setRegisterHoldProgress(0);
       setRegisterInCooldown(false);
     };
-  }, [screen, busy, modelsLoadingMsg, registerCaptureKey]);
+  }, [screen, busy, modelsLoadingMsg, registerCaptureKey, cameraRecoveryTick, ensureCameraWarm]);
 
   const openTripCodigo = context?.viagem_aberta?.codigo_viagem ?? null;
   const openTripAutoCloseAt = context?.viagem_aberta?.fecha_automatico_em ?? null;
@@ -568,7 +733,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           });
           setConsecutiveBoardFails(0);
           setHandsFreePaused(false);
-          playTerminalBeep("success");
+          playTerminalFeedback("success", "Viagem iniciada");
           setScreen("AGUARDANDO_PASSAGEIRO");
           return;
         } catch (err: unknown) {
@@ -622,7 +787,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       });
       setConsecutiveBoardFails(0);
       setHandsFreePaused(false);
-      playTerminalBeep("already");
+      playTerminalFeedback("already", "Viagem iniciada offline");
       setScreen("AGUARDANDO_PASSAGEIRO");
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
@@ -630,18 +795,21 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         onNavigate("/onibus/terminal/parear");
         return;
       }
-      playTerminalBeep("error");
+      playTerminalFeedback("error", "Não foi possível iniciar a viagem");
       if (err instanceof ApiError && err.status === 409) {
         // Outra origem (gestão ou outro terminal) já abriu viagem para este ônibus — sincroniza
-        await refreshContext();
+        const refreshed = await refreshContext();
         setFlowError(err.message);
-        if (!openTripIdRef.current) {
-          stopCameraIfNoTrip();
+        if (refreshed?.viagem_aberta) {
+          setHandsFreePaused(false);
+          setScreen("AGUARDANDO_PASSAGEIRO");
+        } else {
+          stopCameraIfNotHandsFree();
           setScreen("SEM_VIAGEM");
         }
         return;
       }
-      stopCameraIfNoTrip();
+      stopCameraIfNotHandsFree();
       setFlowError(messageFromApiError(err));
       setScreen("SEM_VIAGEM");
     } finally {
@@ -677,7 +845,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           });
           stopCameraStream(streamRef.current, videoRef.current);
           streamRef.current = null;
-          playTerminalBeep("success");
+          playTerminalFeedback("success", "Viagem encerrada");
           setScreen("RESUMO_ENCERRAMENTO");
           return;
         } catch (err: unknown) {
@@ -713,16 +881,20 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       });
       stopCameraStream(streamRef.current, videoRef.current);
       streamRef.current = null;
-      playTerminalBeep("already");
+      playTerminalFeedback("already", "Viagem encerrada offline");
       showResultAndReturn(
         {
           tone: "offline",
           title: "Viagem encerrada offline",
           subtitle: "Sincronização pendente ao restabelecer a internet.",
+          hint: "Voltando à tela inicial...",
         },
         "SEM_VIAGEM",
         2500,
       );
+      if (navigator.onLine) {
+        void flushOfflineQueue();
+      }
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
@@ -743,6 +915,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     if (busy || scanAbortRef.current) return;
     const returnOnAbort =
       fallbackReturn ?? (purpose === "OPEN" ? "SEM_VIAGEM" : "MENU_MOTORISTA");
+    const scanTimeoutSec = context?.configuracao.tempo_leitura_segundos ?? 8;
+    const maxDriverTries = context?.configuracao.max_tentativas_motorista ?? 3;
     unlockTerminalAudio();
     const isNewPurpose = driverPurpose !== purpose;
     const prevFailCount = isNewPurpose ? 0 : driverFailCount;
@@ -751,7 +925,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     }
     setDriverPurpose(purpose);
     setFlowError("");
-    setScanSecondsLeft(8);
+    setScanSecondsLeft(scanTimeoutSec);
     setScanHoldProgress(0);
     setScanQualityStatus("SEM_ROSTO");
     setScanMessage("Motorista: olhe para a câmera...");
@@ -761,19 +935,23 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     scanAbortRef.current = controller;
 
     try {
-      const video = await ensureCameraWarm();
+      const video = await ensureCameraWarm(controller.signal);
+      if (controller.signal.aborted) return;
+
       const captured = await captureTwoConsecutiveFrames(video, {
-        timeoutMs: 8000,
+        timeoutMs: scanTimeoutSec * 1000,
         initialDelayMs: 900,
         ovalCenterY: 0.48,
         signal: controller.signal,
         onProgress: ({ message, status, holdProgress, secondsLeft }) => {
+          if (controller.signal.aborted) return;
           setScanMessage(message);
           setScanQualityStatus(status);
           setScanHoldProgress(holdProgress);
           setScanSecondsLeft(secondsLeft);
         },
       });
+      if (controller.signal.aborted) return;
       setCameraFlashKey((prev) => prev + 1);
 
       if (!navigator.onLine) {
@@ -791,7 +969,12 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
       setScanMessage("Validando motorista...");
       try {
-        const res = await terminalApi.identifyDriverFacial(captured.imagensBase64, FACE_MODEL_VERSION);
+        const res = await terminalApi.identifyDriverFacial(
+          captured.imagensBase64,
+          FACE_MODEL_VERSION,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         if (res.reconhecido && res.token_motorista && res.nome_completo) {
           playTerminalBeep("success");
           await proceedAfterDriverAuth(
@@ -806,19 +989,28 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           );
           return;
         }
-        playTerminalBeep("error");
         const nextFails = prevFailCount + 1;
         setDriverFailCount(nextFails);
-        stopCameraIfNoTrip();
-        if (nextFails >= 3) {
-          setFlowError("Rosto não reconhecido em 3 tentativas. Informe seu PIN de motorista.");
+        stopCameraIfNotHandsFree();
+        if (nextFails >= maxDriverTries) {
+          playTerminalFeedback("error", "Motorista não identificado. Informe seu PIN");
+          setFlowError(
+            `Rosto não reconhecido em ${maxDriverTries} tentativas. Informe seu PIN de motorista.`,
+          );
           setDriverPin("");
           setScreen("MOTORISTA_PIN");
         } else {
-          setFlowError(`Motorista não reconhecido (tentativa ${nextFails}/3). Tente novamente ou use o PIN.`);
+          playTerminalFeedback("error", "Motorista não identificado");
+          setFlowError(
+            `Motorista não reconhecido (tentativa ${nextFails}/${maxDriverTries}). Tente novamente ou use o PIN.`,
+          );
           setScreen(returnOnAbort);
         }
       } catch (err: unknown) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          stopCameraIfNotHandsFree();
+          return;
+        }
         if (err instanceof TerminalNetworkError) {
           setIsOnline(false);
           await proceedAfterDriverAuth(
@@ -834,14 +1026,17 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         throw err;
       }
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        stopCameraIfNotHandsFree();
+        return;
+      }
       if (err instanceof TerminalAuthRevokedError) {
         clearTerminalToken();
         onNavigate("/onibus/terminal/parear");
         return;
       }
       playTerminalBeep("error");
-      stopCameraIfNoTrip();
+      stopCameraIfNotHandsFree();
       const msg = err instanceof Error ? err.message : "Erro ao identificar motorista.";
       if (msg.toLowerCase().includes("câmera")) {
         setCameraError(msg);
@@ -851,12 +1046,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setScreen(returnOnAbort);
       }
     } finally {
-      scanAbortRef.current = null;
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+      }
     }
   };
 
   const startDriverRegistrationFlow = () => {
     unlockTerminalAudio();
+    preserveRegisterFieldsRef.current = false;
     setUniversalCadastroPin("");
     setDriverRegisterAuthToken("");
     setDriverRegisterOfflineMode(false);
@@ -873,11 +1071,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setFlowError("Informe o PIN universal numérico de 6 a 8 dígitos.");
       return;
     }
+    const shouldResetFields = !preserveRegisterFieldsRef.current;
     if (!navigator.onLine) {
       setIsOnline(false);
       setDriverRegisterAuthToken("");
       setDriverRegisterOfflineMode(true);
-      resetRegistrationFormFields();
+      if (shouldResetFields) resetRegistrationFormFields();
+      preserveRegisterFieldsRef.current = false;
       playTerminalBeep("already");
       setScreen("CADASTRAR_MOTORISTA_FORM");
       return;
@@ -888,7 +1088,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       playTerminalBeep("success");
       setDriverRegisterAuthToken(auth.token_autorizacao);
       setDriverRegisterOfflineMode(false);
-      resetRegistrationFormFields();
+      if (shouldResetFields) resetRegistrationFormFields();
+      preserveRegisterFieldsRef.current = false;
       setScreen("CADASTRAR_MOTORISTA_FORM");
     } catch (err: unknown) {
       if (err instanceof TerminalAuthRevokedError) {
@@ -900,12 +1101,13 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setIsOnline(false);
         setDriverRegisterAuthToken("");
         setDriverRegisterOfflineMode(true);
-        resetRegistrationFormFields();
+        if (shouldResetFields) resetRegistrationFormFields();
+        preserveRegisterFieldsRef.current = false;
         playTerminalBeep("already");
         setScreen("CADASTRAR_MOTORISTA_FORM");
         return;
       }
-      playTerminalBeep("error");
+      playTerminalFeedback("error", "PIN inválido");
       setFlowError(messageFromApiError(err));
     } finally {
       setBusy(false);
@@ -961,6 +1163,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setRegisterHoldProgress(0);
     setRegisterInCooldown(false);
     setFlowError("");
+    setRegisterErrorStatus(null);
     setRegisterCaptureKey((prev) => prev + 1);
   };
 
@@ -1011,7 +1214,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         possui_pin: Boolean(personalPin),
         offline: true,
       });
-      playTerminalBeep("already");
+      playTerminalFeedback("already", "Motorista salvo offline");
       if (!context?.viagem_aberta) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
@@ -1021,6 +1224,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
     setBusy(true);
     setFlowError("");
+    setRegisterErrorStatus(null);
     try {
       const shouldQueueOffline =
         !navigator.onLine || driverRegisterOfflineMode || !driverRegisterAuthToken;
@@ -1048,7 +1252,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         possui_pin: created.possui_pin,
         offline: false,
       });
-      playTerminalBeep("success");
+      playTerminalFeedback("success", "Motorista cadastrado com sucesso");
       if (!context?.viagem_aberta) {
         stopCameraStream(streamRef.current, videoRef.current);
         streamRef.current = null;
@@ -1065,23 +1269,26 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           await enqueueOfflineRegistration();
           return;
         } catch (queueErr: unknown) {
-          playTerminalBeep("error");
+          playTerminalFeedback("error", "Não foi possível cadastrar o motorista");
           setFlowError(messageFromApiError(queueErr));
           return;
         }
       }
       if (err instanceof ApiError && err.status === 401) {
-        playTerminalBeep("error");
+        playTerminalFeedback("error", "Autorização expirada. Informe o PIN novamente");
         if (!context?.viagem_aberta) {
           stopCameraStream(streamRef.current, videoRef.current);
           streamRef.current = null;
         }
+        // Preserva nome e PIN pessoal já digitados enquanto o usuário renova o PIN universal
+        preserveRegisterFieldsRef.current = true;
         setDriverRegisterAuthToken("");
         setFlowError("A autorização do PIN universal expirou. Informe o PIN universal novamente.");
         setScreen("CADASTRO_MOTORISTA_PIN");
         return;
       }
-      playTerminalBeep("error");
+      setRegisterErrorStatus(err instanceof ApiError ? err.status : null);
+      playTerminalFeedback("error", "Não foi possível cadastrar o motorista");
       setFlowError(messageFromApiError(err));
     } finally {
       setBusy(false);
@@ -1116,6 +1323,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           { mode: "ONLINE", token: res.token_motorista, nome: res.nome_completo, metodo: "PIN", pin },
           driverPurpose,
         );
+      } else {
+        playTerminalFeedback("error", "PIN inválido");
+        setFlowError("PIN do motorista não reconhecido.");
       }
     } catch (err: unknown) {
       if (err instanceof TerminalNetworkError) {
@@ -1131,12 +1341,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         onNavigate("/onibus/terminal/parear");
         return;
       }
-      playTerminalBeep("error");
+      playTerminalFeedback("error", "PIN inválido");
       setFlowError(messageFromApiError(err));
     } finally {
       setBusy(false);
     }
   };
+
+  const maxBoardAttempts = context?.configuracao.max_tentativas_embarque ?? 3;
 
   const submitPassengerBoardingFrames = useCallback(
     async (captured: TwoFramesCaptureResult) => {
@@ -1145,9 +1357,20 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       setScanMessage("Confirmando embarque...");
 
       const attemptNumber = consecutiveBoardFailsRef.current + 1;
-      const isFinalAttempt = attemptNumber >= 3;
+      const isFinalAttempt = attemptNumber >= maxBoardAttempts;
       const key = generateUuid();
       const capturedIso = new Date().toISOString();
+
+      const showBoardingResult = (
+        banner: ResultBanner,
+        returnScreen: TerminalScreen,
+        durationMs = BOARDING_RESULT_WAIT_MS,
+      ) => {
+        if (screenRef.current !== "AGUARDANDO_PASSAGEIRO" && screenRef.current !== "RESULTADO") {
+          return;
+        }
+        showResultAndReturn(banner, returnScreen, durationMs);
+      };
 
       const enqueueOfflineBoarding = async () => {
         setIsOnline(false);
@@ -1177,8 +1400,9 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             saveCachedTerminalContext(next);
             return next;
           });
+          // Mantém apenas beep no embarque offline (sem fala, conforme definição operacional)
           playTerminalBeep("already");
-          showResultAndReturn(
+          showBoardingResult(
             {
               tone: "offline",
               title: "Registrado (sem internet)",
@@ -1188,8 +1412,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             BOARDING_RESULT_WAIT_MS,
           );
         } catch {
-          playTerminalBeep("error");
-          showResultAndReturn(
+          playTerminalFeedback("error", "Não foi possível registrar");
+          showBoardingResult(
             {
               tone: "error",
               title: "Armazenamento offline indisponível",
@@ -1232,8 +1456,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         });
 
         if (res.status === "JA_REGISTRADO") {
-          playTerminalBeep("already");
-          showResultAndReturn(
+          playTerminalFeedback("already", "Passageiro já registrado");
+          showBoardingResult(
             {
               tone: "already",
               title: res.nome_completo,
@@ -1243,8 +1467,8 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             BOARDING_RESULT_WAIT_MS,
           );
         } else {
-          playTerminalBeep("success");
-          showResultAndReturn(
+          playTerminalFeedback("success", "Passageiro identificado");
+          showBoardingResult(
             {
               tone: "success",
               title: res.nome_completo,
@@ -1265,17 +1489,31 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           return;
         }
         if (err instanceof ApiError && err.status === 409) {
-          playTerminalBeep("error");
-          await refreshContext();
-          setFlowError(err.message);
-          setScreen("SEM_VIAGEM");
+          const refreshed = await refreshContext();
+          if (!refreshed?.viagem_aberta) {
+            playTerminalFeedback("error", "Nenhuma viagem aberta");
+            stopCameraIfNotHandsFree();
+            setFlowError(err.message);
+            setScreen("SEM_VIAGEM");
+          } else {
+            playTerminalFeedback("error", "Tente novamente");
+            showBoardingResult(
+              {
+                tone: "error",
+                title: "Conflito momentâneo",
+                subtitle: err.message,
+              },
+              "AGUARDANDO_PASSAGEIRO",
+              BOARDING_RESULT_WAIT_MS,
+            );
+          }
           return;
         }
         if (err instanceof ApiError && err.status === 422) {
-          playTerminalBeep("error");
           if (isFinalAttempt) {
+            playTerminalFeedback("error", "Passageiro não identificado");
             setConsecutiveBoardFails(0);
-            showResultAndReturn(
+            showBoardingResult(
               {
                 tone: "error",
                 title: "Não foi possível reconhecer",
@@ -1285,21 +1523,22 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
               BOARDING_FINAL_FAIL_WAIT_MS,
             );
           } else {
+            playTerminalFeedback("error", "Não identificado. Tente novamente");
             setConsecutiveBoardFails(attemptNumber);
-            showResultAndReturn(
+            showBoardingResult(
               {
                 tone: "error",
                 title: "Não reconhecido",
-                subtitle: `Tente novamente (tentativa ${attemptNumber} de 3).`,
+                subtitle: `Tente novamente (tentativa ${attemptNumber} de ${maxBoardAttempts}).`,
               },
               "AGUARDANDO_PASSAGEIRO",
-              BOARDING_RESULT_WAIT_MS,
+              BOARDING_RETRY_FAIL_WAIT_MS,
             );
           }
           return;
         }
-        playTerminalBeep("error");
-        showResultAndReturn(
+        playTerminalFeedback("error", "Não foi possível registrar");
+        showBoardingResult(
           {
             tone: "error",
             title: "Leitura interrompida",
@@ -1313,7 +1552,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         setScanHoldProgress(0);
       }
     },
-    [onNavigate, refreshContext, showResultAndReturn],
+    [maxBoardAttempts, onNavigate, refreshContext, showResultAndReturn, stopCameraIfNotHandsFree],
   );
 
   const openTripCode = context?.viagem_aberta?.codigo_viagem ?? null;
@@ -1336,7 +1575,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
     const run = async () => {
       try {
-        const video = await ensureCameraWarm();
+        const video = await ensureCameraWarm(controller.signal);
         if (cancelled || controller.signal.aborted) return;
 
         const captured = await runHandsFreeBoardingLoop(video, {
@@ -1353,7 +1592,15 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
         if (!captured || cancelled || controller.signal.aborted) return;
         await submitPassengerBoardingFrames(captured);
       } catch (err: unknown) {
-        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        if (cancelled || controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
+        if (err instanceof CameraTrackEndedError) {
+          stopCameraStream(streamRef.current, videoRef.current);
+          streamRef.current = null;
+          setCameraRecoveryTick((prev) => prev + 1);
+          return;
+        }
         playTerminalBeep("error");
         const msg = err instanceof Error ? err.message : "Erro ao acessar a câmera frontal.";
         if (msg.toLowerCase().includes("câmera") || msg.toLowerCase().includes("camera")) {
@@ -1391,6 +1638,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     handsFreePaused,
     modelsLoadingMsg,
     handsFreeSubmitting,
+    cameraRecoveryTick,
     ensureCameraWarm,
     submitPassengerBoardingFrames,
     showResultAndReturn,
@@ -1447,7 +1695,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
   const cancelActiveScan = () => {
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
-    stopCameraIfNoTrip();
+    stopCameraIfNotHandsFree();
     if (driverPurpose === "CLOSE") {
       setScreen("MENU_MOTORISTA");
     } else {
@@ -1462,14 +1710,21 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     isHandsFreeActive ||
     screen === "IDENTIFICANDO_MOTORISTA" ||
     screen === "CADASTRAR_MOTORISTA_CAPTURA";
+  const autoCloseWarnMinutesBeforeEnd = Math.max(
+    1,
+    autoCloseLimitMin - (context?.configuracao.aviso_encerramento_min ?? 75),
+  );
   const showAutoCloseWarning =
-    Boolean(openTrip) && minutesLeft !== null && minutesLeft <= 15 && minutesLeft > 0;
+    Boolean(openTrip) &&
+    minutesLeft !== null &&
+    minutesLeft <= autoCloseWarnMinutesBeforeEnd &&
+    minutesLeft > 0;
 
   const isRegisterCapture = screen === "CADASTRAR_MOTORISTA_CAPTURA";
   const registerDone = registerSamples.length >= TOTAL_REGISTER_POSES;
   const activeRegisterPose = GUIDED_ENROLLMENT_POSES[registerSamples.length] ?? null;
 
-  saveRegisteredPersonRef.current = handleSaveRegisteredDriver;
+  saveRegisteredDriverRef.current = handleSaveRegisteredDriver;
 
   // Salva automaticamente assim que as 3 poses guiadas forem capturadas sem exigir novo clique
   useEffect(() => {
@@ -1477,7 +1732,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       return;
     }
     registerAutoSaveRef.current = true;
-    void saveRegisteredPersonRef.current?.(registerSamples);
+    void saveRegisteredDriverRef.current?.(registerSamples);
   }, [isRegisterCapture, registerDone, busy, registerSamples]);
 
   const registerFaceOk =
@@ -1528,6 +1783,18 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
       : (activeRegisterPose?.direction ?? "FRONT")
     : "FRONT";
 
+  const handleToggleVoice = () => {
+    const next = !voiceEnabled;
+    setVoiceEnabled(next);
+    setTerminalVoiceEnabled(next);
+    if (next) {
+      // Pula silentUtterance pois já vamos falar "Voz ativada" diretamente neste clique
+      unlockTerminalAudio({ skipSpeechWarmup: true });
+      playTerminalBeep("success");
+      speakTerminalText("Voz ativada", { delayMs: 180, force: true });
+    }
+  };
+
   return (
     <div className={cx(styles, commonStyles, "kiosk-root")}>
       <header className={cx(styles, commonStyles, "kiosk-header")}>
@@ -1542,12 +1809,42 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
           </span>
         </div>
         <div className={cx(styles, commonStyles, "kiosk-header-actions")}>
+          {speechSupported && (
+            <button
+              type="button"
+              className={cx(
+                styles,
+                commonStyles,
+                `kiosk-voice-btn${voiceEnabled ? "" : " kiosk-voice-btn-muted"}`,
+              )}
+              aria-pressed={voiceEnabled}
+              aria-label={voiceEnabled ? "Silenciar avisos por voz" : "Ativar avisos por voz"}
+              title={voiceEnabled ? "Voz ativa (toque para silenciar)" : "Voz silenciada (toque para ativar)"}
+              onClick={handleToggleVoice}
+            >
+              {voiceEnabled ? (
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                  <path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <path d="M22 9l-6 6" />
+                  <path d="M16 9l6 6" />
+                </svg>
+              )}
+              <span>{voiceEnabled ? "Voz" : "Mudo"}</span>
+            </button>
+          )}
           {openTrip &&
             (screen === "AGUARDANDO_PASSAGEIRO" ? (
               <button
                 type="button"
                 className={cx(styles, commonStyles, "kiosk-pill kiosk-pill-btn")}
                 title="Ver lista de passageiros a bordo"
+                disabled={handsFreeSubmitting}
                 onClick={() => void openDriverMenu()}
               >
                 {openTrip.a_bordo_count} a bordo ▾
@@ -1561,6 +1858,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             <button
               type="button"
               className={cx(styles, commonStyles, "kiosk-menu-btn")}
+              disabled={handsFreeSubmitting}
               onClick={() => void openDriverMenu()}
             >
               Motorista
@@ -1712,23 +2010,33 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   <div className={cx(styles, commonStyles, "camera-cancel-row")}>
                     {isRegisterCapture ? (
                       <>
-                        {registerDone && !busy && Boolean(flowError) && (
-                          <button
-                            type="button"
-                            className={cx(styles, commonStyles, "camera-success-btn")}
-                            disabled={busy}
-                            onClick={() => {
-                              registerAutoSaveRef.current = true;
-                              void handleSaveRegisteredDriver();
-                            }}
-                          >
-                            Tentar salvar ({registerSamples.length})
-                          </button>
-                        )}
+                        {registerDone &&
+                          !busy &&
+                          Boolean(flowError) &&
+                          registerErrorStatus !== 409 &&
+                          registerErrorStatus !== 422 && (
+                            <button
+                              type="button"
+                              className={cx(styles, commonStyles, "camera-success-btn")}
+                              disabled={busy}
+                              onClick={() => {
+                                registerAutoSaveRef.current = true;
+                                void handleSaveRegisteredDriver();
+                              }}
+                            >
+                              Tentar salvar ({registerSamples.length})
+                            </button>
+                          )}
                         {registerSamples.length > 0 && (
                           <button
                             type="button"
-                            className={cx(styles, commonStyles, "camera-secondary-btn")}
+                            className={cx(
+                              styles,
+                              commonStyles,
+                              registerErrorStatus === 422
+                                ? "camera-success-btn"
+                                : "camera-secondary-btn",
+                            )}
                             disabled={busy}
                             onClick={handleRestartRegisterCapture}
                           >
@@ -1737,10 +2045,17 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                         )}
                         <button
                           type="button"
-                          className={cx(styles, commonStyles, "camera-secondary-btn")}
+                          className={cx(
+                            styles,
+                            commonStyles,
+                            registerErrorStatus === 409
+                              ? "camera-success-btn"
+                              : "camera-secondary-btn",
+                          )}
                           disabled={busy}
                           onClick={() => {
                             setFlowError("");
+                            setRegisterErrorStatus(null);
                             setScreen("CADASTRAR_MOTORISTA_FORM");
                           }}
                         >
@@ -1768,7 +2083,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                             onClick={() => {
                               scanAbortRef.current?.abort();
                               scanAbortRef.current = null;
-                              stopCameraIfNoTrip();
+                              stopCameraIfNotHandsFree();
                               setFlowError("");
                               setDriverPin("");
                               setScreen("MOTORISTA_PIN");
@@ -1826,7 +2141,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
 
         {screen === "SEM_VIAGEM" && (
           <div className={cx(styles, commonStyles, "tap-screen")}>
-            {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+            {flowError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {flowError}
+                </div>
+              )}
             {!context?.id_veiculo ? (
               <div className={cx(styles, commonStyles, "flow-card")}>
                 <h2>Aparelho reserva sem ônibus vinculado</h2>
@@ -1908,7 +2227,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                   : "Identificação do motorista (PIN)"}
               </h2>
               <p>Informe o PIN numérico de 6 a 8 dígitos cadastrado pelo RH.</p>
-              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+              {flowError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {flowError}
+                </div>
+              )}
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 PIN numérico
@@ -1954,7 +2277,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             >
               <h2>Autorizar cadastro de motorista</h2>
               <p>Informe o PIN universal definido pelo RH para liberar o cadastro de um novo motorista.</p>
-              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+              {flowError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {flowError}
+                </div>
+              )}
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 PIN universal de cadastro
@@ -2049,9 +2376,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             <h2>{resultBanner.title}</h2>
             <p>{resultBanner.subtitle}</p>
             <span className={cx(styles, commonStyles, "result-auto-hint")}>
-              {resultBanner.tone === "error" && resultBanner.title !== "Não foi possível reconhecer"
-                ? "Retomando leitura automaticamente..."
-                : "Liberando próximo passageiro automaticamente..."}
+              {resultBanner.hint ??
+                (resultBanner.tone === "error" && resultBanner.title !== "Não foi possível reconhecer"
+                  ? "Retomando leitura automaticamente..."
+                  : "Liberando próximo passageiro automaticamente...")}
             </span>
           </div>
         )}
@@ -2078,7 +2406,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 )}
               </div>
 
-              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+              {flowError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {flowError}
+                </div>
+              )}
 
               {loadingABordo ? (
                 <p>Carregando lista de passageiros...</p>
@@ -2209,7 +2541,11 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 </p>
               </div>
 
-              {flowError && <div className={cx(styles, commonStyles, "notice notice-error")}>{flowError}</div>}
+              {flowError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {flowError}
+                </div>
+              )}
 
               <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                 Nome completo do motorista *
@@ -2226,7 +2562,14 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 />
               </label>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  alignItems: "end",
+                  gap: "10px",
+                }}
+              >
                 <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontWeight: 700, fontSize: "13px" }}>
                   PIN pessoal de acesso (opcional)
                   <PinInput
@@ -2356,9 +2699,30 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "kiosk-btn-primary")}
+                  disabled={busy}
                   onClick={() => {
-                    resetRegistrationFormFields();
-                    setScreen("CADASTRAR_MOTORISTA_FORM");
+                    void (async () => {
+                      resetRegistrationFormFields();
+                      if (
+                        driverRegisterOfflineMode &&
+                        navigator.onLine &&
+                        universalCadastroPin.trim()
+                      ) {
+                        setBusy(true);
+                        try {
+                          const auth = await terminalApi.authorizeUniversalDriverRegister(
+                            universalCadastroPin.trim(),
+                          );
+                          setDriverRegisterAuthToken(auth.token_autorizacao);
+                          setDriverRegisterOfflineMode(false);
+                        } catch {
+                          // Mantém modo offline se falhar a reconexão
+                        } finally {
+                          setBusy(false);
+                        }
+                      }
+                      setScreen("CADASTRAR_MOTORISTA_FORM");
+                    })();
                   }}
                 >
                   Cadastrar outro motorista

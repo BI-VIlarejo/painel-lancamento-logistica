@@ -657,6 +657,7 @@ export type OnibusViagemListFilters = {
   ate?: string;
   id_veiculo?: number;
   id_rota?: number;
+  sem_rota?: boolean;
   sentido?: OnibusSentido;
   status?: OnibusViagemStatusFiltro;
   limit?: number;
@@ -792,7 +793,9 @@ export type OnibusPessoaUsoFilters = {
   de?: string;
   ate?: string;
   id_rota?: number;
+  sem_rota?: boolean;
   sentido?: OnibusSentido;
+  id_pessoa?: number;
   busca?: string;
   ordenacao?: OnibusPessoaUsoSort;
   limit?: number;
@@ -905,6 +908,7 @@ export type OnibusIndicadoresFilters = {
   de?: string;
   ate?: string;
   id_rota?: number;
+  sem_rota?: boolean;
   sentido?: OnibusSentido;
   id_pessoa?: number;
 };

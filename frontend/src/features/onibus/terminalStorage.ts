@@ -15,6 +15,7 @@ const TERMINAL_CONTEXT_CACHE_KEY = "vilarejo:onibus:terminal-context-cache:v1";
 const IDB_NAME = "vilarejo-onibus-offline";
 const IDB_VERSION = 1;
 const IDB_STORE = "queue";
+const IDB_OPEN_TIMEOUT_MS = 5000;
 
 type QueuedRecord = {
   seq?: number;
@@ -33,7 +34,21 @@ export function getTerminalToken(): string | null {
 }
 
 export function setTerminalToken(token: string): void {
-  window.localStorage.setItem(TERMINAL_TOKEN_KEY, token);
+  try {
+    window.localStorage.setItem(TERMINAL_TOKEN_KEY, token);
+  } catch {
+    throw new Error(
+      "Não foi possível salvar a credencial neste navegador. Desative a navegação anônima ou libere espaço de armazenamento.",
+    );
+  }
+}
+
+export function clearCachedTerminalContext(): void {
+  try {
+    window.localStorage.removeItem(TERMINAL_CONTEXT_CACHE_KEY);
+  } catch {
+    // Ignora erro de storage indisponível
+  }
 }
 
 export function clearTerminalToken(): void {
@@ -67,6 +82,17 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) {
+        db?.close();
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = window.setTimeout(() => finish(null), IDB_OPEN_TIMEOUT_MS);
     try {
       const request = indexedDB.open(IDB_NAME, IDB_VERSION);
       request.onupgradeneeded = () => {
@@ -76,10 +102,11 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
           store.createIndex("by_key", "chave_idempotencia", { unique: true });
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => finish(request.result);
+      request.onerror = () => finish(null);
+      request.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -98,25 +125,44 @@ export async function enqueueOfflineItem(item: OnibusTerminalSyncItem): Promise<
   }
 
   return new Promise<number>((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    const store = tx.objectStore(IDB_STORE);
-    store.add({
-      chave_idempotencia: item.chave_idempotencia,
-      payload: item,
-    } satisfies QueuedRecord);
-    const countReq = store.count();
-    let total = 0;
-    countReq.onsuccess = () => {
-      total = countReq.result;
-    };
-    tx.oncomplete = () => {
+    let settled = false;
+    const safeResolve = (value: number) => {
+      if (settled) return;
+      settled = true;
       db.close();
-      resolve(total);
+      resolve(value);
     };
-    tx.onerror = () => {
+    const safeReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
       db.close();
-      reject(tx.error ?? new Error("Falha ao gravar registro na fila offline."));
+      reject(err);
     };
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      store.add({
+        chave_idempotencia: item.chave_idempotencia,
+        payload: item,
+      } satisfies QueuedRecord);
+      const countReq = store.count();
+      let total = 0;
+      countReq.onsuccess = () => {
+        total = countReq.result;
+      };
+      tx.oncomplete = () => safeResolve(total);
+      tx.onerror = () =>
+        safeReject(tx.error ?? new Error("Falha ao gravar registro na fila offline."));
+      tx.onabort = () =>
+        safeReject(
+          tx.error ??
+            new Error("Armazenamento offline cheio ou interrompido. Libere espaço no aparelho."),
+        );
+    } catch (err: unknown) {
+      safeReject(
+        err instanceof Error ? err : new Error("Falha ao abrir transação na fila offline."),
+      );
+    }
   });
 }
 
@@ -127,18 +173,27 @@ export async function listOfflineQueue(): Promise<OnibusTerminalSyncItem[]> {
   }
 
   return new Promise<OnibusTerminalSyncItem[]>((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readonly");
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.getAll();
-    req.onsuccess = () => {
-      const records = (req.result as QueuedRecord[]).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    let settled = false;
+    const finish = (items: OnibusTerminalSyncItem[]) => {
+      if (settled) return;
+      settled = true;
       db.close();
-      resolve(records.map((record) => record.payload));
+      resolve(items);
     };
-    req.onerror = () => {
-      db.close();
-      resolve([]);
-    };
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = (req.result as QueuedRecord[]).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+        finish(records.map((record) => record.payload));
+      };
+      req.onerror = () => finish([]);
+      tx.onerror = () => finish([]);
+      tx.onabort = () => finish([]);
+    } catch {
+      finish([]);
+    }
   });
 }
 
@@ -152,27 +207,58 @@ export async function removeOfflineItems(keys: string[]): Promise<number> {
   }
 
   return new Promise<number>((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    const store = tx.objectStore(IDB_STORE);
-    const cursorReq = store.openCursor();
-    cursorReq.onsuccess = () => {
-      const cursor = cursorReq.result;
-      if (cursor) {
-        const record = cursor.value as QueuedRecord;
-        if (keySet.has(record.chave_idempotencia)) {
-          cursor.delete();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      db.close();
+      void countOfflineQueue().then(resolve);
+    };
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          const record = cursor.value as QueuedRecord;
+          if (keySet.has(record.chave_idempotencia)) {
+            cursor.delete();
+          }
+          cursor.continue();
         }
-        cursor.continue();
-      }
-    };
-    tx.oncomplete = async () => {
+      };
+      tx.oncomplete = finish;
+      tx.onerror = finish;
+      tx.onabort = finish;
+    } catch {
+      finish();
+    }
+  });
+}
+
+export async function clearOfflineQueue(): Promise<void> {
+  memoryFallbackQueue = [];
+  const db = await openOfflineDb();
+  if (!db) return;
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
       db.close();
-      resolve(await countOfflineQueue());
+      resolve();
     };
-    tx.onerror = async () => {
-      db.close();
-      resolve(await countOfflineQueue());
-    };
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).clear();
+      tx.oncomplete = finish;
+      tx.onerror = finish;
+      tx.onabort = finish;
+    } catch {
+      finish();
+    }
   });
 }
 
@@ -181,15 +267,22 @@ export async function countOfflineQueue(): Promise<number> {
   if (!db) return memoryFallbackQueue.length;
 
   return new Promise<number>((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readonly");
-    const req = tx.objectStore(IDB_STORE).count();
-    req.onsuccess = () => {
+    let settled = false;
+    const finish = (count: number) => {
+      if (settled) return;
+      settled = true;
       db.close();
-      resolve(req.result);
+      resolve(count);
     };
-    req.onerror = () => {
-      db.close();
-      resolve(0);
-    };
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).count();
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(0);
+      tx.onerror = () => finish(0);
+      tx.onabort = () => finish(0);
+    } catch {
+      finish(0);
+    }
   });
 }

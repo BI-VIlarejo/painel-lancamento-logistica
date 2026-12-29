@@ -186,6 +186,42 @@
   background: rgba(255, 255, 255, 0.22);
 }
 
+.kiosk-voice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.kiosk-voice-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.kiosk-voice-btn:active {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.kiosk-voice-btn-muted {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.72);
+}
+
 /* Faixas de alerta (offline e aviso 75 min) */
 .kiosk-banner {
   display: flex;
@@ -963,6 +999,33 @@
     min-height: 44px;
     padding: 0 14px;
     font-size: 13.5px;
+  }
+}
+
+@media (max-width: 430px) {
+  .kiosk-header {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .kiosk-header-actions {
+    gap: 6px;
+  }
+
+  .kiosk-voice-btn {
+    min-width: 42px;
+    min-height: 42px;
+    padding: 0 10px;
+    justify-content: center;
+  }
+
+  .kiosk-voice-btn span {
+    display: none;
+  }
+
+  /* Em telas <=430px o contador "a bordo" já aparece no overlay da câmera */
+  .kiosk-pill-btn {
+    display: none;
   }
 }
 

@@ -87,7 +87,19 @@ async function executeApiRequest<T>(
   }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 30_000);
+  let timedOut = false;
+  const externalSignal = requestOptions.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException("Operação cancelada.", "AbortError");
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30_000);
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl.replace(/\/$/, "")}${path}`, {
@@ -96,16 +108,17 @@ async function executeApiRequest<T>(
       headers,
       credentials: "include",
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: requestOptions.signal ?? controller.signal,
+      signal: controller.signal,
     });
   } catch (error) {
-    if (requestOptions.signal?.aborted) throw error;
-    if (error instanceof DOMException && error.name === "AbortError") {
+    if (externalSignal?.aborted) throw error;
+    if (timedOut || (error instanceof DOMException && error.name === "AbortError")) {
       throw new Error("A solicitação demorou demais. Verifique a conexão e tente novamente.");
     }
     throw new Error("Não foi possível conectar à API. Confira se o backend está disponível.");
   } finally {
     window.clearTimeout(timeout);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 
   if (!response.ok) {
@@ -150,10 +163,28 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
 }
 
 /** Baixa arquivo binário protegido (CSV, XLSX ou evidência JPEG) mantendo sessão por cookie. */
-export async function apiBlob(path: string, accept = "text/csv"): Promise<Blob> {
+export async function apiBlob(
+  path: string,
+  accept = "text/csv",
+  signal?: AbortSignal,
+): Promise<Blob> {
   if (!apiBaseUrl) {
     throw new Error("Configure VITE_API_BASE_URL para conectar o Portal à API.");
   }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException("Operação cancelada.", "AbortError");
+    }
+    signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30_000);
 
   let response: Response;
   try {
@@ -161,9 +192,17 @@ export async function apiBlob(path: string, accept = "text/csv"): Promise<Blob> 
       method: "GET",
       credentials: "include",
       headers: { Accept: accept },
+      signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timedOut || (error instanceof DOMException && error.name === "AbortError")) {
+      throw new Error("O download demorou demais. Verifique a conexão e tente novamente.");
+    }
     throw new Error("Não foi possível conectar à API. Confira se o backend está disponível.");
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener("abort", onExternalAbort);
   }
 
   if (!response.ok) {

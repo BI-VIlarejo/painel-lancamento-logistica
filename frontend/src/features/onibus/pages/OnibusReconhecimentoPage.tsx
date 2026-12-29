@@ -5,7 +5,7 @@
  * registros manuais, candidatos a recadastro facial e log pesquisável de tentativas.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
@@ -71,7 +71,12 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
   const [attempts, setAttempts] = useState<OnibusPendenciaItem[]>([]);
   const [attemptsTotal, setAttemptsTotal] = useState(0);
   const [attemptsLoading, setAttemptsLoading] = useState(true);
+  const [attemptsError, setAttemptsError] = useState("");
   const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
+  const metricsSeqRef = useRef(0);
+  const metricsAbortRef = useRef<AbortController | null>(null);
+  const attemptsSeqRef = useRef(0);
+  const attemptsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     void onibusApi
@@ -83,50 +88,85 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
   }, []);
 
   const loadMetrics = useCallback(async () => {
+    const seq = ++metricsSeqRef.current;
+    metricsAbortRef.current?.abort();
+    const controller = new AbortController();
+    metricsAbortRef.current = controller;
     setLoading(true);
     setError("");
     try {
-      const res = await onibusApi.getMetricasReconhecimento({
-        de: de || undefined,
-        ate: ate || undefined,
-        id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
-      });
+      const res = await onibusApi.getMetricasReconhecimento(
+        {
+          de: de || undefined,
+          ate: ate || undefined,
+          id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
+        },
+        controller.signal,
+      );
+      if (seq !== metricsSeqRef.current || controller.signal.aborted) return;
       setMetrics(res);
     } catch (err: unknown) {
+      if (seq !== metricsSeqRef.current || controller.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(messageFromApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === metricsSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [de, ate, idVeiculo]);
 
   const loadAttempts = useCallback(async () => {
+    const seq = ++attemptsSeqRef.current;
+    attemptsAbortRef.current?.abort();
+    const controller = new AbortController();
+    attemptsAbortRef.current = controller;
     setAttemptsLoading(true);
+    setAttemptsError("");
     try {
-      const page = await onibusApi.listTentativas({
-        de: de || undefined,
-        ate: ate || undefined,
-        id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
-        motivo: motivoFiltro || undefined,
-        situacao: situacaoFiltro || undefined,
-        limit: ATTEMPTS_LIMIT,
-        offset: attemptsOffset,
-      });
+      const page = await onibusApi.listTentativas(
+        {
+          de: de || undefined,
+          ate: ate || undefined,
+          id_veiculo: idVeiculo ? Number(idVeiculo) : undefined,
+          motivo: motivoFiltro || undefined,
+          situacao: situacaoFiltro || undefined,
+          limit: ATTEMPTS_LIMIT,
+          offset: attemptsOffset,
+        },
+        controller.signal,
+      );
+      if (seq !== attemptsSeqRef.current || controller.signal.aborted) return;
+      if (page.items.length === 0 && attemptsOffset > 0 && page.total > 0) {
+        const lastValidOffset = Math.floor((page.total - 1) / ATTEMPTS_LIMIT) * ATTEMPTS_LIMIT;
+        setAttemptsOffset(lastValidOffset);
+        return;
+      }
       setAttempts(page.items);
       setAttemptsTotal(page.total);
-    } catch {
-      setAttempts([]);
-      setAttemptsTotal(0);
+    } catch (err: unknown) {
+      if (seq !== attemptsSeqRef.current || controller.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setAttemptsError(messageFromApiError(err));
     } finally {
-      setAttemptsLoading(false);
+      if (seq === attemptsSeqRef.current) {
+        setAttemptsLoading(false);
+      }
     }
   }, [de, ate, idVeiculo, motivoFiltro, situacaoFiltro, attemptsOffset]);
 
   useEffect(() => {
     void loadMetrics();
+    return () => {
+      metricsAbortRef.current?.abort();
+    };
   }, [loadMetrics]);
 
   useEffect(() => {
     void loadAttempts();
+    return () => {
+      attemptsAbortRef.current?.abort();
+    };
   }, [loadAttempts]);
 
   const applyRange = (nextDe: string, nextAte: string) => {
@@ -396,7 +436,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
             {metrics.falhas_repetidas.length === 0 ? (
               <div className={cx(styles, commonStyles, "empty-state")}>
                 <h3>Nenhum colaborador com falhas repetidas neste período</h3>
-                <p>Quando alguém tiver dificuldades recorrentes de leitura, aparecerá destacado aqui para recadastro com 5 fotos.</p>
+                <p>Quando alguém tiver dificuldades recorrentes de leitura, aparecerá destacado aqui para recadastro com 3 poses guiadas.</p>
               </div>
             ) : (
               <div className={cx(styles, commonStyles, "table-wrap data-table-scroll-cards")}>
@@ -468,7 +508,7 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
               <div className={cx(styles, commonStyles, "panel-toolbar")}>
                 <div className={cx(styles, commonStyles, "panel-toolbar-copy")}>
                   <h2>Recusas por motivo ({resumo.total_recusas})</h2>
-                  <p>Ajuda a calibrar limiar (`0,50`) e margem (`0,06`) com dados reais.</p>
+                  <p>Ajuda a calibrar limiar (0,55) e margem (0,08) com dados reais.</p>
                 </div>
               </div>
               {metrics.recusas_por_motivo.length === 0 ? (
@@ -686,6 +726,18 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
 
         {attemptsLoading ? (
           <LoadingState label="Carregando recusas..." />
+        ) : attemptsError ? (
+          <div className={cx(styles, commonStyles, "alert alert-error")} role="alert">
+            <span>Não foi possível carregar o log de recusas: {attemptsError}</span>
+            <button
+              className={cx(styles, commonStyles, "button button-secondary")}
+              type="button"
+              style={{ marginLeft: 12 }}
+              onClick={() => void loadAttempts()}
+            >
+              Tentar novamente
+            </button>
+          </div>
         ) : attempts.length === 0 ? (
           <div className={cx(styles, commonStyles, "empty-state")}>
             <h3>Nenhuma recusa encontrada neste filtro</h3>
@@ -772,10 +824,10 @@ export function OnibusReconhecimentoPage({ onNavigate }: Props) {
           </div>
         )}
 
-        {attemptsTotal > ATTEMPTS_LIMIT && (
+        {(attemptsTotal > ATTEMPTS_LIMIT || attemptsOffset > 0) && (
           <div className={cx(styles, commonStyles, "pagination-bar")}>
             <span>
-              Exibindo {attemptsOffset + 1}–{Math.min(attemptsOffset + ATTEMPTS_LIMIT, attemptsTotal)} de {attemptsTotal}
+              Exibindo {attempts.length === 0 ? 0 : attemptsOffset + 1}–{Math.min(attemptsOffset + attempts.length, attemptsTotal)} de {attemptsTotal}
             </span>
             <div className={cx(styles, commonStyles, "pagination-buttons")}>
               <button

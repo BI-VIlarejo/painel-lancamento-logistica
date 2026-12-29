@@ -43,12 +43,12 @@ import type {
   OnibusPessoaSearchItem,
   OnibusPessoaUpdate,
   OnibusPessoaUsoFilters,
-  OnibusPessoaUsoPage,
   OnibusRegistroManualAvulsoRequest,
   OnibusRegistroManualResponse,
   OnibusRota,
   OnibusRotaCreate,
   OnibusRotaUpdate,
+  OnibusSentido,
   OnibusTentativaListFilters,
   OnibusTerminal,
   OnibusTerminalCreate,
@@ -142,7 +142,10 @@ export const onibusApi = {
     });
   },
 
-  listPessoas(filters: OnibusPessoaListFilters = {}): Promise<OnibusPessoaPage> {
+  listPessoas(
+    filters: OnibusPessoaListFilters = {},
+    signal?: AbortSignal,
+  ): Promise<OnibusPessoaPage> {
     if (isDemoMode) return onibusDemoApi.listPessoas(filters);
     return apiRequest<OnibusPessoaPage>(
       withQuery("/onibus/pessoas", {
@@ -153,6 +156,7 @@ export const onibusApi = {
         limit: filters.limit,
         offset: filters.offset,
       }),
+      { signal },
     );
   },
   createPessoa(payload: OnibusPessoaCreate): Promise<OnibusPessoa> {
@@ -212,7 +216,10 @@ export const onibusApi = {
     return apiRequest<OnibusPainelResponse>("/onibus/painel");
   },
 
-  listPendencias(filters: OnibusPendenciaListFilters = {}): Promise<OnibusPendenciaPage> {
+  listPendencias(
+    filters: OnibusPendenciaListFilters = {},
+    signal?: AbortSignal,
+  ): Promise<OnibusPendenciaPage> {
     if (isDemoMode) return onibusDemoApi.listPendencias(filters);
     return apiRequest<OnibusPendenciaPage>(
       withQuery("/onibus/pendencias", {
@@ -221,6 +228,7 @@ export const onibusApi = {
         limit: filters.limit,
         offset: filters.offset,
       }),
+      { signal },
     );
   },
 
@@ -261,7 +269,10 @@ export const onibusApi = {
     return apiBlob(`/onibus/evidencias/${idEvidencia}`, "image/jpeg");
   },
 
-  listViagens(filters: OnibusViagemListFilters = {}): Promise<OnibusViagemPage> {
+  listViagens(
+    filters: OnibusViagemListFilters = {},
+    signal?: AbortSignal,
+  ): Promise<OnibusViagemPage> {
     if (isDemoMode) return onibusDemoApi.listViagens(filters);
     return apiRequest<OnibusViagemPage>(
       withQuery("/onibus/viagens", {
@@ -269,11 +280,13 @@ export const onibusApi = {
         ate: filters.ate,
         id_veiculo: filters.id_veiculo,
         id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
         sentido: filters.sentido,
         status: filters.status ?? "TODAS",
         limit: filters.limit,
         offset: filters.offset,
       }),
+      { signal },
     );
   },
 
@@ -337,26 +350,11 @@ export const onibusApi = {
         ate: filters.ate,
         id_veiculo: filters.id_veiculo,
         id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
         sentido: filters.sentido,
         status: filters.status ?? "TODAS",
       }),
       "text/csv",
-    );
-  },
-
-  listPessoasUso(filters: OnibusPessoaUsoFilters = {}): Promise<OnibusPessoaUsoPage> {
-    if (isDemoMode) return onibusDemoApi.listPessoasUso(filters);
-    return apiRequest<OnibusPessoaUsoPage>(
-      withQuery("/onibus/pessoas/uso", {
-        de: filters.de,
-        ate: filters.ate,
-        id_rota: filters.id_rota,
-        sentido: filters.sentido,
-        busca: filters.busca?.trim() || undefined,
-        ordenacao: filters.ordenacao,
-        limit: filters.limit,
-        offset: filters.offset,
-      }),
     );
   },
 
@@ -367,7 +365,9 @@ export const onibusApi = {
         de: filters.de,
         ate: filters.ate,
         id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
         sentido: filters.sentido,
+        id_pessoa: filters.id_pessoa,
         busca: filters.busca?.trim() || undefined,
       }),
       "text/csv",
@@ -376,13 +376,24 @@ export const onibusApi = {
 
   listPessoaEmbarques(
     idPessoa: number,
-    filters: { de?: string; ate?: string; limit?: number; offset?: number } = {},
+    filters: {
+      de?: string;
+      ate?: string;
+      id_rota?: number;
+      sem_rota?: boolean;
+      sentido?: OnibusSentido;
+      limit?: number;
+      offset?: number;
+    } = {},
   ): Promise<OnibusPessoaEmbarquePage> {
     if (isDemoMode) return onibusDemoApi.listPessoaEmbarques(idPessoa, filters);
     return apiRequest<OnibusPessoaEmbarquePage>(
       withQuery(`/onibus/pessoas/${idPessoa}/embarques`, {
         de: filters.de,
         ate: filters.ate,
+        id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
+        sentido: filters.sentido,
         limit: filters.limit,
         offset: filters.offset,
       }),
@@ -396,6 +407,7 @@ export const onibusApi = {
         de: filters.de,
         ate: filters.ate,
         id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
         sentido: filters.sentido,
         id_pessoa: filters.id_pessoa,
       }),
@@ -428,6 +440,7 @@ export const onibusApi = {
         de: filters.de,
         ate: filters.ate,
         id_rota: filters.id_rota,
+        sem_rota: filters.sem_rota ? true : undefined,
         sentido: filters.sentido,
         id_pessoa: filters.id_pessoa,
       }),
@@ -435,7 +448,10 @@ export const onibusApi = {
     );
   },
 
-  listTentativas(filters: OnibusTentativaListFilters = {}): Promise<OnibusPendenciaPage> {
+  listTentativas(
+    filters: OnibusTentativaListFilters = {},
+    signal?: AbortSignal,
+  ): Promise<OnibusPendenciaPage> {
     if (isDemoMode) return onibusDemoApi.listTentativas(filters);
     return apiRequest<OnibusPendenciaPage>(
       withQuery("/onibus/tentativas", {
@@ -447,11 +463,13 @@ export const onibusApi = {
         limit: filters.limit,
         offset: filters.offset,
       }),
+      { signal },
     );
   },
 
   getMetricasReconhecimento(
     filters: OnibusMetricasFilters = {},
+    signal?: AbortSignal,
   ): Promise<OnibusMetricasReconhecimentoResponse> {
     if (isDemoMode) return onibusDemoApi.getMetricasReconhecimento(filters);
     return apiRequest<OnibusMetricasReconhecimentoResponse>(
@@ -460,6 +478,7 @@ export const onibusApi = {
         ate: filters.ate,
         id_veiculo: filters.id_veiculo,
       }),
+      { signal },
     );
   },
 
@@ -562,8 +581,21 @@ export function parsePeopleCsv(rawText: string): { rows: OnibusPessoaCsvRowInput
     return { rows: [], error: "Limite de 500 linhas por importação. Divida o arquivo em lotes menores." };
   }
 
+  // Quando há cabeçalho, mapeia índices pelo nome da coluna para tolerar ordem diferente.
+  const idxNome = hasHeader ? firstCells.findIndex((c) => c.includes("nome")) : 0;
+  const idxMatricula = hasHeader ? firstCells.findIndex((c) => c.includes("matric")) : 1;
+  const idxSetor = hasHeader ? firstCells.findIndex((c) => c.includes("setor") || c.includes("loja")) : 2;
+  const idxPassageiro = hasHeader ? firstCells.findIndex((c) => c.includes("passageir")) : 3;
+  const idxMotorista = hasHeader ? firstCells.findIndex((c) => c.includes("motorist")) : 4;
+
   const rows: OnibusPessoaCsvRowInput[] = dataLines.map(({ text, lineNumber }) => {
-    const [nome = "", matricula = "", setor = "", passageiro, motorista] = splitCsvLine(text, delimiter);
+    const cols = splitCsvLine(text, delimiter);
+    const pickCol = (idx: number): string => (idx >= 0 && idx < cols.length ? cols[idx] : "");
+    const nome = pickCol(idxNome);
+    const matricula = pickCol(idxMatricula);
+    const setor = pickCol(idxSetor);
+    const passageiro = idxPassageiro >= 0 ? cols[idxPassageiro] : undefined;
+    const motorista = idxMotorista >= 0 ? cols[idxMotorista] : undefined;
     return {
       linha: lineNumber,
       nome_completo: nome.slice(0, 160),
@@ -650,17 +682,26 @@ export function toBrDatetimeLocalInput(utcIso: string): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    second: "2-digit",
+    hourCycle: "h23",
   }).formatToParts(date);
   const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
-  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:${pick("minute")}`;
+  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:${pick("minute")}:${pick("second")}`;
 }
 
 export function brDatetimeLocalToIsoUtc(localValue: string): string {
   // America/Sao_Paulo não usa horário de verão (-03:00 fixo desde 2019).
-  // Normaliza para YYYY-MM-DDTHH:MM para não falhar caso o navegador inclua segundos.
-  const normalized = localValue.trim().slice(0, 16);
-  const parsed = new Date(`${normalized}:00-03:00`);
+  // Preserva segundos quando presentes (YYYY-MM-DDTHH:MM:SS) ou completa com :00.
+  const trimmed = localValue.trim();
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?/.exec(trimmed);
+  if (!match) {
+    throw new Error("Informe uma data e horário válidos no formato BRT.");
+  }
+  const withSeconds = `${match[1]}:${match[2] ?? "00"}-03:00`;
+  const parsed = new Date(withSeconds);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error("Data ou horário inválido. Verifique o valor informado.");
+  }
   return parsed.toISOString();
 }
 
@@ -752,6 +793,8 @@ export function formatTipoEvento(code: string): string {
     EMBARQUE_MANUAL_PENDENCIA: "Embarque manual (pendência resolvida)",
     EMBARQUE_MANUAL_AVULSO: "Embarque manual avulso",
     PENDENCIA_DESCARTADA: "Pendência descartada",
+    TENTATIVA_DESCARTADA: "Pendência descartada",
+    VIAGEM_ENCERRADA_OFFLINE: "Viagem encerrada offline",
     EMBARQUE_FECHADO_NOVO_EMBARQUE: "Saída por novo embarque em outra viagem",
     EVIDENCIA_VISUALIZADA: "Foto de evidência visualizada",
     PESSOA_CADASTRADA_GESTOR: "Colaborador cadastrado via link do gestor",

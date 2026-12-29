@@ -46,7 +46,6 @@ function PortalApp() {
   const { user, permissions, scopes, loading, bootstrapMessage, login, changePassword, resetPassword, logout } = useAuth();
   const rawPath = usePathname();
   const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") || "/" : rawPath;
-  const isTerminalRoute = path === "/onibus/terminal/parear" || path === "/onibus/terminal";
   const canView = permissions.includes("ENTREGAS_DIARIAS:VER");
   const canCreate = permissions.includes("ENTREGAS_DIARIAS:CRIAR") && canView;
   const canEditDraft = permissions.includes("ENTREGAS_DIARIAS:EDITAR_RASCUNHO");
@@ -73,21 +72,6 @@ function PortalApp() {
   const defaultPath = canCreate ? "/entregas" : canView ? "/historico" : canCreateFreights ? "/fretes" : canViewFreights ? "/fretes/historico" : canViewAggregatePayments ? "/fretes/pagamentos" : canViewBus ? "/rh/onibus" : canManualBus ? "/rh/onibus/pendencias" : canAdminBus ? "/rh/onibus/pessoas" : canAccessFeedback ? "/feedback" : canViewDashboard ? "/painel" : canManageAccess || canManageCatalogs ? "/cadastros" : canViewAudit ? "/auditoria" : "/entregas";
 
   useEffect(() => {
-    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
-    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
-    if (isTerminalRoute) {
-      document.title = "Ônibus Vilarejo";
-      if (manifestLink) manifestLink.href = "/onibus-terminal.webmanifest";
-      if (appleTitleMeta) appleTitleMeta.content = "Ônibus Vilarejo";
-    } else {
-      document.title = "Portal de Logística | Vilarejo";
-      if (manifestLink) manifestLink.href = "/manifest.webmanifest";
-      if (appleTitleMeta) appleTitleMeta.content = "Vilarejo Logística";
-    }
-  }, [isTerminalRoute]);
-
-  useEffect(() => {
-    if (isTerminalRoute) return;
     if (!loading && user && path === "/redefinir-senha") {
       navigate(defaultPath);
     } else if (!loading && user && !knownPath) {
@@ -95,23 +79,7 @@ function PortalApp() {
     } else if (!loading && user && (path === "/" || path === "/login")) {
       navigate(defaultPath);
     }
-  }, [isTerminalRoute, loading, path, knownPath, defaultPath, user]);
-
-  if (path === "/onibus/terminal/parear") {
-    return (
-      <Suspense fallback={<LoadingState label="Abrindo pareamento do terminal..." />}>
-        <OnibusTerminalPairPage onNavigate={navigate} />
-      </Suspense>
-    );
-  }
-
-  if (path === "/onibus/terminal") {
-    return (
-      <Suspense fallback={<LoadingState label="Abrindo terminal do ônibus..." />}>
-        <OnibusTerminalPage onNavigate={navigate} />
-      </Suspense>
-    );
-  }
+  }, [loading, path, knownPath, defaultPath, user]);
 
   if (loading) {
     return <div className={cx(styles, commonStyles, "app-loading")}><div className={cx(styles, commonStyles, "loading-brand")}>V</div><span className={cx(styles, commonStyles, "spinner spinner-green")} /><p>Preparando seu espaço de trabalho...</p></div>;
@@ -164,7 +132,7 @@ function PortalApp() {
           : path === "/rh/onibus" && canViewBus
           ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusAgoraPage canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/pendencias" && canManualBus
-          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusPendenciasPage onNavigate={navigate} /></OnibusWorkspaceShell>
+          ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusPendenciasPage canView={canViewBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : (path === "/rh/onibus/viagens" || Boolean(busTripMatch)) && canViewBus
           ? <OnibusWorkspaceShell path={path} canView={canViewBus} canManual={canManualBus} canAdmin={canAdminBus} onNavigate={navigate}><OnibusViagensPage codigoViagem={busTripMatch?.[1]} canAdmin={canAdminBus} canManual={canManualBus} canExport={canExportBus} onNavigate={navigate} /></OnibusWorkspaceShell>
           : path === "/rh/onibus/indicadores" && canViewBus
@@ -245,17 +213,52 @@ function PortalApp() {
 export function App() {
   const rawPath = usePathname();
   const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") || "/" : rawPath;
+  const isTerminalRoute = path === "/onibus/terminal/parear" || path === "/onibus/terminal";
 
   useEffect(() => {
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
     if (path === "/onibus/cadastro") {
       document.title = "Cadastro Facial · Vilarejo";
+      return;
     }
-  }, [path]);
+    if (isTerminalRoute) {
+      document.title = "Ônibus Vilarejo";
+      if (manifestLink) manifestLink.href = "/onibus-terminal.webmanifest";
+      if (appleTitleMeta) appleTitleMeta.content = "Ônibus Vilarejo";
+      // Registra Service Worker escopado ao Terminal PWA em produção para reabertura 100% offline.
+      if (!import.meta.env.DEV && "serviceWorker" in navigator) {
+        void navigator.serviceWorker
+          .register("/onibus-sw.js", { scope: "/onibus/" })
+          .catch(() => undefined);
+      }
+    } else {
+      document.title = "Portal de Logística | Vilarejo";
+      if (manifestLink) manifestLink.href = "/manifest.webmanifest";
+      if (appleTitleMeta) appleTitleMeta.content = "Vilarejo Logística";
+    }
+  }, [path, isTerminalRoute]);
 
   if (path === "/onibus/cadastro") {
     return (
       <Suspense fallback={<LoadingState label="Abrindo cadastro facial..." />}>
         <OnibusGestorCadastroPage />
+      </Suspense>
+    );
+  }
+
+  if (path === "/onibus/terminal/parear") {
+    return (
+      <Suspense fallback={<LoadingState label="Abrindo pareamento do terminal..." />}>
+        <OnibusTerminalPairPage onNavigate={navigate} />
+      </Suspense>
+    );
+  }
+
+  if (path === "/onibus/terminal") {
+    return (
+      <Suspense fallback={<LoadingState label="Abrindo terminal do ônibus..." />}>
+        <OnibusTerminalPage onNavigate={navigate} />
       </Suspense>
     );
   }

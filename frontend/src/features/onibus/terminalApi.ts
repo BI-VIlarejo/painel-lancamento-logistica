@@ -49,7 +49,13 @@ export class TerminalAuthRevokedError extends Error {
 
 async function terminalFetch<T>(
   path: string,
-  options: { method?: string; body?: unknown; requireAuth?: boolean; timeoutMs?: number } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    requireAuth?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   if (!apiBaseUrl) {
     throw new TerminalNetworkError("URL da API não configurada para o terminal.");
@@ -67,7 +73,19 @@ async function terminalFetch<T>(
   if (requireAuth && token) headers.set("X-Terminal-Token", token);
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new DOMException("Operação cancelada.", "AbortError");
+    }
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.timeoutMs ?? 20_000);
+
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl.replace(/\/$/, "")}${path}`, {
@@ -77,12 +95,16 @@ async function terminalFetch<T>(
       signal: controller.signal,
     });
   } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === "AbortError") {
+    if (options.signal?.aborted) {
+      throw new DOMException("Operação cancelada.", "AbortError");
+    }
+    if (timedOut || (err instanceof DOMException && err.name === "AbortError")) {
       throw new TerminalNetworkError("Tempo limite de rede excedido.");
     }
     throw new TerminalNetworkError("Sem conexão com a internet no momento.");
   } finally {
     window.clearTimeout(timeout);
+    options.signal?.removeEventListener("abort", onExternalAbort);
   }
 
   if (!response.ok) {
@@ -168,6 +190,7 @@ export const terminalApi = {
   async identifyDriverFacial(
     imagensBase64: [string, string],
     versaoModelo = FACE_MODEL_VERSION,
+    signal?: AbortSignal,
   ): Promise<OnibusTerminalDriverConfirmResponse> {
     if (isDemoMode) {
       return {
@@ -183,6 +206,7 @@ export const terminalApi = {
     return terminalFetch<OnibusTerminalDriverConfirmResponse>("/onibus/terminal/identificar-motorista", {
       method: "POST",
       body: { imagens_base64: imagensBase64, versao_modelo: versaoModelo },
+      signal,
     });
   },
 

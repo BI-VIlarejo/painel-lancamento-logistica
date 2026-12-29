@@ -88,6 +88,7 @@ export function OnibusCadastrosPage() {
   const [toggleTarget, setToggleTarget] = useState<ToggleTarget | null>(null);
   const [pairingResult, setPairingResult] = useState<OnibusPairingCodeResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [pairingCopyError, setPairingCopyError] = useState("");
 
   const [universalPinStatus, setUniversalPinStatus] = useState<OnibusUniversalCadastroPinStatus | null>(null);
   const [universalPinModalOpen, setUniversalPinModalOpen] = useState(false);
@@ -99,11 +100,15 @@ export function OnibusCadastrosPage() {
   const [universalPinError, setUniversalPinError] = useState("");
   const [confirmClearUniversalPin, setConfirmClearUniversalPin] = useState(false);
   const copiedPinTimerRef = useRef<number | null>(null);
+  const copiedCodeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (copiedPinTimerRef.current !== null) {
         window.clearTimeout(copiedPinTimerRef.current);
+      }
+      if (copiedCodeTimerRef.current !== null) {
+        window.clearTimeout(copiedCodeTimerRef.current);
       }
     };
   }, []);
@@ -294,8 +299,16 @@ export function OnibusCadastrosPage() {
     setFormError("");
     const kmClean = routeForm.distancia_km.trim().replace(",", ".");
     const kmNum = Number(kmClean);
-    if (!kmClean || Number.isNaN(kmNum) || kmNum <= 0) {
-      setFormError("Informe a distância da rota em quilômetros (maior que zero).");
+    const kmRounded = Number.isFinite(kmNum) ? Number(kmNum.toFixed(1)) : Number.NaN;
+    if (!kmClean || !Number.isFinite(kmRounded) || kmRounded < 0.1 || kmRounded > 99999.9) {
+      setFormError("Informe a distância da rota em quilômetros entre 0,1 e 99.999,9 km.");
+      return;
+    }
+
+    const rawHorario = routeForm.horario_previsto.trim();
+    const normalizedHorario = rawHorario ? rawHorario.slice(0, 5) : null;
+    if (normalizedHorario && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(normalizedHorario)) {
+      setFormError("Informe um horário previsto válido no formato HH:MM.");
       return;
     }
 
@@ -304,8 +317,8 @@ export function OnibusCadastrosPage() {
       const payload = {
         nome: routeForm.nome.trim(),
         sentido_padrao: routeForm.sentido_padrao,
-        horario_previsto: routeForm.horario_previsto.trim() || null,
-        distancia_km: kmNum.toFixed(1),
+        horario_previsto: normalizedHorario,
+        distancia_km: kmRounded.toFixed(1),
         pontos: routeForm.pontos.trim() || null,
       };
       if (routeModal.editing) {
@@ -374,6 +387,7 @@ export function OnibusCadastrosPage() {
     try {
       const generated = await onibusApi.generatePairingCode(terminal.id_terminal);
       setCopiedCode(false);
+      setPairingCopyError("");
       setPairingResult(generated);
       await loadAll();
     } catch (error: unknown) {
@@ -386,7 +400,20 @@ export function OnibusCadastrosPage() {
   const copyPairingCode = async () => {
     if (!pairingResult) return;
     const copied = await copyTextSafely(pairingResult.codigo_pareamento);
-    setCopiedCode(copied);
+    if (!copied) {
+      setCopiedCode(false);
+      setPairingCopyError("Não foi possível copiar automaticamente. Anote ou selecione o código exibido acima.");
+      return;
+    }
+    setPairingCopyError("");
+    setCopiedCode(true);
+    if (copiedCodeTimerRef.current !== null) {
+      window.clearTimeout(copiedCodeTimerRef.current);
+    }
+    copiedCodeTimerRef.current = window.setTimeout(() => {
+      setCopiedCode(false);
+      copiedCodeTimerRef.current = null;
+    }, 2500);
   };
 
   const confirmToggle = async () => {
@@ -490,16 +517,20 @@ export function OnibusCadastrosPage() {
   const handleCopySavedUniversalPin = async () => {
     if (!savedUniversalPin) return;
     const copied = await copyTextSafely(savedUniversalPin);
-    if (copied) {
-      setCopiedUniversalPin(true);
-      if (copiedPinTimerRef.current !== null) {
-        window.clearTimeout(copiedPinTimerRef.current);
-      }
-      copiedPinTimerRef.current = window.setTimeout(() => {
-        setCopiedUniversalPin(false);
-        copiedPinTimerRef.current = null;
-      }, 2500);
+    if (!copied) {
+      setCopiedUniversalPin(false);
+      setUniversalPinError("Não foi possível copiar automaticamente. Anote ou selecione o PIN exibido acima.");
+      return;
     }
+    setUniversalPinError("");
+    setCopiedUniversalPin(true);
+    if (copiedPinTimerRef.current !== null) {
+      window.clearTimeout(copiedPinTimerRef.current);
+    }
+    copiedPinTimerRef.current = window.setTimeout(() => {
+      setCopiedUniversalPin(false);
+      copiedPinTimerRef.current = null;
+    }, 2500);
   };
 
   const submitUniversalPin = async (event: FormEvent) => {
@@ -1346,6 +1377,11 @@ export function OnibusCadastrosPage() {
               </button>
             </div>
             <div className={cx(styles, commonStyles, "modal-body")}>
+              {pairingCopyError && (
+                <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                  {pairingCopyError}
+                </div>
+              )}
               <div className={cx(styles, commonStyles, "pairing-code-box")}>
                 <span className={cx(styles, commonStyles, "pairing-meta")}>
                   {pairingResult.reutilizavel ?? true
@@ -1488,6 +1524,11 @@ export function OnibusCadastrosPage() {
             </div>
             {savedUniversalPin ? (
               <div className={cx(styles, commonStyles, "modal-body")}>
+                {universalPinError && (
+                  <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
+                    {universalPinError}
+                  </div>
+                )}
                 <div className={cx(styles, commonStyles, "pairing-code-box")}>
                   <span className={cx(styles, commonStyles, "pairing-meta")}>PIN universal salvo (exibição única)</span>
                   <div className={cx(styles, commonStyles, "pairing-code-value")}>{savedUniversalPin}</div>

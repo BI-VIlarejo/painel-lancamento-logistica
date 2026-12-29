@@ -79,7 +79,7 @@ export function OnibusWorkspaceShell({
     {
       id: "cadastros",
       label: "Cadastros",
-      path: canView || canAdmin ? "/rh/onibus/pessoas" : "/rh/onibus/cadastros",
+      path: "/rh/onibus/pessoas",
       active: isCadastros,
       visible: canView || canAdmin,
     },

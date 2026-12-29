@@ -10,6 +10,7 @@ import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
 import { messageFromApiError } from "../../../shared/api/apiError";
+import { parseUtcTimestamp } from "../../../shared/dateTime";
 import { LoadingState } from "../../../shared/components/LoadingState";
 import {
   downloadBlob,
@@ -49,6 +50,8 @@ type DrilldownTarget = {
 };
 
 const DRILLDOWN_PAGE_SIZE = 50;
+const HISTORY_PAGE_SIZE = 50;
+const SEM_ROTA_OPTION = "__SEM_ROTA__";
 
 type Props = {
   canExport: boolean;
@@ -84,6 +87,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
 
   // Modal de histórico individual do colaborador
   const [historyTargetId, setHistoryTargetId] = useState<number | null>(null);
+  const [historyOffset, setHistoryOffset] = useState(0);
   const [historyData, setHistoryData] = useState<OnibusPessoaEmbarquePage | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -132,6 +136,9 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
     };
   }, []);
 
+  const selectedRouteId = idRota && idRota !== SEM_ROTA_OPTION ? Number(idRota) : undefined;
+  const selectedSemRota = idRota === SEM_ROTA_OPTION ? true : undefined;
+
   const indicadoresSeqRef = useRef(0);
 
   const loadIndicadores = useCallback(async () => {
@@ -142,7 +149,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
       const res = await onibusApi.getIndicadores({
         de: de || undefined,
         ate: ate || undefined,
-        id_rota: idRota ? Number(idRota) : undefined,
+        id_rota: selectedRouteId,
+        sem_rota: selectedSemRota,
         sentido: (sentido || undefined) as OnibusSentido | undefined,
         id_pessoa: idPessoa ? Number(idPessoa) : undefined,
       });
@@ -156,7 +164,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         setLoading(false);
       }
     }
-  }, [de, ate, idRota, sentido, idPessoa]);
+  }, [de, ate, selectedRouteId, selectedSemRota, sentido, idPessoa]);
 
   useEffect(() => {
     void loadIndicadores();
@@ -248,6 +256,10 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
   }, [drilldownTarget, historyTargetId, photoTarget]);
 
   useEffect(() => {
+    setHistoryOffset(0);
+  }, [historyTargetId, de, ate, selectedRouteId, selectedSemRota, sentido]);
+
+  useEffect(() => {
     if (historyTargetId === null) {
       setHistoryData(null);
       setHistoryError("");
@@ -261,8 +273,11 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
       .listPessoaEmbarques(historyTargetId, {
         de: de || undefined,
         ate: ate || undefined,
-        limit: 100,
-        offset: 0,
+        id_rota: selectedRouteId,
+        sem_rota: selectedSemRota,
+        sentido: (sentido || undefined) as OnibusSentido | undefined,
+        limit: HISTORY_PAGE_SIZE,
+        offset: historyOffset,
       })
       .then((page) => {
         if (!cancelled) setHistoryData(page);
@@ -276,7 +291,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [historyTargetId, de, ate]);
+  }, [historyTargetId, de, ate, selectedRouteId, selectedSemRota, sentido, historyOffset]);
 
   const applyRange = (nextDe: string, nextAte: string) => {
     setDe(nextDe);
@@ -290,7 +305,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
       const blob = await onibusApi.exportIndicadoresCsv({
         de: de || undefined,
         ate: ate || undefined,
-        id_rota: idRota ? Number(idRota) : undefined,
+        id_rota: selectedRouteId,
+        sem_rota: selectedSemRota,
         sentido: (sentido || undefined) as OnibusSentido | undefined,
         id_pessoa: idPessoa ? Number(idPessoa) : undefined,
       });
@@ -310,8 +326,10 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
       const blob = await onibusApi.exportPessoasUsoCsv({
         de: de || undefined,
         ate: ate || undefined,
-        id_rota: idRota ? Number(idRota) : undefined,
+        id_rota: selectedRouteId,
+        sem_rota: selectedSemRota,
         sentido: (sentido || undefined) as OnibusSentido | undefined,
+        id_pessoa: idPessoa ? Number(idPessoa) : undefined,
         busca: colabSearch.trim() || undefined,
       });
       downloadBlob(blob, `onibus-uso-por-colaborador-${de}-a-${ate}.csv`);
@@ -352,7 +370,11 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
         return a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
       }
       if (colabSort === "ultima_desc") {
-        return (b.ultima_viagem_em ?? "").localeCompare(a.ultima_viagem_em ?? "");
+        const tbRaw = b.ultima_viagem_em ? parseUtcTimestamp(b.ultima_viagem_em).getTime() : Number.NEGATIVE_INFINITY;
+        const taRaw = a.ultima_viagem_em ? parseUtcTimestamp(a.ultima_viagem_em).getTime() : Number.NEGATIVE_INFINITY;
+        const tb = Number.isNaN(tbRaw) ? Number.NEGATIVE_INFINITY : tbRaw;
+        const ta = Number.isNaN(taRaw) ? Number.NEGATIVE_INFINITY : taRaw;
+        return tb - ta || a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
       }
       return b.total_embarques - a.total_embarques || a.nome_completo.localeCompare(b.nome_completo, "pt-BR");
     });
@@ -571,6 +593,7 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
               <span>Rota / Horário</span>
               <select value={idRota} onChange={(e) => setIdRota(e.target.value)}>
                 <option value="">Todas</option>
+                <option value={SEM_ROTA_OPTION}>Trajeto livre (sem rota)</option>
                 {rotas.map((r) => (
                   <option key={r.id_rota} value={r.id_rota}>
                     {r.horario_previsto ? `${r.horario_previsto} · ` : ""}
@@ -824,7 +847,8 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                                   subtitle: `${row.colaboradores_distintos} colaborador(es) distintos · ${row.embarques} embarque(s) no dia`,
                                   de: row.data,
                                   ate: row.data,
-                                  id_rota: idRota ? Number(idRota) : undefined,
+                                  id_rota: selectedRouteId,
+                                  sem_rota: selectedSemRota,
                                 })
                               }
                             >
@@ -872,9 +896,13 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                       return (
                         <tr key={`${row.id_rota ?? "sem-rota"}-${row.nome_rota}`}>
                           <td data-label="Rota / Horário">
-                            <strong>{row.nome_rota}</strong>
+                            <strong>{row.id_rota === null ? "Trajeto livre (Cobli)" : row.nome_rota}</strong>
                             <span className={cx(styles, commonStyles, "subtext")}>
-                              {row.horario_previsto ? `Horário ${row.horario_previsto}` : "Sem horário"}
+                              {row.id_rota === null
+                                ? "Trajeto sob demanda"
+                                : row.horario_previsto
+                                  ? `Horário ${row.horario_previsto}`
+                                  : "Sem horário"}
                               {row.sentido_padrao ? ` · ${row.sentido_padrao === "ENTRADA" ? "Entrada" : "Saída"}` : ""}
                             </span>
                           </td>
@@ -1247,8 +1275,14 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
                     ? `${historyData.nome_completo} (${historyData.matricula})`
                     : "Histórico de embarques"}
                 </h2>
-                {historyData?.setor_trabalho && (
-                  <span className={cx(styles, commonStyles, "subtext")}>{historyData.setor_trabalho}</span>
+                {historyData && (
+                  <span className={cx(styles, commonStyles, "subtext")}>
+                    {historyData.setor_trabalho ? `${historyData.setor_trabalho} · ` : ""}
+                    {historyData.total} {historyData.total === 1 ? "embarque" : "embarques"}
+                    {historyData.total > HISTORY_PAGE_SIZE
+                      ? ` (mostrando ${historyOffset + 1}–${Math.min(historyOffset + historyData.items.length, historyData.total)})`
+                      : ""}
+                  </span>
                 )}
               </div>
               <button
@@ -1359,6 +1393,26 @@ export function OnibusIndicadoresPage({ canExport, onNavigate }: Props) {
               )}
 
               <div className={cx(styles, commonStyles, "modal-actions")}>
+                {historyData && (historyData.total > HISTORY_PAGE_SIZE || historyOffset > 0) && (
+                  <div className={cx(styles, commonStyles, "row-actions")}>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      disabled={historyOffset === 0 || historyLoading}
+                      onClick={() => setHistoryOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))}
+                    >
+                      ← Anterior
+                    </button>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      disabled={historyOffset + HISTORY_PAGE_SIZE >= historyData.total || historyLoading}
+                      onClick={() => setHistoryOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+                    >
+                      Próxima →
+                    </button>
+                  </div>
+                )}
                 <button
                   className={cx(styles, commonStyles, "button button-secondary")}
                   type="button"

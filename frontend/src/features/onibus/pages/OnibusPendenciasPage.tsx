@@ -6,7 +6,7 @@
  * descartar a tentativa com justificativa auditada.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "./OnibusPages.module.css";
 import commonStyles from "../../../shared/styles/common.module.css";
 import { cx } from "../../../shared/styles/classNames";
@@ -31,6 +31,7 @@ import type {
 } from "../types";
 
 type Props = {
+  canView: boolean;
   onNavigate: (path: string) => void;
 };
 
@@ -59,11 +60,13 @@ const PAGE_LIMIT = 30;
 
 function PendencyCard({
   item,
+  canView,
   onResolved,
   onExpandPhoto,
   onNavigate,
 }: {
   item: OnibusPendenciaItem;
+  canView: boolean;
   onResolved: (message: string) => void;
   onExpandPhoto: (target: EvidenciaPreviewTarget) => void;
   onNavigate: (path: string) => void;
@@ -217,7 +220,7 @@ function PendencyCard({
           </div>
         </div>
 
-        {item.codigo_viagem && (
+        {canView && item.codigo_viagem && (
           <button
             className={cx(styles, commonStyles, "table-action")}
             type="button"
@@ -234,11 +237,12 @@ function PendencyCard({
             idEvidencia={item.id_evidencia}
             evidenciaDisponivel={item.evidencia_disponivel}
             label={`Pendência #${item.id_tentativa}`}
-            onExpand={(idEvidencia) =>
+            onExpand={(idEvidencia, preloadedUrl) =>
               onExpandPhoto({
                 idEvidencia,
                 titulo: `Pendência #${item.id_tentativa} · ${formatMotivoRecusa(item.motivo)}`,
                 subtitulo: subtitle,
+                preloadedUrl,
               })
             }
           />
@@ -509,7 +513,7 @@ function PendencyCard({
   );
 }
 
-export function OnibusPendenciasPage({ onNavigate }: Props) {
+export function OnibusPendenciasPage({ canView, onNavigate }: Props) {
   const [situacao, setSituacao] = useState<OnibusPendenciaSituacaoFiltro>("PENDENTE");
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<OnibusPendenciaItem[]>([]);
@@ -518,33 +522,58 @@ export function OnibusPendenciasPage({ onNavigate }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [photoTarget, setPhotoTarget] = useState<EvidenciaPreviewTarget | null>(null);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const loadPendencias = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setError("");
     try {
-      const page = await onibusApi.listPendencias({
-        situacao,
-        limit: PAGE_LIMIT,
-        offset,
-      });
+      const page = await onibusApi.listPendencias(
+        {
+          situacao,
+          limit: PAGE_LIMIT,
+          offset,
+        },
+        controller.signal,
+      );
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (page.items.length === 0 && offset > 0 && page.total > 0) {
+        const lastValidOffset = Math.floor((page.total - 1) / PAGE_LIMIT) * PAGE_LIMIT;
+        setOffset(lastValidOffset);
+        return;
+      }
       setItems(page.items);
       setTotal(page.total);
     } catch (err: unknown) {
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(messageFromApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [situacao, offset]);
 
   useEffect(() => {
     void loadPendencias();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadPendencias]);
 
   const handleResolved = (message: string) => {
     setNotice(message);
     void loadPendencias();
   };
+
+  const showingStart = items.length === 0 ? 0 : offset + 1;
+  const showingEnd = Math.min(offset + items.length, total);
 
   return (
     <div className={cx(styles, commonStyles, "onibus-page")}>
@@ -563,13 +592,15 @@ export function OnibusPendenciasPage({ onNavigate }: Props) {
           >
             Atualizar fila
           </button>
-          <button
-            className={cx(styles, commonStyles, "button button-secondary")}
-            type="button"
-            onClick={() => onNavigate("/rh/onibus/viagens")}
-          >
-            Registro manual avulso (Viagens)
-          </button>
+          {canView && (
+            <button
+              className={cx(styles, commonStyles, "button button-secondary")}
+              type="button"
+              onClick={() => onNavigate("/rh/onibus/viagens")}
+            >
+              Registro manual avulso (Viagens)
+            </button>
+          )}
         </div>
       </div>
 
@@ -620,7 +651,9 @@ export function OnibusPendenciasPage({ onNavigate }: Props) {
             </h3>
             <p>
               {situacao === "PENDENTE"
-                ? "Tudo em dia! Se um colaborador embarcar sem biometria ou o terminal ficar fora do ar, você pode lançar o registro manual avulso na tela de Viagens."
+                ? canView
+                  ? "Tudo em dia! Se um colaborador embarcar sem biometria ou o terminal ficar fora do ar, você pode lançar o registro manual avulso na tela de Viagens."
+                  : "Tudo em dia! Nenhuma tentativa pendente aguardando conferência no momento."
                 : "Altere o filtro acima para consultar outras situações."}
             </p>
           </div>
@@ -630,6 +663,7 @@ export function OnibusPendenciasPage({ onNavigate }: Props) {
               <PendencyCard
                 key={item.id_tentativa}
                 item={item}
+                canView={canView}
                 onResolved={handleResolved}
                 onExpandPhoto={setPhotoTarget}
                 onNavigate={onNavigate}
@@ -638,10 +672,10 @@ export function OnibusPendenciasPage({ onNavigate }: Props) {
           </div>
         )}
 
-        {total > PAGE_LIMIT && (
+        {(total > PAGE_LIMIT || offset > 0) && (
           <div className={cx(styles, commonStyles, "pagination-bar")}>
             <span>
-              Exibindo {offset + 1}–{Math.min(offset + PAGE_LIMIT, total)} de {total}
+              Exibindo {showingStart}–{showingEnd} de {total}
             </span>
             <div className={cx(styles, commonStyles, "pagination-buttons")}>
               <button

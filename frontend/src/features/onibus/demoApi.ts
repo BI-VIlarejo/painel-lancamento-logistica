@@ -77,11 +77,22 @@ type DemoOnibusState = {
   universalCadastroPin?: string | null;
   universalCadastroPinAtualizadoEm?: string | null;
   universalCadastroPinAtualizadoPor?: string | null;
+  convitesGestor?: OnibusConviteGestor[];
+  conviteSeq?: number;
 };
 
 const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 120));
 const uuid = () => generateUuid();
 const nowIso = () => new Date().toISOString();
+
+function todayIsoBrDemo(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
 
 function cleanPlate(value?: string | null): string | null {
   if (!value) return null;
@@ -324,6 +335,10 @@ export const onibusDemoApi = {
       const placa = cleanPlate(payload.placa);
       if (placa && state.veiculos.some((v) => v.id_veiculo !== id && v.placa === placa)) {
         throw new Error("Já existe outro ônibus cadastrado com essa placa.");
+      }
+      if (placa !== item.placa) {
+        item.cobli_vehicle_id = null;
+        item.cobli_device_id = null;
       }
       item.placa = placa;
     }
@@ -951,7 +966,9 @@ export const onibusDemoApi = {
     const r2 = scoreReading(leituras[1]);
     const best1 = r1[0];
     const best2 = r2[0];
-    if (!best1 || !best2 || best1.distance > 0.5 || best2.distance > 0.5) {
+    const DEMO_THRESHOLD = 0.55;
+    const DEMO_MARGIN = 0.08;
+    if (!best1 || !best2 || best1.distance > DEMO_THRESHOLD || best2.distance > DEMO_THRESHOLD) {
       return {
         reconhecido: false,
         corresponde_a_pessoa: false,
@@ -959,7 +976,23 @@ export const onibusDemoApi = {
         distancia_melhor: best1 ? Number(best1.distance.toFixed(4)) : null,
         distancia_segunda: r1[1] ? Number(r1[1].distance.toFixed(4)) : null,
         nome_reconhecido: null,
-        mensagem: "Rosto não reconhecido dentro do limiar (0,50).",
+        mensagem: "Rosto não reconhecido dentro do limiar (0,55).",
+      };
+    }
+    const second1 = r1[1];
+    const second2 = r2[1];
+    if (
+      (second1 && second1.distance - best1.distance < DEMO_MARGIN)
+      || (second2 && second2.distance - best2.distance < DEMO_MARGIN)
+    ) {
+      return {
+        reconhecido: false,
+        corresponde_a_pessoa: false,
+        status: "AMBIGUO",
+        distancia_melhor: Number(Math.max(best1.distance, best2.distance).toFixed(4)),
+        distancia_segunda: second1 ? Number(second1.distance.toFixed(4)) : null,
+        nome_reconhecido: null,
+        mensagem: "Leitura ambígua: distância muito próxima do segundo candidato (margem mínima 0,08).",
       };
     }
     if (best1.pessoa.id_pessoa !== best2.pessoa.id_pessoa) {
@@ -1221,7 +1254,12 @@ export const onibusDemoApi = {
       a_bordo_count: 1,
       pendentes_count: 1,
     };
-    return { items: [sample], total: 1, limit: filters.limit ?? 50, offset: filters.offset ?? 0 };
+    const matches =
+      (!filters.sem_rota || sample.id_rota === null)
+      && (!filters.id_rota || sample.id_rota === filters.id_rota)
+      && (!filters.sentido || sample.sentido === filters.sentido);
+    const items = matches ? [sample] : [];
+    return { items, total: items.length, limit: filters.limit ?? 50, offset: filters.offset ?? 0 };
   },
 
   async openTripGestao(payload: OnibusGestaoOpenTripRequest): Promise<OnibusViagemSummaryItem> {
@@ -1275,11 +1313,12 @@ export const onibusDemoApi = {
       [-22.5051, -41.95198, 22],
       [-22.50192, -41.94985, 0],
     ];
+    const isLive = codigoViagem === "11111111-1111-4111-8111-111111111101";
     return {
       codigo_viagem: codigoViagem,
       disponivel: true,
-      ao_vivo: false,
-      status: "SINCRONIZADO",
+      ao_vivo: isLive,
+      status: isLive ? "AO_VIVO" : "SINCRONIZADO",
       mensagem: null,
       fonte: "COBLI",
       cobli_vehicle_id: "demo-cobli-vehicle-01",
@@ -1408,8 +1447,17 @@ export const onibusDemoApi = {
   async listPessoasUso(filters: OnibusPessoaUsoFilters = {}): Promise<OnibusPessoaUsoPage> {
     await pause();
     const state = readState();
+    const term = (filters.busca ?? "").trim().toLowerCase();
     const items = state.pessoas
       .filter((p) => p.eh_passageiro)
+      .filter((p) => (filters.id_pessoa ? p.id_pessoa === filters.id_pessoa : true))
+      .filter(
+        (p) =>
+          !term
+          || p.nome_completo.toLowerCase().includes(term)
+          || p.matricula.toLowerCase().includes(term)
+          || (p.setor_trabalho ?? "").toLowerCase().includes(term),
+      )
       .map((p, idx) => ({
         id_pessoa: p.id_pessoa,
         nome_completo: p.nome_completo,
@@ -1417,8 +1465,8 @@ export const onibusDemoApi = {
         setor_trabalho: p.setor_trabalho,
         biometria_situacao: p.biometria_situacao,
         ativo: p.ativo,
-        total_embarques: 10 - idx * 3,
-        embarques_faciais: 9 - idx * 3,
+        total_embarques: Math.max(1, 10 - idx * 3),
+        embarques_faciais: Math.max(1, 9 - idx * 3),
         embarques_manuais: 1,
         ultima_viagem_em: nowIso(),
       }));
@@ -1440,7 +1488,15 @@ export const onibusDemoApi = {
 
   async listPessoaEmbarques(
     idPessoa: number,
-    filters: { de?: string; ate?: string; limit?: number; offset?: number } = {},
+    filters: {
+      de?: string;
+      ate?: string;
+      id_rota?: number;
+      sem_rota?: boolean;
+      sentido?: "ENTRADA" | "SAIDA";
+      limit?: number;
+      offset?: number;
+    } = {},
   ): Promise<OnibusPessoaEmbarquePage> {
     await pause();
     const state = readState();
@@ -1513,8 +1569,10 @@ export const onibusDemoApi = {
   async getIndicadores(filters: OnibusIndicadoresFilters = {}): Promise<OnibusIndicadoresResponse> {
     await pause();
     const state = readState();
-    const passengers = state.pessoas.filter((p) => p.ativo && p.eh_passageiro);
-    const today = new Date().toISOString().slice(0, 10);
+    const passengers = state.pessoas.filter(
+      (p) => p.ativo && p.eh_passageiro && (!filters.id_pessoa || p.id_pessoa === filters.id_pessoa),
+    );
+    const today = todayIsoBrDemo();
     return {
       periodo_de: filters.de ?? today,
       periodo_ate: filters.ate ?? today,
@@ -1576,7 +1634,7 @@ export const onibusDemoApi = {
         ocupacao_media: 6.0,
         km_total: "37.0",
       })),
-      por_colaborador: (await onibusDemoApi.listPessoasUso()).items,
+      por_colaborador: (await onibusDemoApi.listPessoasUso({ id_pessoa: filters.id_pessoa })).items,
       manuais_sem_biometria: [],
     };
   },
@@ -1600,7 +1658,7 @@ export const onibusDemoApi = {
     filters: OnibusMetricasFilters = {},
   ): Promise<OnibusMetricasReconhecimentoResponse> {
     await pause();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIsoBrDemo();
     return {
       periodo_de: filters.de ?? today,
       periodo_ate: filters.ate ?? today,
@@ -1662,7 +1720,9 @@ export const onibusDemoApi = {
 
   async listConvitesGestor(ativo?: boolean): Promise<OnibusConviteGestor[]> {
     await pause();
-    return demoConvitesGestor.filter((item) => (ativo === undefined ? true : item.ativo === ativo));
+    const state = readState();
+    const list = state.convitesGestor ?? [];
+    return list.filter((item) => (ativo === undefined ? true : item.ativo === ativo));
   },
 
   async createConviteGestor(payload: OnibusConviteGestorCreate): Promise<OnibusConviteGestorEmitido> {
@@ -1672,7 +1732,8 @@ export const onibusDemoApi = {
       ? state.rotas.find((item) => item.id_rota === payload.id_rota_padrao)
       : undefined;
     const now = new Date().toISOString();
-    const id = demoConviteSeq++;
+    const id = state.conviteSeq ?? 1;
+    state.conviteSeq = id + 1;
     const rawToken = `demo-gestor-${generateUuid()}`;
     const expiraEm = payload.expira_em_dias
       ? new Date(Date.now() + payload.expira_em_dias * 86_400_000).toISOString()
@@ -1693,7 +1754,8 @@ export const onibusDemoApi = {
       criado_em: now,
       atualizado_em: now,
     };
-    demoConvitesGestor = [convite, ...demoConvitesGestor];
+    state.convitesGestor = [convite, ...(state.convitesGestor ?? [])];
+    writeState(state);
     return {
       convite,
       token_acesso: rawToken,
@@ -1703,8 +1765,10 @@ export const onibusDemoApi = {
 
   async revokeConviteGestor(idConvite: number): Promise<OnibusConviteGestor> {
     await pause();
+    const state = readState();
     const now = new Date().toISOString();
-    const target = demoConvitesGestor.find((item) => item.id_convite === idConvite);
+    const list = state.convitesGestor ?? [];
+    const target = list.find((item) => item.id_convite === idConvite);
     if (!target) throw new Error("Link de gestor não encontrado.");
     const updated: OnibusConviteGestor = {
       ...target,
@@ -1712,23 +1776,29 @@ export const onibusDemoApi = {
       revogado_em: now,
       atualizado_em: now,
     };
-    demoConvitesGestor = demoConvitesGestor.map((item) => (item.id_convite === idConvite ? updated : item));
+    state.convitesGestor = list.map((item) => (item.id_convite === idConvite ? updated : item));
+    writeState(state);
     return updated;
   },
 
   async regenerateConviteGestor(idConvite: number): Promise<OnibusConviteGestorEmitido> {
     await pause();
+    const state = readState();
     const now = new Date().toISOString();
-    const target = demoConvitesGestor.find((item) => item.id_convite === idConvite);
+    const list = state.convitesGestor ?? [];
+    const target = list.find((item) => item.id_convite === idConvite);
     if (!target) throw new Error("Link de gestor não encontrado.");
     const rawToken = `demo-gestor-${generateUuid()}`;
+    const expired = target.expira_em !== null && Date.parse(target.expira_em) <= Date.now();
     const updated: OnibusConviteGestor = {
       ...target,
       ativo: true,
       revogado_em: null,
+      expira_em: expired ? null : target.expira_em,
       atualizado_em: now,
     };
-    demoConvitesGestor = demoConvitesGestor.map((item) => (item.id_convite === idConvite ? updated : item));
+    state.convitesGestor = list.map((item) => (item.id_convite === idConvite ? updated : item));
+    writeState(state);
     return {
       convite: updated,
       token_acesso: rawToken,
@@ -1736,6 +1806,3 @@ export const onibusDemoApi = {
     };
   },
 };
-
-let demoConviteSeq = 1;
-let demoConvitesGestor: OnibusConviteGestor[] = [];

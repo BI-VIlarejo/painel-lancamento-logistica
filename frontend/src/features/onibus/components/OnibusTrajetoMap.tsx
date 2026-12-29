@@ -8,7 +8,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import styles from "./OnibusTrajetoMap.module.css";
 import { formatApiTime, onibusApi } from "../api";
-import { messageFromApiError } from "../../../shared/api/apiError";
+import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import type { OnibusViagemTrajetoResponse } from "../types";
 
 export type MapBoardingMarker = {
@@ -115,6 +115,8 @@ export function OnibusTrajetoMap({
   const [trajeto, setTrajeto] = useState<OnibusViagemTrajetoResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncCooldownSec, setSyncCooldownSec] = useState(0);
+  const [syncInfoNotice, setSyncInfoNotice] = useState("");
   const [error, setError] = useState("");
   const [tileWarning, setTileWarning] = useState("");
   const [baseLayerKind, setBaseLayerKind] = useState<BaseLayerKind>("voyager");
@@ -132,11 +134,31 @@ export function OnibusTrajetoMap({
   const abortRef = useRef<AbortController | null>(null);
   const prevRefreshTokenRef = useRef(refreshToken);
   const tileFallbackTriedRef = useRef(false);
+  const keepTileWarningOnNextLayerRef = useRef(false);
+  const syncingRef = useRef(false);
   const onSyncedRef = useRef(onSynced);
   onSyncedRef.current = onSynced;
+  syncingRef.current = syncing;
+
+  useEffect(() => {
+    if (syncCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setSyncCooldownSec((prev) => {
+        if (prev <= 1) {
+          setSyncInfoNotice("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [syncCooldownSec]);
 
   const fetchTrajeto = useCallback(
     async (forcarSync = false, silent = false) => {
+      // Nunca deixa o polling silencioso de 30s abortar uma sincronização manual em andamento.
+      if (silent && syncingRef.current) return;
+
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -144,10 +166,12 @@ export function OnibusTrajetoMap({
 
       if (forcarSync) {
         setSyncing(true);
+        syncingRef.current = true;
       } else if (!silent) {
         setLoading(true);
       }
       setError("");
+      setSyncInfoNotice("");
       try {
         const res = forcarSync
           ? await onibusApi.syncViagemTrajeto(codigoViagem, controller.signal)
@@ -155,16 +179,26 @@ export function OnibusTrajetoMap({
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         if (forcarSync) {
           hasFittedRef.current = false;
+          if (res.status !== "NAO_CONFIGURADO") {
+            setSyncCooldownSec(20);
+          }
         }
         setTrajeto(res);
         onSyncedRef.current?.(res);
       } catch (err: unknown) {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        if (err instanceof ApiError && err.status === 429) {
+          const match = /(\d+)\s*s/i.exec(err.message);
+          setSyncCooldownSec(match ? Math.max(1, Number(match[1])) : 20);
+          setSyncInfoNotice(err.message);
+          return;
+        }
         setError(messageFromApiError(err));
       } finally {
         if (seq === requestSeqRef.current) {
           setLoading(false);
           setSyncing(false);
+          syncingRef.current = false;
         }
       }
     },
@@ -177,6 +211,8 @@ export function OnibusTrajetoMap({
     lastBoundsRef.current = null;
     setTrajeto(null);
     setError("");
+    setSyncInfoNotice("");
+    setSyncCooldownSec(0);
     setTileWarning("");
     void fetchTrajeto(false, false);
     return () => {
@@ -184,12 +220,12 @@ export function OnibusTrajetoMap({
     };
   }, [fetchTrajeto]);
 
-  // Atualização silenciosa acompanhando o polling da aba Agora (sem duplicar no mount)
+  // Atualização silenciosa acompanhando o polling da aba Agora ou o botão "Atualizar" do detalhe
   useEffect(() => {
     if (refreshToken !== prevRefreshTokenRef.current) {
       prevRefreshTokenRef.current = refreshToken;
-      if (refreshToken > 0 && isLive) {
-        void fetchTrajeto(false, true);
+      if (refreshToken > 0) {
+        void fetchTrajeto(false, isLive);
       }
     }
   }, [refreshToken, isLive, fetchTrajeto]);
@@ -264,7 +300,11 @@ export function OnibusTrajetoMap({
       tileLayerRef.current = null;
     }
     const cfg = BASE_LAYERS[baseLayerKind];
-    setTileWarning("");
+    if (keepTileWarningOnNextLayerRef.current) {
+      keepTileWarningOnNextLayerRef.current = false;
+    } else {
+      setTileWarning("");
+    }
     let tileErrors = 0;
 
     const layer = L.tileLayer(cfg.url, {
@@ -280,15 +320,20 @@ export function OnibusTrajetoMap({
       if (tileErrors >= 3) {
         if (baseLayerKind === "voyager" && !tileFallbackTriedRef.current) {
           tileFallbackTriedRef.current = true;
+          keepTileWarningOnNextLayerRef.current = true;
+          setTileWarning(
+            "Servidor de mapa padrão instável; alternado automaticamente para OpenStreetMap (Ruas).",
+          );
           setBaseLayerKind("osm");
-          setTileWarning("Servidor de mapa padrão instável; alternado automaticamente para OpenStreetMap (Ruas).");
         } else {
-          setTileWarning("Algumas imagens de fundo do mapa falharam ao carregar. Tente trocar o estilo acima.");
+          setTileWarning(
+            "Algumas imagens de fundo do mapa falharam ao carregar. Tente trocar o estilo acima.",
+          );
         }
       }
     };
     const handleTileLoad = () => {
-      if (tileErrors === 0) {
+      if (tileErrors === 0 && !tileFallbackTriedRef.current) {
         setTileWarning("");
       }
     };
@@ -465,7 +510,11 @@ export function OnibusTrajetoMap({
                   type="button"
                   aria-pressed={baseLayerKind === kind}
                   className={`${styles.layerBtn}${baseLayerKind === kind ? ` ${styles.layerBtnActive}` : ""}`}
-                  onClick={() => setBaseLayerKind(kind)}
+                  onClick={() => {
+                    keepTileWarningOnNextLayerRef.current = false;
+                    setTileWarning("");
+                    setBaseLayerKind(kind);
+                  }}
                 >
                   {BASE_LAYERS[kind].label}
                 </button>
@@ -490,10 +539,14 @@ export function OnibusTrajetoMap({
           <button
             type="button"
             className={styles.actionBtn}
-            disabled={syncing || loading}
+            disabled={syncing || loading || syncCooldownSec > 0}
             onClick={() => void fetchTrajeto(true, false)}
           >
-            {syncing ? "Sincronizando..." : "Atualizar Cobli"}
+            {syncing
+              ? "Sincronizando..."
+              : syncCooldownSec > 0
+                ? `Aguarde ${syncCooldownSec}s`
+                : "Atualizar Cobli"}
           </button>
         </div>
       </div>
@@ -529,6 +582,12 @@ export function OnibusTrajetoMap({
       {error && (
         <div className={styles.noticeError} role="alert">
           Não foi possível carregar o trajeto Cobli: {error}
+        </div>
+      )}
+
+      {syncInfoNotice && !error && (
+        <div className={styles.noticeInfo} role="status">
+          {syncInfoNotice}
         </div>
       )}
 
@@ -597,6 +656,19 @@ export function OnibusTrajetoMap({
             )}
           </div>
         </>
+      ) : error && !trajeto ? (
+        <div className={styles.placeholder}>
+          <strong>Não foi possível carregar o trajeto Cobli</strong>
+          <p>{error}</p>
+          <button
+            type="button"
+            className={styles.actionBtn}
+            disabled={loading}
+            onClick={() => void fetchTrajeto(false, false)}
+          >
+            Tentar novamente
+          </button>
+        </div>
       ) : (
         <div className={styles.placeholder}>
           <strong>

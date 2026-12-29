@@ -41,7 +41,9 @@ const DEFAULT_LGPD_VERSION = "v1.0";
 export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const [step, setStep] = useState<ModalStep>("LGPD");
   const [lgpdVersion, setLgpdVersion] = useState(pessoa.termo_lgpd_versao ?? DEFAULT_LGPD_VERSION);
-  const [lgpdAccepted, setLgpdAccepted] = useState(Boolean(pessoa.termo_lgpd_versao));
+  const [lgpdAccepted, setLgpdAccepted] = useState(
+    pessoa.biometria_situacao === "CADASTRADA" && Boolean(pessoa.termo_lgpd_versao),
+  );
 
   const [cameraReady, setCameraReady] = useState(false);
   const [loadingModelsMsg, setLoadingModelsMsg] = useState("");
@@ -63,6 +65,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
   const [testStatus, setTestStatus] = useState<FaceQualityStatus>("SEM_ROSTO");
   const [testResult, setTestResult] = useState<OnibusBiometriaTesteResponse | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmRefuse, setConfirmRefuse] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
@@ -507,25 +510,61 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                 </div>
               )}
 
+              {confirmRefuse && (
+                <div className={cx(styles, commonStyles, "warning-box")}>
+                  <strong>Confirmar recusa de biometria?</strong>
+                  Os {pessoa.quantidade_templates} vetores salvos de "{pessoa.nome_completo}" serão apagados definitivamente e o embarque passará a exigir registro manual pela supervisão.
+                  <div style={{ display: "flex", gap: "8px", marginTop: "10px" }}>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-danger")}
+                      disabled={saving}
+                      onClick={() => void handleRefuse()}
+                    >
+                      {saving ? "Registrando..." : "Confirmar recusa"}
+                    </button>
+                    <button
+                      type="button"
+                      className={cx(styles, commonStyles, "button button-secondary")}
+                      onClick={() => setConfirmRefuse(false)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className={cx(styles, commonStyles, "modal-actions")}>
                 {pessoa.quantidade_templates > 0 && !confirmDelete && (
                   <button
                     type="button"
                     className={cx(styles, commonStyles, "table-action table-action-danger")}
                     style={{ marginRight: "auto" }}
-                    onClick={() => setConfirmDelete(true)}
+                    onClick={() => {
+                      setConfirmRefuse(false);
+                      setConfirmDelete(true);
+                    }}
                   >
                     Excluir biometria
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={cx(styles, commonStyles, "button button-secondary")}
-                  disabled={saving}
-                  onClick={() => void handleRefuse()}
-                >
-                  Registrar recusa
-                </button>
+                {!confirmRefuse && (
+                  <button
+                    type="button"
+                    className={cx(styles, commonStyles, "button button-secondary")}
+                    disabled={saving}
+                    onClick={() => {
+                      if (pessoa.quantidade_templates > 0) {
+                        setConfirmDelete(false);
+                        setConfirmRefuse(true);
+                      } else {
+                        void handleRefuse();
+                      }
+                    }}
+                  >
+                    Registrar recusa
+                  </button>
+                )}
                 <button
                   type="button"
                   className={cx(styles, commonStyles, "button button-primary")}
@@ -691,7 +730,7 @@ export function BiometriaModal({ pessoa, onClose, onUpdated }: Props) {
                                 done
                                   ? "tag tag-active"
                                   : active
-                                    ? "tag tag-pending"
+                                    ? "tag tag-warning"
                                     : "tag tag-inactive",
                               )}
                             >

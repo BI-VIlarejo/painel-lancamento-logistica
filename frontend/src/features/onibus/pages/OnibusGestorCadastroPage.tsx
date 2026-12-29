@@ -16,6 +16,7 @@ import { isDemoMode } from "../../../shared/api/apiClient";
 import { ApiError, messageFromApiError } from "../../../shared/api/apiError";
 import {
   attachStreamAndWaitReady,
+  CameraTrackEndedError,
   ensureFaceModelsLoaded,
   FACE_MODEL_VERSION,
   GUIDED_ENROLLMENT_POSES,
@@ -42,6 +43,13 @@ const POSE_SHORT_CHIP: Record<string, string> = {
 };
 
 function readInviteTokenFromUrl(): string {
+  // Aceita fragmento (#t=...) e query string (?t=...) para compatibilidade com links já enviados
+  const hashRaw = window.location.hash.replace(/^#/, "");
+  if (hashRaw) {
+    const hashParams = new URLSearchParams(hashRaw);
+    const fromHash = (hashParams.get("t") ?? hashParams.get("token") ?? "").trim();
+    if (fromHash) return fromHash;
+  }
   const params = new URLSearchParams(window.location.search);
   return (params.get("t") ?? params.get("token") ?? "").trim();
 }
@@ -61,6 +69,7 @@ export function OnibusGestorCadastroPage() {
   const [formError, setFormError] = useState("");
 
   const [cameraReady, setCameraReady] = useState(false);
+  const [modelsReady, setModelsReady] = useState(false);
   const [loadingModelsMsg, setLoadingModelsMsg] = useState("");
   const [captureError, setCaptureError] = useState("");
   const [captureErrorStatus, setCaptureErrorStatus] = useState<number | null>(null);
@@ -173,11 +182,15 @@ export function OnibusGestorCadastroPage() {
     };
 
     const loadModelsTask = async () => {
+      setModelsReady(false);
       setLoadingModelsMsg("Preparando câmera facial...");
       await ensureFaceModelsLoaded((stage) => {
         if (!cancelled) setLoadingModelsMsg(stage);
       });
-      if (!cancelled) setLoadingModelsMsg("");
+      if (!cancelled) {
+        setModelsReady(true);
+        setLoadingModelsMsg("");
+      }
     };
 
     void Promise.all([startCameraTask(), loadModelsTask()]).catch((err: unknown) => {
@@ -215,7 +228,7 @@ export function OnibusGestorCadastroPage() {
 
   // Loop guiado estilo Gov.br: 3 poses com trava de estabilidade e intervalo entre capturas.
   useEffect(() => {
-    if (step !== "CAMERA" || !cameraReady || loadingModelsMsg || saving) return;
+    if (step !== "CAMERA" || !cameraReady || !modelsReady || loadingModelsMsg || saving) return;
     if (samplesRef.current.length >= TOTAL_POSES) return;
     const video = videoRef.current;
     if (!video) return;
@@ -244,11 +257,15 @@ export function OnibusGestorCadastroPage() {
         setSamples((prev) => (prev.length >= TOTAL_POSES ? prev : [...prev, sample]));
       },
     }).catch((err: unknown) => {
-      if (!controller.signal.aborted) {
-        setCaptureError(
-          err instanceof Error ? err.message : "Erro ao analisar o rosto. Tente refazer as poses.",
-        );
+      if (controller.signal.aborted) return;
+      if (err instanceof CameraTrackEndedError) {
+        shutdownCamera();
+        setCameraRecoveryKey((prev) => prev + 1);
+        return;
       }
+      setCaptureError(
+        err instanceof Error ? err.message : "Erro ao analisar o rosto. Tente refazer as poses.",
+      );
     });
 
     return () => {
@@ -256,7 +273,7 @@ export function OnibusGestorCadastroPage() {
       setHoldProgress(0);
       setInCooldown(false);
     };
-  }, [step, cameraReady, loadingModelsMsg, saving, captureSessionKey]);
+  }, [step, cameraReady, modelsReady, loadingModelsMsg, saving, captureSessionKey, shutdownCamera]);
 
   const submitPersonWithSamples = useCallback(
     async (samplesOverride?: GuidedEnrollmentSample[]) => {
@@ -273,6 +290,7 @@ export function OnibusGestorCadastroPage() {
           setor_trabalho: context.setor_travado
             ? context.setor_trabalho
             : setorLivre.trim() || null,
+          id_rota_habitual: context.id_rota_padrao ?? null,
           imagens_base64: list.map((item) => item.imageBase64),
           qualidade: list.map((item) => item.score),
           versao_modelo: context.versao_modelo_facial || FACE_MODEL_VERSION,
@@ -342,6 +360,12 @@ export function OnibusGestorCadastroPage() {
     setDisplayedMessage("Encaixe o rosto dentro do oval.");
     setHoldProgress(0);
     setInCooldown(false);
+    const hasLiveTrack = Boolean(
+      streamRef.current?.getVideoTracks().some((track) => track.readyState === "live"),
+    );
+    if (!cameraReady || !modelsReady || !hasLiveTrack) {
+      setCameraRecoveryKey((prev) => prev + 1);
+    }
     setCaptureSessionKey((prev) => prev + 1);
   };
 
@@ -383,7 +407,7 @@ export function OnibusGestorCadastroPage() {
         : "neutral";
 
   const cameraInstruction = isSaveFailed
-    ? captureError
+    ? "Verifique o aviso acima"
     : loadingModelsMsg
       ? loadingModelsMsg
       : saving
@@ -538,7 +562,7 @@ export function OnibusGestorCadastroPage() {
               </p>
             </div>
 
-            {captureError && !isSaveFailed && (
+            {captureError && (
               <div className={cx(styles, commonStyles, "notice notice-error")} role="alert">
                 {captureError}
               </div>
@@ -589,7 +613,7 @@ export function OnibusGestorCadastroPage() {
                 </>
               )}
 
-              {(!cameraReady || loadingModelsMsg || saving) && (
+              {!captureError && (!cameraReady || !modelsReady || Boolean(loadingModelsMsg) || saving) && (
                 <div className={styles["camera-loading"]}>
                   <span className={cx(styles, commonStyles, "spinner")} />
                   <span>
@@ -646,7 +670,18 @@ export function OnibusGestorCadastroPage() {
                 </button>
               )}
 
-              {(samples.length > 0 || Boolean(captureError)) && (
+              {!cameraReady && Boolean(captureError) && (
+                <button
+                  type="button"
+                  className={styles["btn-primary"]}
+                  disabled={saving}
+                  onClick={handleRestartPhotos}
+                >
+                  Tentar abrir câmera novamente
+                </button>
+              )}
+
+              {(samples.length > 0 || (Boolean(captureError) && cameraReady)) && (
                 <button
                   type="button"
                   className={isFaceValidationRejection ? styles["btn-primary"] : styles["btn-secondary"]}

@@ -12,12 +12,12 @@ O aplicativo vive em `frontend/src/`. Cada funcionalidade reside em `src/feature
 index.html (Portal)  |  onibus-terminal.html (PWA Embarcado)
 └── src/main.tsx
     └── src/app/App.tsx
-        ├── Rota pública dedicada: /onibus/cadastro (Link Gestor, sem AppShell)
-        ├── AuthProvider (src/app/providers.tsx)
-        ├── Rotas PWA dedicadas: /onibus/terminal e /onibus/terminal/parear (sem AppShell)
-        └── AppShell (navegação lateral filtrada por permissão + cabeçalho)
-            └── Página lazy-loaded da funcionalidade
-                └── api.ts da funcionalidade → src/shared/api/apiClient.ts
+        ├── Rota pública dedicada: /onibus/cadastro (Link Gestor, sem AppShell/AuthProvider)
+        ├── Rotas PWA dedicadas: /onibus/terminal e /onibus/terminal/parear (sem AppShell/AuthProvider + SW /onibus-sw.js)
+        └── AuthProvider (src/app/providers.tsx)
+            └── AppShell (navegação lateral filtrada por permissão + cabeçalho)
+                └── Página lazy-loaded da funcionalidade
+                    └── api.ts da funcionalidade → src/shared/api/apiClient.ts
 ```
 
 > **Regra de segurança:** esconder itens no menu ou botões na interface é apenas experiência de uso. Toda validação real de autenticação, CSRF, permissão e escopo acontece no backend FastAPI.
@@ -49,7 +49,7 @@ index.html (Portal)  |  onibus-terminal.html (PWA Embarcado)
 | `/rh/onibus/pessoas` | `OnibusPessoasPage` | `ONIBUS:VER` ou `ONIBUS:ADMINISTRAR` |
 | `/rh/onibus/cadastros` | `OnibusCadastrosPage` | `ONIBUS:ADMINISTRAR` |
 | `/onibus/terminal/parear`, `/onibus/terminal` | `OnibusTerminalPairPage`, `OnibusTerminalPage` | `X-Terminal-Token` (PWA sem login humano) |
-| `/onibus/cadastro` | `OnibusGestorCadastroPage` | `X-Convite-Token` via query `?t=` (sem login humano) |
+| `/onibus/cadastro` | `OnibusGestorCadastroPage` | `X-Convite-Token` via hash `#t=` ou query `?t=` (sem login humano) |
 
 ---
 
@@ -108,7 +108,7 @@ index.html (Portal)  |  onibus-terminal.html (PWA Embarcado)
 - **Shell e Paineis:** `OnibusWorkspaceShell.tsx` (abas + botão de atalho para o App do Motorista), `OnibusAgoraPage.tsx`, `PessoasABordoPanel.tsx` (lista nominal consolidada ao vivo com filtros por ônibus/setor e exportação CSV), `OnibusKpiGrid.tsx`.
 - **Mapa Real Cobli:** `OnibusTrajetoMap.tsx` — mapa interativo **Leaflet** (Carto Voyager / OpenStreetMap com `referrerPolicy` anti-403 / Satélite Esri), atualização manual via `POST /trajeto/sincronizar`, polilinha rua a rua, paradas com geocercas, embarques e ônibus ao vivo.
 - **Gestão e Relatórios:** `OnibusPendenciasPage.tsx`, `OnibusViagensPage.tsx`, `OnibusIndicadoresPage.tsx` (com drill-down nominal paginado), `OnibusReconhecimentoPage.tsx`, `OnibusPessoasPage.tsx`, `OnibusCadastrosPage.tsx` (com vínculo Cobli por placa e PIN universal), `BiometriaModal.tsx`, `ConvitesGestoresModal.tsx`, `EvidenciaViewer.tsx`, `PinInput.tsx`.
-- **Terminal PWA e Link de Gestores:** `OnibusTerminalPairPage.tsx`, `OnibusTerminalPage.tsx` (abertura direta 1A sem rota e sem GPS do celular, câmera contínua *hands-free*, fila offline `IndexedDB`), `OnibusGestorCadastroPage.tsx`, `FaceOvalOverlay.tsx`, `faceEngine.ts`, `terminalApi.ts`, `gestorCadastroApi.ts`, `terminalHardware.ts` (áudio WebAudio + WakeLock), `terminalStorage.ts`.
+- **Terminal PWA e Link de Gestores:** `OnibusTerminalPairPage.tsx`, `OnibusTerminalPage.tsx` (abertura direta 1A sem rota e sem GPS do celular, câmera contínua *hands-free*, avisos por voz em `pt-BR` com botão Voz/Mudo, fila offline `IndexedDB`), `OnibusGestorCadastroPage.tsx`, `FaceOvalOverlay.tsx`, `faceEngine.ts`, `terminalApi.ts`, `gestorCadastroApi.ts`, `terminalHardware.ts` (beeps WebAudio, voz `speechSynthesis` offline + WakeLock), `terminalStorage.ts`.
 
 Para detalhes de backend, segurança, LGPD e Cobli, consulte [`../docs/GUIA_MODULO_ONIBUS.md`](../docs/GUIA_MODULO_ONIBUS.md).
 
@@ -116,9 +116,9 @@ Para detalhes de backend, segurança, LGPD e Cobli, consulte [`../docs/GUIA_MODU
 
 ## 5. Configuração, Segurança e Build
 
-- `vercel.json` — configura `npm run build`, rewrites de `/api/v1/*` e `/onibus/terminal/*`, além de headers de segurança globais (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Permissions-Policy` e `Content-Security-Policy` compatível com Leaflet, MediaPipe WASM e Google Fonts).
+- `vercel.json` — configura `npm run build`, rewrites de `/api/v1/*` e `/onibus/terminal/*`, headers de segurança globais (`Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Permissions-Policy` e `Content-Security-Policy` compatível com Leaflet, MediaPipe WASM e Google Fonts) e headers `Service-Worker-Allowed: /onibus/` + `Cache-Control: no-cache` para `/onibus-sw.js`.
 - `index.html` — define `<meta name="referrer" content="no-referrer" />` para proteger tokens em URLs; o `OnibusTrajetoMap` sobrescreve `referrerPolicy` apenas nas tiles de mapa.
-- `onibus-terminal.html` e `public/onibus-terminal.webmanifest` — entrada e manifesto PWA dedicados ao celular embarcado.
+- `onibus-terminal.html`, `public/onibus-terminal.webmanifest` e `public/onibus-sw.js` — entrada, manifesto PWA e Service Worker dedicados ao celular embarcado (permitindo reabertura 100% offline sem nunca cachear `/api/*`).
 - `vite.config.ts`, `tsconfig*.json`, `package.json` — build multi-entry (Portal + Terminal) e checagem estrita (`npm run typecheck && npm run build`).
 
 ---
