@@ -1400,8 +1400,7 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
             saveCachedTerminalContext(next);
             return next;
           });
-          // Mantém apenas beep no embarque offline (sem fala, conforme definição operacional)
-          playTerminalBeep("already");
+          playTerminalFeedback("already", "Embarque realizado");
           showBoardingResult(
             {
               tone: "offline",
@@ -1788,10 +1787,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setVoiceEnabled(next);
     setTerminalVoiceEnabled(next);
     if (next) {
-      // Pula silentUtterance pois já vamos falar "Voz ativada" diretamente neste clique
+      // Dispara sincronamente dentro do clique (delayMs: 0) para o iOS Safari aceitar a voz
       unlockTerminalAudio({ skipSpeechWarmup: true });
       playTerminalBeep("success");
-      speakTerminalText("Voz ativada", { delayMs: 180, force: true });
+      speakTerminalText("Voz ativada", { delayMs: 0, force: true });
     }
   };
 

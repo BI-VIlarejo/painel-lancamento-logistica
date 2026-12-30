@@ -21,6 +21,34 @@ let cachedPtVoice: SpeechSynthesisVoice | null = null;
 let voicesListenerBound = false;
 let pendingSpeechTimer: number | null = null;
 
+function isIosDevice(): boolean {
+  try {
+    if (typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    return (
+      /iPad|iPhone|iPod/i.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Configura `AudioSession` para `"playback"` (iOS 16.4+/17+/18+) para evitar que a chave
+ * física silenciosa do iPhone ou a sessão de câmera (`getUserMedia`) silencie beeps e voz.
+ */
+function configurePlaybackAudioSession(): void {
+  try {
+    const nav = navigator as unknown as { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== "playback") {
+      nav.audioSession.type = "playback";
+    }
+  } catch {
+    // Navegador sem suporte a navigator.audioSession
+  }
+}
+
 function buildSilentWavUrl(): string | null {
   if (silentWavUrl) return silentWavUrl;
   try {
@@ -128,6 +156,7 @@ function bindVoicesChanged(): void {
 
 /** Pré-carrega vozes locais pt-BR na inicialização do aplicativo do motorista. */
 export function initTerminalAudioVoices(): void {
+  configurePlaybackAudioSession();
   bindVoicesChanged();
 }
 
@@ -171,6 +200,7 @@ function ensureAudioContext(): AudioContext | null {
  * Nunca deve ser chamado fora de interação (evita travar `speechUnlocked` com `not-allowed`).
  */
 export function unlockTerminalAudio(options?: { skipSpeechWarmup?: boolean }): void {
+  configurePlaybackAudioSession();
   const ctx = ensureAudioContext();
   if (ctx && ctx.state !== "running") {
     void ctx.resume().catch(() => undefined);
@@ -215,9 +245,12 @@ export function unlockTerminalAudio(options?: { skipSpeechWarmup?: boolean }): v
         return;
       }
       speechUnlockInFlight = true;
-      const silentUtterance = new SpeechSynthesisUtterance(" ");
+      // WebKit/iOS descarta strings só de espaço (" ") após trim(); usa caractere mínimo
+      // silencioso com velocidade máxima para realmente destravar o motor de voz no gesto.
+      const silentUtterance = new SpeechSynthesisUtterance("a");
       silentUtterance.lang = "pt-BR";
       silentUtterance.volume = 0;
+      silentUtterance.rate = 2;
       const voice = pickPortugueseVoice();
       if (voice) silentUtterance.voice = voice;
 
@@ -243,6 +276,7 @@ export function unlockTerminalAudio(options?: { skipSpeechWarmup?: boolean }): v
         if (activeUtterance === silentUtterance) activeUtterance = null;
       };
       activeUtterance = silentUtterance;
+      synth.resume();
       synth.speak(silentUtterance);
     } catch {
       speechUnlockInFlight = false;
@@ -266,9 +300,14 @@ export function bindGestureAudioUnlock(onGesture?: () => void): () => void {
     }
   };
   const cleanup = () => {
+    window.removeEventListener("click", handleGesture);
+    window.removeEventListener("touchend", handleGesture);
     window.removeEventListener("pointerdown", handleGesture);
     window.removeEventListener("keydown", handleGesture);
   };
+  // iOS Safari exige `touchend` ou `click` (não aceita `pointerdown` isolado) para destravar voz.
+  window.addEventListener("click", handleGesture, { passive: true });
+  window.addEventListener("touchend", handleGesture, { passive: true });
   window.addEventListener("pointerdown", handleGesture, { passive: true });
   window.addEventListener("keydown", handleGesture, { passive: true });
   return cleanup;
@@ -309,6 +348,7 @@ function renderBeepOscillators(ctx: AudioContext, kind: TerminalAudioKind): void
 
 export function playTerminalBeep(kind: TerminalAudioKind): void {
   try {
+    configurePlaybackAudioSession();
     const ctx = ensureAudioContext();
     if (!ctx) return;
     // Trata tanto `suspended` quanto `interrupted` (iOS Safari após ligação/Siri/lock).
@@ -337,10 +377,12 @@ export function speakTerminalText(
   if (!cleaned || !isTerminalSpeechSupported()) return;
   if (!options?.force && !isTerminalVoiceEnabled()) return;
 
+  configurePlaybackAudioSession();
   bindVoicesChanged();
   const canceledPrevious = cancelTerminalSpeech();
+  const ios = isIosDevice();
 
-  const dispatch = () => {
+  const dispatch = (allowExplicitVoice = true) => {
     pendingSpeechTimer = null;
     if (!options?.force && !isTerminalVoiceEnabled()) return;
     try {
@@ -350,7 +392,7 @@ export function speakTerminalText(
       utterance.rate = 1.05;
       utterance.pitch = 1;
       utterance.volume = 1;
-      const voice = pickPortugueseVoice();
+      const voice = allowExplicitVoice ? pickPortugueseVoice() : null;
       if (voice) {
         utterance.voice = voice;
       }
@@ -363,8 +405,18 @@ export function speakTerminalText(
         speechUnlocked = true;
         if (activeUtterance === utterance) activeUtterance = null;
       };
-      utterance.onerror = () => {
+      utterance.onerror = (evt) => {
         if (activeUtterance === utterance) activeUtterance = null;
+        // Fallback iOS/Safari: se a voz específica falhar, tenta uma vez com a voz padrão pt-BR.
+        if (
+          allowExplicitVoice &&
+          voice &&
+          evt.error !== "not-allowed" &&
+          evt.error !== "canceled" &&
+          evt.error !== "interrupted"
+        ) {
+          dispatch(false);
+        }
       };
       // Workaround para bug do Chrome Android/Desktop onde speechSynthesis fica pausado
       synth.resume();
@@ -375,25 +427,30 @@ export function speakTerminalText(
   };
 
   const requestedDelay = options?.delayMs ?? 0;
-  // Evita bug do Android Chrome onde `cancel()` + `speak()` no mesmo tick engole a nova fala.
+  // No iOS, dispara sem atraso para não perder a janela de ativação; no Android mantém yield
+  // após `cancel()` para evitar que `cancel()` + `speak()` no mesmo tick engula a nova fala.
   const effectiveDelay =
-    requestedDelay > 0 ? requestedDelay : canceledPrevious ? SPEECH_CANCEL_YIELD_MS : 0;
+    requestedDelay > 0
+      ? requestedDelay
+      : canceledPrevious && !ios
+        ? SPEECH_CANCEL_YIELD_MS
+        : 0;
 
   if (effectiveDelay > 0) {
-    pendingSpeechTimer = window.setTimeout(dispatch, effectiveDelay);
+    pendingSpeechTimer = window.setTimeout(() => dispatch(true), effectiveDelay);
   } else {
-    dispatch();
+    dispatch(true);
   }
 }
 
 /**
- * Emite feedback completo do terminal: beep imediato + voz em `pt-BR` após curto atraso
- * calibrado para não atropelar o beep e caber confortavelmente na janela do embarque.
+ * Emite feedback completo do terminal: beep imediato + voz em `pt-BR`.
+ * No iOS Safari, dispara a fala imediatamente (sem `setTimeout`) para preservar a ativação.
  */
 export function playTerminalFeedback(kind: TerminalAudioKind, spokenText?: string): void {
   playTerminalBeep(kind);
   if (spokenText) {
-    speakTerminalText(spokenText, { delayMs: SPEECH_AFTER_BEEP_DELAY_MS });
+    speakTerminalText(spokenText, { delayMs: isIosDevice() ? 0 : SPEECH_AFTER_BEEP_DELAY_MS });
   }
 }
 
