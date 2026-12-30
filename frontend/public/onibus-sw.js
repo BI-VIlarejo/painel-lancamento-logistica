@@ -8,7 +8,7 @@
  * - NUNCA intercepta ou cacheia rotas `/api/*` (respeitando `no-store` e o fallback `IndexedDB`).
  */
 
-const CACHE_NAME = "vilarejo-onibus-terminal-v1";
+const CACHE_NAME = "vilarejo-onibus-terminal-v2";
 
 const PRECACHE_URLS = [
   "/onibus-terminal.html",
@@ -21,6 +21,27 @@ const PRECACHE_URLS = [
   "/models/mediapipe/wasm/vision_wasm_internal.wasm",
   "/models/mediapipe/wasm/vision_wasm_module_internal.js",
   "/models/mediapipe/wasm/vision_wasm_module_internal.wasm",
+  "/audio/onibus/voz_ativada.mp3",
+  "/audio/onibus/viagem_iniciada.mp3",
+  "/audio/onibus/viagem_iniciada_offline.mp3",
+  "/audio/onibus/erro_iniciar_viagem.mp3",
+  "/audio/onibus/viagem_encerrada.mp3",
+  "/audio/onibus/viagem_encerrada_offline.mp3",
+  "/audio/onibus/motorista_nao_identificado_pin.mp3",
+  "/audio/onibus/motorista_nao_identificado.mp3",
+  "/audio/onibus/pin_invalido.mp3",
+  "/audio/onibus/motorista_salvo_offline.mp3",
+  "/audio/onibus/motorista_cadastrado.mp3",
+  "/audio/onibus/erro_cadastrar_motorista.mp3",
+  "/audio/onibus/autorizacao_expirada.mp3",
+  "/audio/onibus/embarque_realizado.mp3",
+  "/audio/onibus/erro_registrar.mp3",
+  "/audio/onibus/passageiro_ja_registrado.mp3",
+  "/audio/onibus/passageiro_identificado.mp3",
+  "/audio/onibus/nenhuma_viagem_aberta.mp3",
+  "/audio/onibus/tente_novamente.mp3",
+  "/audio/onibus/passageiro_nao_identificado.mp3",
+  "/audio/onibus/nao_identificado_tente_novamente.mp3",
 ];
 
 self.addEventListener("install", (event) => {
@@ -82,10 +103,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Assets buildados do Vite (hash imutável), modelos MediaPipe e ícones: Cache-First
+  // Assets buildados do Vite (hash imutável), modelos MediaPipe, áudios e ícones: Cache-First
   const isCacheableStatic =
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/models/mediapipe/") ||
+    url.pathname.startsWith("/audio/onibus/") ||
     url.pathname === "/onibus-terminal.webmanifest" ||
     url.pathname.endsWith(".png") ||
     url.pathname.endsWith(".ico");

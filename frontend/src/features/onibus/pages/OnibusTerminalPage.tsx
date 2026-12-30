@@ -1787,10 +1787,10 @@ export function OnibusTerminalPage({ onNavigate }: Props) {
     setVoiceEnabled(next);
     setTerminalVoiceEnabled(next);
     if (next) {
-      // Dispara sincronamente dentro do clique (delayMs: 0) para o iOS Safari aceitar a voz
+      // Agenda o clipe neural pt-BR no mesmo AudioContext logo após o beep (compatível com iOS).
       unlockTerminalAudio({ skipSpeechWarmup: true });
       playTerminalBeep("success");
-      speakTerminalText("Voz ativada", { delayMs: 0, force: true });
+      speakTerminalText("Voz ativada", { delayMs: 240, force: true });
     }
   };
 
